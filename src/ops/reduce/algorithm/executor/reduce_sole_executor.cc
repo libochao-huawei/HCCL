@@ -60,8 +60,8 @@ std::vector<CostModelParam> ReduceSoleExecutor<AlgTopoMatch, AlgTemplate>::CalcC
         return {};
     }
     HCCL_INFO(
-        "[ReduceSoleExecutor][CalcCostCoeff] rankSize=%d, portNumLevel0=%d, netTypeLevel0=%d", rankSize, portNumLevel0,
-        static_cast<int>(netTypeLevel0));
+        "[ReduceSoleExecutor][CalcCostCoeff] rankSize=%d, portNumLevel0=%u, netTypeLevel0=%d", rankSize,
+        portNumLevel0[0], static_cast<int>(netTypeLevel0));
     return AlgTemplate::CalcCostCoeff(CalcCostCoeffParam{
         rankSize, 1.0f / rankSize, netTypeLevel0, BufferType::INPUT, BufferType::OUTPUT, BufferType::HCCL_BUFFER,
         portNumLevel0, isPod, algName, comm, topoInfo});

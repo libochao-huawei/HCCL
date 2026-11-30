@@ -136,7 +136,7 @@ HcclResult CcuAlgTemplateBase::GetDieInfoFromChannelDescs(
         const std::vector<HcclChannelDesc>& channels = pair.second;
         if (channels.size() == LINK_NUM_1) {
             dieNum = 1;
-            GetChannelDieId(comm, myRankId, channels[0], dieId);
+            CHK_RET(GetChannelDieId(comm, myRankId, channels[0], dieId));
             HCCL_INFO("[CcuAlgTemplateBase::GetDieNumFromChannelDescs] only 1 channel, dieNum = 1, dieId = %u.", dieId);
             return HcclResult::HCCL_SUCCESS;
         }
@@ -145,8 +145,8 @@ HcclResult CcuAlgTemplateBase::GetDieInfoFromChannelDescs(
             // 检查2个channel是否在2个die上
             uint32_t dieId0 = 0;
             uint32_t dieId1 = 0;
-            GetChannelDieId(comm, myRankId, channels[0], dieId0);
-            GetChannelDieId(comm, myRankId, channels[1], dieId1);
+            CHK_RET(GetChannelDieId(comm, myRankId, channels[0], dieId0));
+            CHK_RET(GetChannelDieId(comm, myRankId, channels[1], dieId1));
             if (dieId0 == dieId1) {
                 dieNum = LINK_NUM_1;
                 dieId = dieId0;
@@ -230,8 +230,8 @@ HcclResult CcuAlgTemplateBase::ReverseChannelPerDieIfNeed(
     }
     uint32_t portNum0 = 0;
     uint32_t portNum1 = 0;
-    GetChannelBwCoeff(comm, myRankId, channelsPerDie[0][0], portNum0);
-    GetChannelBwCoeff(comm, myRankId, channelsPerDie[1][0], portNum1);
+    CHK_RET(GetChannelBwCoeff(comm, myRankId, channelsPerDie[0][0], portNum0));
+    CHK_RET(GetChannelBwCoeff(comm, myRankId, channelsPerDie[1][0], portNum1));
 
     if (portNum0 < portNum1) {
         // 2个die出框端口数不同，将端口数多的channel放在前面

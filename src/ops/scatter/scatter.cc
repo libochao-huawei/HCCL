@@ -677,8 +677,7 @@ HcclResult SelectAlg(HcclComm comm, OpParam& param, TopoInfo* topoInfo, AlgType&
     }
 
     // 在原先的tag中添加算法名字，得到algTag
-    bool isOpBase = true;
-    if (isOpBase) {
+    {
         int ret = sprintf_s(param.algTag, sizeof(param.algTag), "%s_%s_%u", param.tag, algName.c_str(), param.root);
         if (ret <= 0) {
             HCCL_ERROR("failed to fill param.algTag");
@@ -708,7 +707,7 @@ HcclResult SelectAlg(HcclComm comm, OpParam& param, TopoInfo* topoInfo, AlgType&
             "level2Size[%u] opExpansionMode[%s] isZeroCopy[%u] isOpBase[%u].",
             __func__, param.algTag, algName.c_str(), topoInfo->userRank, AlgTypeToStr(algType).c_str(),
             topoInfo->userRankSize, topoInfo->deviceNumPerModule, topoInfo->moduleNum, topoInfo->superPodNum,
-            opExpansionStr.c_str(), param.isZeroCopy, isOpBase);
+            opExpansionStr.c_str(), param.isZeroCopy, true);
     }
     return HCCL_SUCCESS;
 }

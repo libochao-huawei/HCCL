@@ -388,6 +388,9 @@ HcclResult InsV2AlltoAllVSoleExecutor<AlgTopoMatch, InsAlgTemplate>::Orchestrate
         }
 
         if (param.supportSymmetricMemory && param.opType == HcclCMDType::HCCL_CMD_ALLTOALLVC) {
+            CHK_PRT_RET(
+                param.all2AllVDataDes.peerRdispls == nullptr,
+                HCCL_ERROR("[InsV2AlltoAllVSoleExecutor] peerRdispls is nullptr."), HCCL_E_PARA);
             tempAlgParams.peerRdispls.resize(rankSize_, 0);
             for (u64 i = 0; i < rankSize_; i++) {
                 tempAlgParams.peerRdispls[i] = reinterpret_cast<u64*>(param.all2AllVDataDes.peerRdispls)[i];

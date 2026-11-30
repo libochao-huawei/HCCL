@@ -1217,6 +1217,10 @@ HcclResult ReplayAivInstructionsV(const AivInstruction* instructions, u32 insCou
     const u64* sdispls = static_cast<const u64*>(param.all2AllVDataDes.sdispls);
     const u64* recvCounts = static_cast<const u64*>(param.all2AllVDataDes.recvCounts);
     const u64* rdispls = static_cast<const u64*>(param.all2AllVDataDes.rdispls);
+    CHK_PTR_NULL(sendCounts);
+    CHK_PTR_NULL(sdispls);
+    CHK_PTR_NULL(recvCounts);
+    CHK_PTR_NULL(rdispls);
     u32 rankSize = instructions[0].opArgs.rankSize;
     CHK_PRT_RET(
         rankSize > MAX_RANK_SIZE_V_LARGE,

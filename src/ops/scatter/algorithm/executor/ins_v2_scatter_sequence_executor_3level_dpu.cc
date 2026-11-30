@@ -283,6 +283,7 @@ InsV2ScatterSequenceExecutor3LevelDpu<AlgTopoMatch, InsAlgTemplate0, InsAlgTempl
     const std::shared_ptr<InsAlgTemplate>& algTemplate, TemplateResource& tempResource) const
 {
     AlgResourceRequest req;
+    // host-DPU inter-node RHD 模板未实现 GetRes（基类桩恒失败），此处刻意不检查返回值，沿用默认 req
     algTemplate->GetRes(req);
     if (channelLevelIdx >= remoteRankToChannelInfo_.size()) {
         HCCL_ERROR(

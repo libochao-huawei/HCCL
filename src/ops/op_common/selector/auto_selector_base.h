@@ -129,7 +129,7 @@ public:
     static u32 CalcFrameNum(const TopoInfoWithNetLayerDetails* topoInfo);
 
 protected:
-    // 未配置或仅有一个配置项时沿用原默认vector；不补齐或截断配置。
+    // 未配置或仅有一个配置项时沿用原默认vector；配置不足4层时以DEFAULT补齐（消费方固定读[0..3]），超长不截断。
     static std::vector<HcclAlgoType>
     GetConfiguredAlgorithms(HcclCMDType opType, const std::map<HcclCMDType, std::vector<HcclAlgoType>>& configAlgMap)
     {
@@ -138,6 +138,9 @@ protected:
         auto it = configAlgMap.find(opType);
         if ((it != configAlgMap.end()) && (it->second.size() > 1)) {
             algos = it->second;
+            if (algos.size() < HCCL_ALGO_LEVEL_NUM) {
+                algos.resize(HCCL_ALGO_LEVEL_NUM, HcclAlgoType::HCCL_ALGO_TYPE_DEFAULT);
+            }
         }
         return algos;
     }

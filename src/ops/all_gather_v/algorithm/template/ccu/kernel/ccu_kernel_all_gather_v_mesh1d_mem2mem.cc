@@ -34,6 +34,7 @@ static CcuResult InitResource(AllGatherVMesh1DMem2MemContext& ctx)
     ctx.output.resize(arg->rankSize);
     ctx.token.resize(arg->rankSize);
     ctx.dst.resize(arg->rankSize);
+    ctx.eventGroup.Init(arg->rankSize);
     for (uint64_t peerId = 0; peerId < arg->rankSize; peerId++) {
         if (peerId != arg->rankId) {
             ctx.output[peerId] = ccu::GetResByChannel<ccu::Variable>(arg->channels[channelIdx], OUTPUT_XN_ID);
@@ -41,8 +42,6 @@ static CcuResult InitResource(AllGatherVMesh1DMem2MemContext& ctx)
             channelIdx++;
         }
     }
-    // 单个 Event 的 16 位 mask 不支持 rankSize > 16，使用 CcuEventGroup 管理所有 rank 的完成信号
-    ctx.eventGroup.Init(arg->rankSize);
     ctx.resourceAllocated = false;
     return CCU_SUCCESS;
 }

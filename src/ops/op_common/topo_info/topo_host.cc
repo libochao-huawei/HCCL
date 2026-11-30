@@ -1030,6 +1030,10 @@ HcclResult ExtractNetLayerDetails(const HcclComm comm, TopoInfoWithNetLayerDetai
         netLayers.push_back(netlayersTemp[netLayerIdx]);
     }
     // 取最高层级+1适配ranktable配置netLayers={0,3}的情况
+    if (netLayerNum == 0) {
+        HCCL_ERROR("[ExtractNetLayerDetails] netLayerNum is 0.");
+        return HCCL_E_PARA;
+    }
     uint32_t actualLayerNum = netLayers[netLayerNum - 1] + 1;
     netInstNumOfLayer.resize(actualLayerNum);   // 每层网络中有几个网络实例
     instSizeListOfLayer.resize(actualLayerNum); // 每层网络中的各个网络实例的大小
@@ -1105,6 +1109,10 @@ HcclResult ExtractTopoDetails(HcclComm comm, TopoInfoWithNetLayerDetails* topoIn
     CHK_PRT_RET(comm == nullptr, HCCL_ERROR("[Topo][ExtractNetLayerDetails] comm is null"), HCCL_E_PTR);
     u32 netLayerNum = topoInfo->netLayerDetails.netLayerNum;
     auto& netLayers = topoInfo->netLayerDetails.netLayers;
+    if (netLayerNum == 0) {
+        HCCL_ERROR("[ExtractTopoDetails] netLayerNum is 0.");
+        return HCCL_E_PARA;
+    }
     uint32_t actualLayerNum = netLayers[netLayerNum - 1] + 1;
 
     // 初始化每一层的 TopoInstDetails

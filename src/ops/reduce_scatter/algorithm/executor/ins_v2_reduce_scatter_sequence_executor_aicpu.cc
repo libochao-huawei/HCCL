@@ -391,7 +391,7 @@ HcclResult InsV2ReduceScatterSequenceExecutorAicpu<AlgTopoMatch, InsAlgTemplate0
     const std::shared_ptr<InsAlgTemplate>& algTemplate, TemplateResource& tempReousrce) const
 {
     AlgResourceRequest req;
-    algTemplate->GetRes(req);
+    CHK_RET(algTemplate->GetRes(req));
     if (channelLevelIdx >= remoteRankToChannelInfo_.size()) {
         HCCL_ERROR(
             "[InsV2ReduceScatterSequenceExecutorAicpu][GenTempResource] channelLevelIdx[%u] should be lower "

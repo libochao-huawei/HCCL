@@ -414,8 +414,8 @@ HcclResult InsTempAllGatherMesh1D::PostLocalCopy(const std::vector<ThreadHandle>
             DataSlice dstSlice(tempAlgParams_.buffInfo.outputPtr, outOffset, sliceSize, sliceCount);
             HCCL_DEBUG(
                 "[InsTempAllGatherMesh1D] LocalDataCopy RankID [%d] dataRank [%d] dataAlgRank[%d] "
-                "scratchBase[%d] outBaseOff[%d] scratchOffset[%d] outOffset[%d].",
-                myRank_, rank, algRank, outBaseOff, outBaseOff, scratchOffset, outOffset);
+                "scratchBase[%llu] outBaseOff[%llu] scratchOffset[%llu] outOffset[%llu].",
+                myRank_, rank, algRank, scratchBase, outBaseOff, scratchOffset, outOffset);
             CHK_RET(LocalCopy(threads[0], srcSlice, dstSlice));
         }
     }

@@ -242,9 +242,9 @@ HcclResult InsV2AllGatherSoleExecutor<AlgTopoMatch, InsAlgTemplate>::Orchestrate
     }
     u64 maxCountPerLoop = maxDataSizePerLoop / dataTypeSize_;
     CHK_PRT_RET(
-        tempAlgParams.isWrite && maxCountPerLoop == 0,
+        maxCountPerLoop == 0,
         HCCL_ERROR(
-            "[InsV2AllGatherSoleExecutor] CCL size[%llu] cannot hold a write slice for rankSize[%u], typeSize[%llu]",
+            "[InsV2AllGatherSoleExecutor] CCL size[%llu] cannot hold a slice for rankSize[%u], typeSize[%llu]",
             maxTmpMemSize_, templateScratchMultiplier, dataTypeSize_),
         HCCL_E_PARA);
     // 计算loopTimes

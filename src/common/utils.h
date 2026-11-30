@@ -47,11 +47,14 @@ inline std::string StringFormat(const char* format, Args... args)
     using namespace std;
     constexpr size_t bufSize = BUFSIZ;
     char buffer[bufSize];
-    size_t actualSize = snprintf_s(&buffer[0], bufSize, bufSize, format, args...);
+    int actualSize = snprintf_s(&buffer[0], bufSize, bufSize, format, args...);
+    if (actualSize < 0) {
+        return "";
+    }
     actualSize++;
 
-    if (actualSize > bufSize) {
-        std::vector<char> newbuffer(actualSize);
+    if (static_cast<size_t>(actualSize) > bufSize) {
+        std::vector<char> newbuffer(static_cast<size_t>(actualSize));
         snprintf_s(newbuffer.data(), actualSize, actualSize, format, args...);
         return newbuffer.data();
     }

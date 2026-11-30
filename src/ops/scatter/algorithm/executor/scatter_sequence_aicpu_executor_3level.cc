@@ -360,7 +360,7 @@ ScatterSequenceAicpu3LevelExecutor<AlgTopoMatch, InsAlgTemplate0, InsAlgTemplate
     const std::shared_ptr<InsAlgTemplate>& algTemplate, TemplateResource& tempResource) const
 {
     AlgResourceRequest req;
-    algTemplate->GetRes(req);
+    CHK_RET(algTemplate->GetRes(req));
     if (channelLevelIdx >= remoteRankToChannelInfo_.size()) {
         HCCL_ERROR(
             "[ScatterSequenceAicpu3LevelExecutor][GenTempResource] myRank[%u] channelLevelIdx[%u] should be lower "

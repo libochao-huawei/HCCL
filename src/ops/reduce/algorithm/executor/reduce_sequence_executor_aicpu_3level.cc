@@ -730,7 +730,7 @@ HcclResult ReduceSequenceExecutorAicpu3Level<
         const std::shared_ptr<AlgTemplate>& algTemplate, TemplateResource& tempResource) const
 {
     AlgResourceRequest req;
-    algTemplate->GetRes(req);
+    CHK_RET(algTemplate->GetRes(req));
     if (channelLevelIdx >= remoteRankToChannelInfo_.size()) {
         HCCL_ERROR(
             "[ReduceSequenceExecutorAicpu3Level][GenTempResource] channelLevelIdx[%u] should be lower "

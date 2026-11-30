@@ -32,7 +32,7 @@ inline void GetConcurrentPortNum(u32 rankSize, u32 ratio, u32 tune, u32& meshPor
 {
     constexpr uint32_t MESH_PORT_BASE = 20;
     constexpr uint32_t CLOS_PORT_BASE = 80;
-    meshPort = MESH_PORT_BASE * (rankSize - 1) + ratio * (rankSize - tune);
+    meshPort = (rankSize > 0) ? (MESH_PORT_BASE * (rankSize - 1) + ratio * (rankSize - tune)) : 0;
     closPort = CLOS_PORT_BASE;
 }
 

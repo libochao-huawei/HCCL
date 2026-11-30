@@ -178,6 +178,7 @@ ReduceNHR::KernelRun(const OpParam& param, const TemplateDataParams& tempAlgPara
     HCCL_INFO("[KernelRun] sliceSize: %u, count_: %u, typeSize: %u", tempAlgParams.sliceSize, count_, dataTypeSize);
 
     const std::map<u32, std::vector<ChannelInfo>>& channels = templateResource.channels;
+    CHK_PRT_RET(channels.empty(), HCCL_ERROR("[ReduceNHR] channels is empty."), HCCL_E_INTERNAL);
     HCCL_DEBUG(
         "[Kernel Run] myRank_[%u], channels.size():%zu, channels first[%u]", myRank_, channels.size(),
         channels.begin()->first);
@@ -607,37 +608,6 @@ HcclResult ReduceNHR::GetStepInfoList(std::vector<AicpuNHRStepInfo>& stepInfoLis
         }
     }
     return HcclResult::HCCL_SUCCESS;
-}
-
-std::pair<std::vector<DataSlice>, std::vector<DataSlice>>
-ReduceNHR::getTxRxSlices(const AicpuNHRStepInfo& stepInfo, const std::map<u32, std::vector<ChannelInfo>>& channels)
-{
-    std::vector<DataSlice> txSlices;
-    std::vector<DataSlice> rxSlices;
-
-    u64 dataTypeSize = DATATYPE_SIZE_TABLE[dataType_];
-
-    for (u32 i = 0; i < stepInfo.nSlices; i++) {
-        u32 txRank = stepInfo.txSliceIdxs[i];
-        u32 rxRank = stepInfo.rxSliceIdxs[i];
-        u64 txOffset = sliceInfoVec_.at(txRank).at(0).offset + buffInfo_.hcclBuffBaseOff;
-        u64 txSize = sliceInfoVec_.at(txRank).at(0).size;
-        u64 rxOffset = sliceInfoVec_.at(rxRank).at(0).offset + buffInfo_.hcclBuffBaseOff;
-        u64 rxSize = sliceInfoVec_.at(rxRank).at(0).size;
-        void* const txAddr
-            = (txRank == myRank_) ? buffInfo_.hcclBuff.addr : channels.at(txRank).at(0).remoteCclMem.addr;
-        void* const rxAddr
-            = (rxRank == myRank_) ? buffInfo_.hcclBuff.addr : channels.at(rxRank).at(0).remoteCclMem.addr;
-        HCCL_DEBUG(
-            "[getTxRxSlices] myRank:%u, i:%u, txRank:%u, txOffset:%u, txSize:%u, rxRank:%u,rxOffset:%u, "
-            "rxSize:%u, txAddr:[%#llx], rxAddr:[%#llx]",
-            myRank_, i, txRank, txOffset, txSize, rxRank, rxOffset, rxSize, txAddr, rxAddr);
-
-        // 默认reduceInBuffType_为SCRATCH的场景
-        txSlices.emplace_back(txAddr, txOffset, txSize, txSize / dataTypeSize);
-        rxSlices.emplace_back(rxAddr, rxOffset, rxSize, rxSize / dataTypeSize);
-    }
-    return std::make_pair(txSlices, rxSlices);
 }
 
 HcclResult ReduceNHR::getMyAlgRank()

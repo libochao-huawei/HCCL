@@ -319,6 +319,10 @@ InsV2AlltoAllSequenceExecutor<AlgTopoMatch>::Orchestrate(const OpParam& param, c
     threads_ = resCtx.threads;
 
     dataType_ = param.all2AllVDataDes.sendType;
+    CHK_PRT_RET(
+        static_cast<u32>(dataType_) >= HCCL_DATA_TYPE_RESERVED || HCCL_SIZE_TABLE[dataType_] == 0,
+        HCCL_ERROR("[InsV2AlltoAllSequenceExecutor][Orchestrate] invalid dataType[%u]", static_cast<u32>(dataType_)),
+        HCCL_E_PARA);
     dataTypeSize_ = HCCL_SIZE_TABLE[dataType_];
 
     CHK_RET(BuildStageTemplates(param));

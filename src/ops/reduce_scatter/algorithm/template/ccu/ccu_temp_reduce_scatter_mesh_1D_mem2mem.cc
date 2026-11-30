@@ -23,7 +23,11 @@ std::vector<CostModelParam> CcuTempReduceScatterMesh1DMem2Mem::CalcCostCoeff(Cal
     // kernelNum = (kernelNum > 6) ? kernelNum : 6;
     // int RTT1 = (param.netType == CommTopo::COMM_TOPO_CLOS) ? 4 : 2;
     int RTT1 = 2;
-    int rankSizeC = 0.6 * param.rankSize;
+    if (param.rankSize == 0) {
+        HCCL_ERROR("[CcuTempReduceScatterMesh1DMem2Mem] param.rankSize is 0.");
+        return {};
+    }
+    int rankSizeC = static_cast<int>(0.6 * param.rankSize);
     rankSizeC = (param.netType == CommTopo::COMM_TOPO_CLOS) ? rankSizeC : rankSizeC * param.repeatednum;
     int kernelNum = (rankSizeC + 3 * RTT1 + log2(param.rankSize) * 2) / 2;
     float A = 0.0f;

@@ -36,7 +36,6 @@ struct AllGatherVMesh1DMem2MemContext : CcuKernelCtxBase {
     ccu::Variable mySliceSize;
     ccu::Variable mySliceSizeOutputOffset;
     GroupOpSizeVars localGoSize;
-    // 单个 ccu::Event 的 16 位 mask 最多支持 16 个 rank 信号，改用 CcuEventGroup 支持 rankSize > 16
     CcuEventGroup eventGroup;
     ccu::LocalAddr src;
     ccu::LocalAddr localDst;

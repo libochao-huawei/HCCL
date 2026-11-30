@@ -232,7 +232,7 @@ InsV2AllReduceOrderPreservedExecutor<AlgTopoMatch, InsAlgTemplateRS, InsAlgTempl
         const std::shared_ptr<InsAlgTemplate>& algTemplate, TemplateResource& tempResource)
 {
     AlgResourceRequest req;
-    algTemplate->GetRes(req);
+    CHK_RET(algTemplate->GetRes(req));
 
     if (channelLevelIdx >= remoteRankToChannelInfo_.size()) {
         HCCL_ERROR(

@@ -139,7 +139,7 @@ HcclResult ScatterNHR::RunScatterNHR(std::vector<ChannelInfo>& channels)
     // 逐步编排任务
     for (u32 step = 0; step < nSteps; step++) {
         InterServerAlgoStep stepInfo;
-        GetStepInfo(step, nSteps, interRank_, interRankSize_, stepInfo);
+        CHK_RET(GetStepInfo(step, nSteps, interRank_, interRankSize_, stepInfo));
 
         HCCL_DEBUG(
             "[ScatterNHR][RunScatterNHR] rank[%u] recvFrom[%u] sendTo[%u] step[%u]", interRank_, stepInfo.fromRank,

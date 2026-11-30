@@ -915,7 +915,13 @@ HcclResult ExecuteAivCacheLogic(
         recordingGuard.Start(reinterpret_cast<u64>(param.inputPtr), reinterpret_cast<u64>(param.outputPtr));
     }
 
-    CHK_RET(executor->Orchestrate(param, resCtxHost));
+    HcclResult orchRet = executor->Orchestrate(param, resCtxHost);
+    if (orchRet != HCCL_SUCCESS) {
+        g_recordingQueue = nullptr;
+        g_baseInputAddr = 0;
+        g_baseOutputAddr = 0;
+        return orchRet;
+    }
 
     if (useCache && g_recordingQueue) {
         AivCacheIndexCtx* indexCtx = nullptr;
@@ -954,6 +960,8 @@ HcclResult FallbackOp(
     uint64_t fallbackCtxSize = sizeof(FallbackCtxData);
     CHK_RET(HcclEngineCtxCreate(comm, param.fallbackTag, CommEngine::COMM_ENGINE_CCU, fallbackCtxSize, &fallbackCtx));
     auto* ctxData = static_cast<FallbackCtxData*>(fallbackCtx);
+    auto memsetRet = memset_s(ctxData, fallbackCtxSize, 0, fallbackCtxSize);
+    CHK_PRT_RET(memsetRet != EOK, HCCL_ERROR("[%s] failed to memset fallbackCtx.", __func__), HCCL_E_INTERNAL);
     CHK_RET(ReSelector(comm, param, topoInfo, algName, nextConfig));
     auto copyRet = sprintf_s(ctxData->algName, sizeof(ctxData->algName), "%s", algName.c_str());
     if (copyRet <= 0) {

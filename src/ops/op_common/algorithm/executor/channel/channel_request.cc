@@ -105,6 +105,8 @@ CalcMesh2DChannelConnect(u32 myRank, const std::vector<std::vector<u32>>& tempVT
     connectRanks.clear();
     u32 myAlgRank;
     for (u32 dim = 0; dim < tempVTopo.size(); dim++) {
+        CHK_PRT_RET(
+            tempVTopo[dim].empty(), HCCL_ERROR("[CalcResLinksMesh2D] tempVTopo[%u] is empty.", dim), HCCL_E_INTERNAL);
         CHK_RET(GetAlgRankChannel(myRank, tempVTopo[dim], myAlgRank));
         for (u32 queIdx = 0; queIdx < tempVTopo[dim].size() - 1; queIdx++) {
             u32 neighborAlgRank = (myAlgRank + 1 + queIdx) % (tempVTopo[dim].size());

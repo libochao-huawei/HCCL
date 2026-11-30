@@ -155,6 +155,7 @@ HcclResult InsTempSendHostNicDpu::RunDpuTransfer(
         if (rankId == myRank_) {
             continue;
         }
+        offset = 0;
         uint8_t* cclInput = static_cast<uint8_t*>(tempAlgParam.buffInfo.hcclBuff.addr);
         uint64_t cclInputSize = tempAlgParam.buffInfo.hcclBuff.size;
 
@@ -179,6 +180,10 @@ HcclResult InsTempSendHostNicDpu::RunDpuTransfer(
             // 写数据
             offset += sizePerRound;
             sizePerRound = (sizeResidue > cclInputSize) ? cclInputSize : sizeResidue;
+            CHK_PRT_RET(
+                sizePerRound == 0,
+                HCCL_ERROR("[InsTempSendHostNicDpu] sizePerRound is 0, cclBuffSize[%llu].", cclInputSize),
+                HCCL_E_INTERNAL);
 
 #ifdef AICPU_COMPILE
             CHK_RET(static_cast<HcclResult>(HcommLocalCopyOnThread(thread, cclInput, input + offset, sizePerRound)));

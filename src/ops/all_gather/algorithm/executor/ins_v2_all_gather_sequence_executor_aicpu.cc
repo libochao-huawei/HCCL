@@ -372,7 +372,7 @@ HcclResult InsV2AllGatherSequenceExecutorAicpu<AlgTopoMatch, InsAlgTemplate0, In
     TemplateResource& tempReousrce) const
 {
     AlgResourceRequest req;
-    algTemplate.GetRes(req);
+    CHK_RET(algTemplate.GetRes(req));
     if (channelLevelIdx >= remoteRankToChannelInfo_.size()) {
         HCCL_ERROR(
             "[InsV2AllGatherSequenceExecutorAicpu][GenTempResource] channelLevelIdx[%u] should be lower "

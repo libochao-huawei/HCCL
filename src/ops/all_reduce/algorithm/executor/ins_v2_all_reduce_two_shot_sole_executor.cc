@@ -292,7 +292,7 @@ HcclResult InsV2AllReduceTwoShotSoleExecutor<AlgTopoMatch, InsAlgTemplate0, InsA
     TemplateResource& tempResource) const
 {
     AlgResourceRequest req;
-    algTemplate->GetRes(req);
+    CHK_RET(algTemplate->GetRes(req));
     if (remoteRankToChannelInfo_.empty()) {
         HCCL_ERROR("[InsV2AllReduceTwoShotSoleExecutor][GenTempResource] remoteRankToChannelInfo_ is empty");
         return HCCL_E_INTERNAL;

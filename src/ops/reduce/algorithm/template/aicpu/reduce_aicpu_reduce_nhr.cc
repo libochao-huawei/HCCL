@@ -164,6 +164,7 @@ HcclResult ReduceAicpuReduceNHR::KernelRun(
         dataTypeSize);
 
     const std::map<u32, std::vector<ChannelInfo>>& channels = templateResource.channels;
+    CHK_PRT_RET(channels.empty(), HCCL_ERROR("[ReduceAicpuReduceNHR] channels is empty."), HCCL_E_INTERNAL);
     HCCL_DEBUG(
         "[ReduceAicpuReduceNHR][Kernel Run] myRank_[%u], channels.size():%zu, channels first[%u]", myRank_,
         channels.size(), channels.begin()->first);

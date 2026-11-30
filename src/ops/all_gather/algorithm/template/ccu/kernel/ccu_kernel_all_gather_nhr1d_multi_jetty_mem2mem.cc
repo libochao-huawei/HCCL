@@ -130,6 +130,11 @@ static CcuResult DoSendRecvSlices(
     dstMemTmp.addr = dstMem.addr;
     dstMemTmp.token = dstMem.token;
 
+    CHK_PRT_RET(
+        arg->jettyNum > 16,
+        HCCL_ERROR("[CcuKernelAllGatherNHR1DMultiJetty] jettyNum[%u] exceeds 16-bit event mask.", arg->jettyNum),
+        CCU_E_PARA);
+
     CCU_IF(ctx.sliceSizePerJetty != 0)
     {
         for (uint32_t i = 0; i < arg->jettyNum - 1; ++i) {

@@ -123,6 +123,7 @@ bool AutoSelectorBase::IsSmallDataCCU(const u64 dataSize, const u64 rankSize) co
 {
     if (rankSize == 0) {
         HCCL_WARNING("the selector is not set RankSize");
+        return false;
     }
     return (dataSize <= CCU_PARALLEL_MAX_DATA_SIZE) ? true : false;
 }

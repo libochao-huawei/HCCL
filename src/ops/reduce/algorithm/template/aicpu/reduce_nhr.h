@@ -65,8 +65,6 @@ private:
 
     HcclResult GetStepInfoList(std::vector<AicpuNHRStepInfo>& stepInfoList) const;
     HcclResult GetStepInfo(u32 step, u32 nSteps, AicpuNHRStepInfo& stepInfo) const;
-    std::pair<std::vector<DataSlice>, std::vector<DataSlice>>
-    getTxRxSlices(const AicpuNHRStepInfo& stepInfo, const std::map<u32, std::vector<ChannelInfo>>& channels);
     HcclResult getMyAlgRank();
 
     bool IsRootAlgRank(u32 algRank) const;

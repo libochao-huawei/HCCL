@@ -959,6 +959,8 @@ const std::map<AlgoType, std::string>& GetAlgoTypeToNameMap()
         {AlgoType::PAIRWISE, "Pairwise"},
         {AlgoType::HD, "HD"},
         {AlgoType::RHD, "RHD"},
+        {AlgoType::NHR_NDA, "NHRNDA"},
+        {AlgoType::MESH_NDA, "MeshNDA"},
     };
     return map;
 }

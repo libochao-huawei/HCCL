@@ -148,6 +148,13 @@ DoRepeatAllGatherNHRSingleStep(AllGatherOmniPipeNHR1DMem2MemContext& ctx, const 
     src.token = ctx.token[arg->myRankIdx];
     dst.token = ctx.token[toRankIdx];
 
+    CHK_PRT_RET(
+        sendSliceIdxList.size() > 16,
+        HCCL_ERROR(
+            "[CcuKernelAllGatherOmniPipeNHR1D] sendSliceIdxList size[%zu] exceeds 16-bit event mask.",
+            sendSliceIdxList.size()),
+        CCU_E_PARA);
+
     // 通知对端rank自己准备好了-前同步
     CCU_CHK_RET(ccu::NotifyRecord(recvChannel, CKE_IDX_0, 1 << STEP_PRE_SYNC_ID));
     CCU_CHK_RET(ccu::NotifyWait(sendChannel, CKE_IDX_0, 1 << STEP_PRE_SYNC_ID));

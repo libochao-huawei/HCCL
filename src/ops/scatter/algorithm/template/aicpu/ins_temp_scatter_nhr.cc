@@ -405,7 +405,7 @@ HcclResult InsTempScatterNHR::RunNHR(
     for (u32 channelIdx = 0; channelIdx < channelsPerRank_; channelIdx++) {
         for (u32 step = 0; step < nSteps; step++) {
             AicpuNHRStepInfo stepInfo;
-            GetStepInfo(step, nSteps, stepInfo);
+            CHK_RET(GetStepInfo(step, nSteps, stepInfo));
             // 只有Tx,使用send指令
             if (stepInfo.txSliceIdxs.size() > 0 && stepInfo.rxSliceIdxs.size() == 0) {
                 CHK_RET(BatchSend(stepInfo, channels, threads.at(channelIdx), tempAlgParams, channelIdx));

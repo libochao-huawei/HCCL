@@ -145,6 +145,8 @@ SelectorStatus AlltoAllAutoSelector::SelectAicpuAlgo(
         if (topoInfo->level0Topo == Level0Shape::MESH_1D || topoInfo->level0Topo == Level0Shape::CLOS
             || topoInfo->level0Topo == Level0Shape::MESH_1D_CLOS) {
             selectAlgName = "AicpuAllToAllSoleMesh";
+            HCCL_INFO("[AlltoAllAutoSelector][%s] Algo match [%s]", __func__, selectAlgName.c_str());
+            return SelectorStatus::MATCH;
         } else {
             HCCL_ERROR("[AlltoAllAutoSelector][%s] hccl algo no match", __func__);
             return SelectorStatus::NOT_MATCH;
