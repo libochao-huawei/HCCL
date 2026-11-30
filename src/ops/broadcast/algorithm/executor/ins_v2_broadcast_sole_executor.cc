@@ -358,7 +358,8 @@ REGISTER_EXEC_V2(
     InsTempBroadcastNHR);
 REGISTER_ALG_ATTRS(
     AicpuBroadcastSoleNHRMultiLink, topo.supportLevel0Topos = LEVEL0_TOPO_CLOS; topo.isSupportLevel1Nhr = true;
-    topo.maxTopoLevelNum = 2; topo.topoCustomCheck = [](const TopoInfoWithNetLayerDetails* topo) -> bool {
+    topo.maxTopoLevelNum = TOPO_LEVEL_NUM_3;
+    topo.topoCustomCheck = [](const TopoInfoWithNetLayerDetails* topo) -> bool {
         if (topo->level0MeshType == Level0MeshType::TWO_DIE_REGULAR) {
             return false;
         }
