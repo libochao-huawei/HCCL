@@ -542,10 +542,18 @@ HcclResult InsReduceScatterParallelExecutor<AlgTopoMatch, InsAlgTemplate0, InsAl
     InsAlgTemplate0 intraTempAlg(param, resCtx.topoInfo.userRank, temp0HierarchyInfo);
     InsAlgTemplate1 interTempAlg(param, resCtx.topoInfo.userRank, temp1HierarchyInfo);
     if (param.engine == CommEngine::COMM_ENGINE_AICPU_TS) {
-        interTempAlg.SetchannelsPerRank(interChannelMap_);
+        // 单rank退化层级通道映射为空，按层级规模守卫跳过（规避基类空映射断言，
+        // 对齐 sequence executor / executor_3level 先例）
+        if (rankSizeLevel1_ > 1) {
+            CHK_RET(interTempAlg.SetchannelsPerRank(interChannelMap_));
+        }
+        if (rankSizeLevel0_ > 1) {
+            CHK_RET(intraTempAlg.SetchannelsPerRank(intraChannelMap_));
+        }
     }
-    // 将计算资源分配个每个算法
-    PrepareResForTemplate(intraTempAlg, interTempAlg);
+    // 将计算资源分配个每个算法（线程数失配以 HCCL_E_PARA 上抛，避免
+    // intraThreads_.at(0) 越界异常——GetThreadNum 口径放大后该分支可达）
+    CHK_RET(PrepareResForTemplate(intraTempAlg, interTempAlg));
     // 算法展开
     HcclResult ret = OrchestrateLoop(param, resCtx, intraTempAlg, interTempAlg);
     CHK_PRT_RET(
@@ -758,7 +766,7 @@ HcclResult InsReduceScatterParallelExecutor<AlgTopoMatch, InsAlgTemplate0, InsAl
     TemplateResource templateAlgResIntra, templateAlgResInter;
     ThreadHandle* threads = ctx->GetThreadHandlePtr();
     threads_.assign(threads, threads + ctx->threadNum);
-    PrepareResForTemplate(intraTempAlg, interTempAlg);
+    CHK_RET(PrepareResForTemplate(intraTempAlg, interTempAlg));
 
     CcuKernelSubmitInfo* ccuKernelSubmitInfos = ctx->GetCcuKernelSubmitInfoPtr();
 

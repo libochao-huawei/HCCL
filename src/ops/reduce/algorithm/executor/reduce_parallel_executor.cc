@@ -9,6 +9,7 @@
  */
 
 #include <cmath>
+#include <type_traits>
 #include "reduce_parallel_executor.h"
 #include "alg_attrs_registry.h"
 #include "alg_parse.h"
@@ -247,7 +248,16 @@ HcclResult ReduceParallelExecutor<AlgTopoMatch, AlgTemplate0, AlgTemplate1, AlgT
 
     CHK_RET(algTemplatePtrArr_.at(0).at(0)->CalcRes(comm, param, topoInfo, reduceScatterIntraTempRequest));
     CHK_RET(algTemplatePtrArr_.at(0).at(1)->CalcRes(comm, param, topoInfo, reduceScatterInterTempRequest));
-    CHK_RET(algTemplatePtrArr_.at(1).at(0)->CalcRes(comm, param, topoInfo, allGatherIntraTempRequest));
+    if constexpr (
+        std::is_same_v<AlgTemplate0, InsTempReduceScatterMesh1D>
+        && std::is_same_v<AlgTemplate2, InsTempAllGatherMesh1D>) {
+        // 框内 AG 复用 RS 提交的通道建链，独立查链的通道数可能与实建通道不同（priority/普通查链口径不同）。
+        // 申请与执行统一按默认单链(C=1)口径计算 AG 线程，避免运行期按实建通道刷新后框内最大宽度变化，
+        // 导致框间主线程索引错位（阶段间同步发到框内从线程）。RS 框内仍按查链 C 申请并在执行期刷新。
+        CHK_RET(algTemplatePtrArr_.at(1).at(0)->GetRes(allGatherIntraTempRequest));
+    } else {
+        CHK_RET(algTemplatePtrArr_.at(1).at(0)->CalcRes(comm, param, topoInfo, allGatherIntraTempRequest));
+    }
     CHK_RET(algTemplatePtrArr_.at(1).at(1)->CalcRes(comm, param, topoInfo, allGatherInterTempRequest));
 
     for (auto& KernelInfo : reduceScatterIntraTempRequest.ccuKernelInfos) {
@@ -440,8 +450,19 @@ HcclResult ReduceParallelExecutor<AlgTopoMatch, AlgTemplate0, AlgTemplate1, AlgT
     algTemplatePtrArr_.at(1).at(0) = std::make_shared<AlgTemplate2>(param, myRank_, temp0HierarchyInfo_);
     algTemplatePtrArr_.at(1).at(1) = std::make_shared<AlgTemplate3>(param, myRank_, temp1HierarchyInfo_);
     if (param.engine == CommEngine::COMM_ENGINE_AICPU_TS) {
-        algTemplatePtrArr_.at(0).at(1)->SetchannelsPerRank(interLinks_);
-        algTemplatePtrArr_.at(1).at(1)->SetchannelsPerRank(interLinks_);
+        // 单rank退化层级通道映射为空，按层级规模守卫跳过（规避基类空映射断言，
+        // 对齐 sequence executor / RS parallel executor 先例）
+        if (interLocalRankSize_ > 1) {
+            CHK_RET(algTemplatePtrArr_.at(0).at(1)->SetchannelsPerRank(interLinks_));
+            CHK_RET(algTemplatePtrArr_.at(1).at(1)->SetchannelsPerRank(interLinks_));
+        }
+        // 框内仅刷新 RS：AG 资源阶段已按默认单链(GetRes)申请，执行期保持同一口径，
+        // 避免申请/执行两端口径分歧导致框间主线程索引错位。
+        if constexpr (std::is_same_v<AlgTemplate0, InsTempReduceScatterMesh1D>) {
+            if (intraLocalRankSize_ > 1) {
+                CHK_RET(algTemplatePtrArr_.at(0).at(0)->SetchannelsPerRank(intraLinks_));
+            }
+        }
     }
 
     // 算法展开
@@ -480,7 +501,11 @@ ReduceParallelExecutor<AlgTopoMatch, AlgTemplate0, AlgTemplate1, AlgTemplate2, A
     intraThreads_.insert(
         intraThreads_.end(), threads_.begin() + stageSize_ + 1,
         threads_.begin() + stageSize_ + intraThreadsNum.at(stage));
-    interThreads_ = {threads_.at(intraThreadsNumMax + stageSize_ + stage)};
+    // 框间主线程起点恒在池内：上方总量校验已保证 size >= intraMax + interMax + 3，
+    // 而本索引最大为 intraMax + stageSize_ + 1 = intraMax + 3，因 interMax >= 1 恒小于 size，
+    // 无需逐点校验；起点前移错位由框内 AG GetRes 同口径从结构上杜绝，不依赖此处检查。
+    const size_t interMainThreadIndex = static_cast<size_t>(intraThreadsNumMax) + stageSize_ + stage;
+    interThreads_ = {threads_.at(interMainThreadIndex)};
     interThreads_.insert(
         interThreads_.end(), threads_.begin() + intraThreadsNumMax + stageSize_ + stageSize_, threads_.end());
 

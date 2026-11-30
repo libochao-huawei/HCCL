@@ -11,6 +11,8 @@
 #include "aicpu/ins_temp_reduce_scatter_mesh_1D.h"
 #include "template_utils.h"
 
+#include <algorithm>
+
 namespace ops_hccl {
 
 std::vector<CostModelParam> InsTempReduceScatterMesh1D::CalcCostCoeff(CalcCostCoeffParam param)
@@ -77,13 +79,11 @@ HcclResult InsTempReduceScatterMesh1D::CalcRes(
     HcclComm comm, const OpParam& param, const TopoInfoWithNetLayerDetails* topoInfo,
     AlgResourceRequest& resourceRequest)
 {
-    u32 threadNum = templateRankSize_ > 1 ? templateRankSize_ : 1;
-    SetThreadNotifyRequest(threadNum, resourceRequest);
-
-    std::vector<HcclChannelDesc> level0Channels;
     // 校验topoInfo是否为空
     CHK_PRT_RET(
         topoInfo == nullptr, HCCL_ERROR("[InsTempReduceScatterMesh1D][CalcRes] topoInfo is nullptr"), HCCL_E_PARA);
+
+    std::vector<HcclChannelDesc> level0Channels;
     if (topoInfo->level0Topo == Level0Shape::MESH_1D_CLOS && !topoInfo->level0PcieMix) {
         std::vector<HcclChannelDesc> myChannelDescs;
         CHK_RET(CalcChannelRequestMesh1DWithPriorityTopo(
@@ -94,17 +94,26 @@ HcclResult InsTempReduceScatterMesh1D::CalcRes(
             }
         }
     } else {
-        HCCL_DEBUG(
-            "[InsTempReduceScatterMesh1D][CalcRes] CalcChannelRequestMesh1D myRank[%u], notifyNumOnMainThread[%u], "
-            "slaveThreadNum[%u]",
-            myRank_, resourceRequest.notifyNumOnMainThread, resourceRequest.slaveThreadNum);
         CHK_RET(CalcChannelRequestMesh1D(comm, param, topoInfo, subCommRanks_, level0Channels));
     }
 
+    // 多通道场景下每个对端 rank 可能对应多条通道，执行期每条通道独占一条从流，
+    // 因此线程/notify 需按 channelsPerRank 放大，与 GetThreadNum 保持同一口径。
+    // 空通道（MESH_1D_CLOS 过滤非 UB_CTP 后为空）时显式置 1，与执行期
+    // 未刷新时的默认值保持一致，避免两端口径分叉。
+    if (templateRankSize_ > 1 && !level0Channels.empty()) {
+        channelsPerRank_ = CalcChannelsPerRank(level0Channels);
+    } else {
+        channelsPerRank_ = 1;
+    }
+    u32 threadNum = static_cast<u32>(GetThreadNum());
+    SetThreadNotifyRequest(threadNum, resourceRequest);
+
     resourceRequest.channels.push_back(level0Channels);
     HCCL_DEBUG(
-        "[InsTempReduceScatterMesh1D][CalcRes] myRank[%u], notifyNumOnMainThread[%u], slaveThreadNum[%u]", myRank_,
-        resourceRequest.notifyNumOnMainThread, resourceRequest.slaveThreadNum);
+        "[InsTempReduceScatterMesh1D][CalcRes] myRank[%u], channelsPerRank_[%u], notifyNumOnMainThread[%u], "
+        "slaveThreadNum[%u]",
+        myRank_, channelsPerRank_, resourceRequest.notifyNumOnMainThread, resourceRequest.slaveThreadNum);
     return HCCL_SUCCESS;
 }
 
@@ -135,14 +144,23 @@ HcclResult InsTempReduceScatterMesh1D::KernelRun(
     HCCL_INFO(
         "[InsTempReduceScatterMesh1D] KernelRun threadNum_[%u], templateResource.threads.size()[%zu]", threadNum_,
         templateResource.threads.size());
+    // begin()+threadNum_ 截断前置长度校验: 线程池不足时迭代器越界是 UB, 显式报错
+    CHK_PRT_RET(
+        templateResource.threads.size() < threadNum_,
+        HCCL_ERROR(
+            "[InsTempReduceScatterMesh1D] thread pool size[%zu] less than threadNum_[%u].",
+            templateResource.threads.size(), threadNum_),
+        HcclResult::HCCL_E_INTERNAL);
     if (threadNum_ > 1) {
-        std::vector<ThreadHandle> subThreads(templateResource.threads.begin() + 1, templateResource.threads.end());
+        std::vector<ThreadHandle> subThreads(
+            templateResource.threads.begin() + 1, templateResource.threads.begin() + threadNum_);
         GetNotifyIdxMainToSub(notifyIdxMainToSub_);
         CHK_RET(PreSyncInterThreads(templateResource.threads[0], subThreads, notifyIdxMainToSub_));
     }
     CHK_RET(RunReduceScatter(templateResource.channels, templateResource.threads, tempAlgParams));
     if (threadNum_ > 1) {
-        std::vector<ThreadHandle> subThreads(templateResource.threads.begin() + 1, templateResource.threads.end());
+        std::vector<ThreadHandle> subThreads(
+            templateResource.threads.begin() + 1, templateResource.threads.begin() + threadNum_);
         GetNotifyIdxSubToMain(notifyIdxSubToMain_);
         CHK_RET(PostSyncInterThreads(templateResource.threads[0], subThreads, notifyIdxSubToMain_));
     }
@@ -291,7 +309,11 @@ HcclResult InsTempReduceScatterMesh1D::RunReduceScatter(
         const std::vector<ChannelInfo>& curChannels = channels.at(remoteRank);
         CHK_RET(CalcDataSplitByPortGroup(
             sliceCount, DATATYPE_SIZE_TABLE[dataType_], curChannels, elemCountOut_, sizeOut_, elemOffset_));
-        for (u32 channelIdx = 0; channelIdx < channelsPerRank_; channelIdx++) {
+        // per-peer 截断：channelsPerRank_ 是各对端通道数的最大值（CalcChannelsPerRank 取 Max），
+        // 通道数不齐的对端须按 curChannels.size() 截断，否则 curChannels[channelIdx] 越界
+        // （对齐 all_gather Mesh1D 的 Min 口径先例：数据循环按实际通道数、仅线程申请取 Max）
+        u32 curChannelNum = std::min(static_cast<u32>(curChannels.size()), channelsPerRank_);
+        for (u32 channelIdx = 0; channelIdx < curChannelNum; channelIdx++) {
             const ChannelInfo& linkSend = curChannels[channelIdx];
             const ChannelInfo& linkRecv = curChannels[channelIdx];
             sliceSize = sizeOut_[channelIdx];
@@ -361,7 +383,12 @@ void InsTempReduceScatterMesh1D::GetNotifyIdxSubToMain(std::vector<u32>& notifyI
 
 u64 InsTempReduceScatterMesh1D::GetThreadNum() const
 {
-    u32 threadNum = templateRankSize_ > 1 ? templateRankSize_ : 1;
+    // 主线程 + 每个对端 rank 的每条通道各占一条从流；channelsPerRank_ 由
+    // CalcRes（按通道请求）与 SetchannelsPerRank（执行期按通道映射）刷新。
+    u32 threadNum = templateRankSize_ > 1 ? ((templateRankSize_ - 1) * channelsPerRank_ + 1) : 1;
+    HCCL_DEBUG(
+        "[InsTempReduceScatterMesh1D][GetThreadNum] templateRankSize_[%u], channelsPerRank_[%u], threadNum[%u]",
+        templateRankSize_, channelsPerRank_, threadNum);
     return threadNum;
 }
 

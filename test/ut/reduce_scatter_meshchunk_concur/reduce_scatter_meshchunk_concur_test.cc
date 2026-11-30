@@ -13,6 +13,7 @@
 #include <vector>
 
 #include "ins_temp_reduce_scatter_mesh_1D_meshchunk_concur.h"
+#include "aicpu/ins_temp_reduce_scatter_mesh_1D.h"
 #include "cost_model.h"
 
 using namespace ops_hccl;
@@ -338,4 +339,53 @@ TEST(MeshChunkConcurTest, CalcCostCoeffFallbackPortAndZeroPreCopy)
     auto noPreCopyParams = InsTempReduceScatterMesh1DMeshChunkConcur::CalcCostCoeff(fallbackParam);
     ASSERT_EQ(noPreCopyParams.size(), 1u);
     EXPECT_FLOAT_EQ(noPreCopyParams[0].B, 0.0f);
+}
+
+// ============================================================
+// Mesh1D GetThreadNum: 线程口径 (R-1)*channelsPerRank+1
+// ============================================================
+TEST(Mesh1DTest, GetThreadNumDefaultSingleChannel)
+{
+    auto tmpl = std::make_unique<InsTempReduceScatterMesh1D>(MakeOpParam(), 0, MakeSubCommRanks(4));
+
+    // 默认 channelsPerRank_=1: (4-1)*1+1 = 4
+    EXPECT_EQ(tmpl->GetThreadNum(), 4u);
+}
+
+TEST(Mesh1DTest, GetThreadNumMultiChannel)
+{
+    auto tmpl = std::make_unique<InsTempReduceScatterMesh1D>(MakeOpParam(), 0, MakeSubCommRanks(4));
+
+    // 设置 2 通道/对端
+    std::map<u32, std::vector<ChannelInfo>> channelMap;
+    channelMap[1] = {MakeChannelInfo(3), MakeChannelInfo(8)};
+    channelMap[2] = {MakeChannelInfo(3), MakeChannelInfo(8)};
+    channelMap[3] = {MakeChannelInfo(3), MakeChannelInfo(8)};
+    ASSERT_EQ(tmpl->SetchannelsPerRank(channelMap), HCCL_SUCCESS);
+
+    // channelsPerRank_=2: (4-1)*2+1 = 7
+    EXPECT_EQ(tmpl->GetThreadNum(), 7u);
+}
+
+TEST(Mesh1DTest, GetThreadNumSingleRank)
+{
+    auto tmpl = std::make_unique<InsTempReduceScatterMesh1D>(MakeOpParam(), 0, MakeSubCommRanks(1));
+
+    // 单 rank: 无对端，仅主线 1 条
+    EXPECT_EQ(tmpl->GetThreadNum(), 1u);
+}
+
+TEST(Mesh1DTest, GetThreadNumUnevenChannels)
+{
+    auto tmpl = std::make_unique<InsTempReduceScatterMesh1D>(MakeOpParam(), 0, MakeSubCommRanks(4));
+
+    // 对端 1 有 2 通道、对端 2/3 只有 1 通道 → channelsPerRank_ = max = 2
+    std::map<u32, std::vector<ChannelInfo>> channelMap;
+    channelMap[1] = {MakeChannelInfo(3), MakeChannelInfo(8)};
+    channelMap[2] = {MakeChannelInfo(3)};
+    channelMap[3] = {MakeChannelInfo(3)};
+    ASSERT_EQ(tmpl->SetchannelsPerRank(channelMap), HCCL_SUCCESS);
+
+    // (4-1)*2+1 = 7（线程按最大值申请，per-peer 截断在 RunReduceScatter 做）
+    EXPECT_EQ(tmpl->GetThreadNum(), 7u);
 }

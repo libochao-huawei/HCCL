@@ -107,6 +107,7 @@ set(_ut_src
     ${_repo_root}/src/common/hcomm_dlsym/hccl_sym_win_dl.cc
     ${_repo_root}/src/common/hcomm_dlsym/hccl_dl.cc
     # 被测: MeshChunk 基类 + Concur 子类 + NHR 对称写开关
+    ${_repo_root}/src/ops/reduce_scatter/algorithm/template/aicpu/ins_temp_reduce_scatter_mesh_1D.cc
     ${_repo_root}/src/ops/reduce_scatter/algorithm/template/aicpu/ins_temp_reduce_scatter_mesh_1D_meshchunk.cc
     ${_repo_root}/src/ops/reduce_scatter/algorithm/template/aicpu/ins_temp_reduce_scatter_mesh_1D_meshchunk_concur.cc
     ${_repo_root}/src/ops/reduce_scatter/algorithm/template/aicpu/ins_temp_reduce_scatter_nhr.cc

@@ -23,6 +23,7 @@
 #include "alg_attrs_registry.h"
 #include "alg_parse.h"
 #include <cmath>
+#include <type_traits>
 #ifndef AICPU_COMPILE
 #if CANN_VERSION_NUM >= CANN_VERSION(9, 0, 0)
 #include "ccu_temp_all_gather_nhr_1D_mem2mem.h"
@@ -253,7 +254,16 @@ InsAllReduceParallelExecutor<AlgTopoMatch, InsAlgTemplate0, InsAlgTemplate1, Ins
 
     CHK_RET(algTemplate0->CalcRes(comm, param, topoInfo, intraTempRequest));
     CHK_RET(algTemplate1->CalcRes(comm, param, topoInfo, interTempRequest));
-    CHK_RET(algTemplate2->CalcRes(comm, param, topoInfo, intraTempRequest1));
+    if constexpr (
+        std::is_same_v<InsAlgTemplate0, InsTempReduceScatterMesh1D>
+        && std::is_same_v<InsAlgTemplate2, InsTempAllGatherMesh1D>) {
+        // 框内 AG 复用 RS 提交的通道建链，独立查链的通道数可能与实建通道不同（priority/普通查链口径不同）。
+        // 申请与执行统一按默认单链(C=1)口径计算 AG 线程，避免运行期按实建通道刷新后框内最大宽度变化，
+        // 导致框间主线程索引错位（阶段间同步发到框内从线程）。RS 框内仍按查链 C 申请并在执行期刷新。
+        CHK_RET(algTemplate2->GetRes(intraTempRequest1));
+    } else {
+        CHK_RET(algTemplate2->CalcRes(comm, param, topoInfo, intraTempRequest1));
+    }
     CHK_RET(algTemplate3->CalcRes(comm, param, topoInfo, interTempRequest1));
 
     for (auto& KernelInfo : intraTempRequest.ccuKernelInfos) {
@@ -609,8 +619,19 @@ InsAllReduceParallelExecutor<AlgTopoMatch, InsAlgTemplate0, InsAlgTemplate1, Ins
     InsAlgTemplate2 tempAlgIntra1(param, resCtx.topoInfo.userRank, temp0HierarchyInfo_);
     InsAlgTemplate3 tempAlgInter1(param, resCtx.topoInfo.userRank, temp1HierarchyInfo_);
     if (param.engine == CommEngine::COMM_ENGINE_AICPU_TS) {
-        tempAlgInter.SetchannelsPerRank(interLinks_);
-        tempAlgInter1.SetchannelsPerRank(interLinks_);
+        // 单rank退化层级通道映射为空，按层级规模守卫跳过（规避基类空映射断言，
+        // 对齐 sequence executor / RS parallel executor 先例）
+        if (interLocalRankSize_ > 1) {
+            CHK_RET(tempAlgInter.SetchannelsPerRank(interLinks_));
+            CHK_RET(tempAlgInter1.SetchannelsPerRank(interLinks_));
+        }
+        // 框内仅刷新 RS：AG 资源阶段已按默认单链(GetRes)申请，执行期保持同一口径，
+        // 避免申请/执行两端口径分歧导致框间主线程索引错位。
+        if constexpr (std::is_same_v<InsAlgTemplate0, InsTempReduceScatterMesh1D>) {
+            if (intraLocalRankSize_ > 1) {
+                CHK_RET(tempAlgIntra.SetchannelsPerRank(intraLinks_));
+            }
+        }
     }
 
     // 算法展开
@@ -679,6 +700,16 @@ InsAllReduceParallelExecutor<AlgTopoMatch, InsAlgTemplate0, InsAlgTemplate1, Ins
     auto interNotifyOnMainThread = interTempRequest.notifyNumOnMainThread;
 
     intraThreads_.clear();
+    // 边界校验前置: 框间主线程起点 >= 框内从线程上界(intraThreadsNumFinal >= intraThreadsNum),
+    // 先校验起点合法可同时覆盖 intra 取址循环, 避免先 threads_[i] 越界读再报错。
+    const size_t interMainThreadIndex = static_cast<size_t>(intraThreadsNumFinal) + MAIN_THREAD_NUM;
+    CHK_PRT_RET(
+        interMainThreadIndex >= threads_.size(),
+        HCCL_ERROR(
+            "[InsAllReduceParallelExecutor][PrepareResForTemplate] inter main thread index[%zu] exceeds thread pool "
+            "size[%zu].",
+            interMainThreadIndex, threads_.size()),
+        HcclResult::HCCL_E_INTERNAL);
     intraThreads_.emplace_back(threads_[1]);
     if (intraThreadsNum + MAIN_THREAD_NUM >= INTRA_SLAVE_START_IDX) {
         for (u32 i = INTRA_SLAVE_START_IDX; i < intraThreadsNum + MAIN_THREAD_NUM; i++) {
@@ -687,7 +718,7 @@ InsAllReduceParallelExecutor<AlgTopoMatch, InsAlgTemplate0, InsAlgTemplate1, Ins
     }
 
     interThreads_.clear();
-    interThreads_.emplace_back(threads_[intraThreadsNumFinal + MAIN_THREAD_NUM]);
+    interThreads_.emplace_back(threads_[interMainThreadIndex]);
     if (threads_.size() >= intraThreadsNumFinal + INTER_SLAVE_OFFSET) {
         for (u32 i = intraThreadsNumFinal + INTER_SLAVE_OFFSET; i < threads_.size(); i++) {
             interThreads_.emplace_back(threads_[i]);
@@ -725,8 +756,21 @@ InsAllReduceParallelExecutor<AlgTopoMatch, InsAlgTemplate0, InsAlgTemplate1, Ins
     auto intraThreadsNum1 = intraTempRequest1.slaveThreadNum + 1;
     auto intraThreadsNumFinal = std::max(intraThreadsNum, intraThreadsNum1);
 
+    // 边界校验前置: 框间从线程起点(intraThreadsNumFinal+3) >= intra assign 上界
+    // (intraThreadsNum1+2), 先校验可同时覆盖 intra assign 的迭代器区间,
+    // 避免先越界构造迭代器再报错。用 >= : 等界时 inter assign 为空区间,
+    // 后续 interThreads_.at(0) 会抛 out_of_range, 提前显式报错。
+    // 本校验只覆盖线程池太短方向; 框间起点前移错位由 AG GetRes 同口径杜绝。
+    const size_t interSlaveStartIndex = static_cast<size_t>(intraThreadsNumFinal) + INTRA_SLAVE_START_IDX;
+    CHK_PRT_RET(
+        interSlaveStartIndex >= threads_.size(),
+        HCCL_ERROR(
+            "[InsAllReduceParallelExecutor][PrepareResForTemplate23] inter slave start index[%zu] exceeds thread pool "
+            "size[%zu].",
+            interSlaveStartIndex, threads_.size()),
+        HcclResult::HCCL_E_INTERNAL);
     intraThreads_.assign(threads_.begin() + MAIN_THREAD_NUM, threads_.begin() + intraThreadsNum1 + MAIN_THREAD_NUM);
-    interThreads_.assign(threads_.begin() + intraThreadsNumFinal + INTRA_SLAVE_START_IDX, threads_.end());
+    interThreads_.assign(threads_.begin() + interSlaveStartIndex, threads_.end());
     // 用于两个算法同步
     mainThread_ = threads_.at(0);
 
