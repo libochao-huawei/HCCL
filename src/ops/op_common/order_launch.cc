@@ -14,7 +14,7 @@
 #include "hcomm_primitives_dl.h"
 #include "hccl_res_dl.h"
 #include "dlhcomm_function.h"
-#include "rt_external.h"
+#include "stream_capture.h"
 #include "acl/acl_rt.h"
 
 namespace ops_hccl {
@@ -166,10 +166,9 @@ static bool OrderLaunchAdmissionCheck(HcclComm comm, ThreadHandle unfoldThread, 
 }
 
 /**
- * @brief ACLGRAPH模式：将hostOrderThread对应的hostOrderStream经rtStreamAddToModel显式加入capture模型。
- * 替代原event0的归属传播入图：显式入图的流不参与EndCapture的join-back拓扑校验，且hostOrderStream上的
- * notify任务仍可被采集为图action（replay保序依赖）。实现模式对齐op_common.cc的CaptureSlaveStreams()。
- * @param stream          算子执行流（用于查询capture状态与rtModel）
+ * @brief ACLGRAPH模式：将hostOrderStream显式加入capture模型。
+ * 显式入图的流不参与EndCapture的join-back校验，且notify任务可被采集为图action（replay保序依赖）。
+ * @param stream          算子执行流（查询capture状态与rtModel）
  * @param hostOrderThread Host侧保序线程句柄
  * @return HcclResult
  */
@@ -185,30 +184,24 @@ static HcclResult AclgraphOrderLaunchAddHostOrderStreamToModel(aclrtStream strea
             __func__, hostOrderThread),
         HCCL_E_RUNTIME);
 
-    // 2、查询算子执行流的capture状态，取rtModel（isCapture由同流实时查询置位，此处非ACTIVE属状态异常：
-    // 升级告警留痕供replay问题定位；仍按成功降级——若capture恰在本op下发前结束，握手与kernel按eager执行可正确完成）
+    // 2、查询capture状态；不支持/非ACTIVE均按成功降级，仅跳过入图（握手照eager执行可正确完成）
+    CaptureState captureState = CaptureState::INACTIVE;
     aclmdlRI rtModel = nullptr;
-    aclmdlRICaptureStatus captureStatus = aclmdlRICaptureStatus::ACL_MODEL_RI_CAPTURE_STATUS_NONE;
-    aclError ret = aclmdlRICaptureGetInfo(stream, &captureStatus, &rtModel);
-    if (ret == ACL_ERROR_RT_FEATURE_NOT_SUPPORT) {
+    CHK_RET(GetCaptureState(stream, captureState, rtModel));
+    if (captureState == CaptureState::NOT_SUPPORTED) {
         HCCL_WARNING("[%s]Stream capture is not supported, skip adding hostOrderStream to model.", __func__);
         return HCCL_SUCCESS;
     }
-    CHK_PRT_RET(
-        ret != ACL_SUCCESS, HCCL_ERROR("[%s]aclmdlRICaptureGetInfo fail. return[%d].", __func__, ret), HCCL_E_RUNTIME);
-    if (captureStatus != aclmdlRICaptureStatus::ACL_MODEL_RI_CAPTURE_STATUS_ACTIVE) {
+    if (captureState != CaptureState::ACTIVE) {
         HCCL_WARNING(
-            "[%s]captureStatus[%d] is not active in ACLGRAPH mode, skip adding hostOrderStream to model; notify "
+            "[%s]captureStatus is not active in ACLGRAPH mode, skip adding hostOrderStream to model; notify "
             "handshake still proceeds, replay may hang if stream keeps capturing.",
-            __func__, captureStatus);
+            __func__);
         return HCCL_SUCCESS;
     }
 
-    // 3、显式入图（幂等：同流重复add同一模型为no-op，与CaptureSlaveStreams每op重复add一致）
-    rtError_t addRet = rtStreamAddToModel(hostOrderStream, rtModel);
-    CHK_PRT_RET(
-        addRet != RT_ERROR_NONE, HCCL_ERROR("[%s]rtStreamAddToModel fail. return[%d].", __func__, addRet),
-        HCCL_E_RUNTIME);
+    // 3、显式入图（幂等）
+    CHK_RET(AddStreamToCaptureModel(hostOrderStream, rtModel));
     HCCL_INFO("[%s]add hostOrderStream to model success, stream[%p], rtModel[%p]", __func__, hostOrderStream, rtModel);
     return HCCL_SUCCESS;
 }

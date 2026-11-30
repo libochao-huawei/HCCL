@@ -25,6 +25,7 @@
 #include <utility>
 #include "acl_base.h"
 #include "acl_rt.h"
+#include "rt_external.h"
 #include "ut_ir_stub.h"
 #include "hccl_dl.h"
 #include "hcomm_primitives_dl.h"
@@ -93,6 +94,14 @@ extern "C" aclError aclmdlRICaptureGetInfo(aclrtStream stream, aclmdlRICaptureSt
                                              aclmdlRICaptureStatus::ACL_MODEL_RI_CAPTURE_STATUS_NONE;
     }
     return ACL_SUCCESS;
+}
+
+/* 链接占位：stream_capture.cc 现含 AddStreamToCaptureModel（本 UT 不触发），满足符号解析即可 */
+extern "C" rtError_t rtStreamAddToModel(rtStream_t stm, rtModel_t captureMdl)
+{
+    (void)stm;
+    (void)captureMdl;
+    return RT_ERROR_NONE;
 }
 
 extern "C" {

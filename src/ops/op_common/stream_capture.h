@@ -12,13 +12,21 @@
 #define OPS_HCCL_STREAM_CAPTURE_H
 
 #include "hccl.h"
+#include "acl/acl_rt.h"
 
 namespace ops_hccl {
-/* 判定stream是否处于图模式捕获（录制）态：nullptr合法（图编译期离线选路无runtime stream）必非捕获，
- * 直接返回false且不进入ACL捕获查询——防空/脏指针传入；
- * 独立轻依赖编译单元（仅ACL头+log），供op_common/协商模块复用，UT可直连真实实现、打桩下沉到ACL层。
- */
+/* RT capture公共单元（ACL查询+RT入图+log，无dlsym/op_common重依赖），UT打桩下沉到ACL/RT接口层 */
+/* 捕获态判定（null安全）：空流合法（图编译期离线选路），查询失败/不支持均按非捕获 */
 bool IsStreamInCaptureMode(aclrtStream stream);
+
+/* capture查询三态：NOT_SUPPORTED接口不支持 / INACTIVE非捕获态 / ACTIVE捕获中（rtModel有效） */
+enum class CaptureState { NOT_SUPPORTED, INACTIVE, ACTIVE };
+
+/* 入图链路capture查询（fail-closed）：nullptr或GetInfo失败返回HCCL_E_RUNTIME；降级决策留痕由调用方按状态自理 */
+HcclResult GetCaptureState(aclrtStream stream, CaptureState& state, aclmdlRI& rtModel);
+
+/* 显式入图：rtStreamAddToModel失败映射HCCL_E_RUNTIME（幂等） */
+HcclResult AddStreamToCaptureModel(aclrtStream stream, aclmdlRI rtModel);
 } // namespace ops_hccl
 
 #endif // OPS_HCCL_STREAM_CAPTURE_H

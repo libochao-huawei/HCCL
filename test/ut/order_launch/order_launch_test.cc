@@ -192,6 +192,53 @@ TEST_F(OrderLaunchUtTest, aclgraph_notify_record_fail_returns_error)
     EXPECT_EQ(OrderLaunchUtStub::g_notifyWaitCalls, 0);
 }
 
+// host acquire 失败：Phase1 首步短路，零入图、零 notify
+TEST_F(OrderLaunchUtTest, aclgraph_acq_host_fail_returns_error)
+{
+    OrderLaunchUtStub::g_acqRet = HCCL_E_INTERNAL;
+    OrderLaunch orderLaunch;
+    ThreadHandle unfoldThread = UT_UNFOLD_THREAD;
+    OpParam param = MakeParam(true, OpMode::OPBASE);
+    ASSERT_EQ(orderLaunch.HcclOrderLaunchPrepare(MakeComm(), param, unfoldThread), HCCL_SUCCESS);
+    EXPECT_EQ(
+        orderLaunch.HcclOrderLaunchToOrderStream(MakeComm(), param, unfoldThread, ORDER_UNFOLD_THREAD_NOTIFY_IDX),
+        HCCL_E_INTERNAL);
+    EXPECT_TRUE(OrderLaunchUtStub::g_addCalls.empty());
+    EXPECT_EQ(OrderLaunchUtStub::g_notifyRecordCalls, 0);
+    EXPECT_EQ(OrderLaunchUtStub::g_notifyWaitCalls, 0);
+}
+
+// device acquire 失败：host 链路完成（入图恰一次），短路于 notify0 之前
+TEST_F(OrderLaunchUtTest, aclgraph_acq_device_fail_returns_error)
+{
+    OrderLaunchUtStub::g_deviceAcqRet = HCCL_E_INTERNAL;
+    OrderLaunch orderLaunch;
+    ThreadHandle unfoldThread = UT_UNFOLD_THREAD;
+    OpParam param = MakeParam(true, OpMode::OPBASE);
+    ASSERT_EQ(orderLaunch.HcclOrderLaunchPrepare(MakeComm(), param, unfoldThread), HCCL_SUCCESS);
+    EXPECT_EQ(
+        orderLaunch.HcclOrderLaunchToOrderStream(MakeComm(), param, unfoldThread, ORDER_UNFOLD_THREAD_NOTIFY_IDX),
+        HCCL_E_INTERNAL);
+    EXPECT_EQ(OrderLaunchUtStub::g_addCalls.size(), 1u);
+    EXPECT_EQ(OrderLaunchUtStub::g_notifyRecordCalls, 0);
+}
+
+// Phase1 notify wait 失败：record 成功后 wait 短路
+TEST_F(OrderLaunchUtTest, aclgraph_notify_wait_fail_returns_error)
+{
+    OrderLaunchUtStub::g_notifyWaitRet = HCCL_E_INTERNAL;
+    OrderLaunch orderLaunch;
+    ThreadHandle unfoldThread = UT_UNFOLD_THREAD;
+    OpParam param = MakeParam(true, OpMode::OPBASE);
+    ASSERT_EQ(orderLaunch.HcclOrderLaunchPrepare(MakeComm(), param, unfoldThread), HCCL_SUCCESS);
+    EXPECT_EQ(
+        orderLaunch.HcclOrderLaunchToOrderStream(MakeComm(), param, unfoldThread, ORDER_UNFOLD_THREAD_NOTIFY_IDX),
+        HCCL_E_INTERNAL);
+    EXPECT_EQ(OrderLaunchUtStub::g_addCalls.size(), 1u);
+    EXPECT_EQ(OrderLaunchUtStub::g_notifyRecordCalls, 1);
+    EXPECT_EQ(OrderLaunchUtStub::g_notifyWaitCalls, 1);
+}
+
 // resGetInfo 非 SUCCESS：反查降级为空指针 → HCCL_E_RUNTIME，notify 零调用
 TEST_F(OrderLaunchUtTest, aclgraph_thread_res_getinfo_not_success)
 {
@@ -227,6 +274,22 @@ TEST_F(OrderLaunchUtTest, aclgraph_dlsym_missing_returns_error)
     dlFuncs.dlHcommThreadResGetInfo = savedFunc; // 保守恢复
 }
 
+// 空流属上游异常：fail-closed返回HCCL_E_RUNTIME，零入图、零notify（对齐base语义）
+TEST_F(OrderLaunchUtTest, aclgraph_null_stream_fail_closed)
+{
+    OrderLaunch orderLaunch;
+    ThreadHandle unfoldThread = UT_UNFOLD_THREAD;
+    OpParam param = MakeParam(true, OpMode::OPBASE);
+    param.stream = nullptr;
+    ASSERT_EQ(orderLaunch.HcclOrderLaunchPrepare(MakeComm(), param, unfoldThread), HCCL_SUCCESS);
+    EXPECT_EQ(
+        orderLaunch.HcclOrderLaunchToOrderStream(MakeComm(), param, unfoldThread, ORDER_UNFOLD_THREAD_NOTIFY_IDX),
+        HCCL_E_RUNTIME);
+    EXPECT_TRUE(OrderLaunchUtStub::g_addCalls.empty());
+    EXPECT_EQ(OrderLaunchUtStub::g_notifyRecordCalls, 0);
+    EXPECT_EQ(OrderLaunchUtStub::g_notifyWaitCalls, 0);
+}
+
 // OPBASE 模式：零入图
 TEST_F(OrderLaunchUtTest, opbase_mode_no_add)
 {
@@ -251,6 +314,16 @@ TEST_F(OrderLaunchUtTest, ge_mode_no_add)
         orderLaunch.HcclOrderLaunchToOrderStream(MakeComm(), param, unfoldThread, ORDER_UNFOLD_THREAD_NOTIFY_IDX),
         HCCL_SUCCESS);
     EXPECT_TRUE(OrderLaunchUtStub::g_addCalls.empty());
+}
+
+// GE Prepare 阶段 acquire 失败：错误直接传播
+TEST_F(OrderLaunchUtTest, ge_prepare_acq_fail_returns_error)
+{
+    OrderLaunchUtStub::g_acqRet = HCCL_E_INTERNAL;
+    OrderLaunch orderLaunch;
+    ThreadHandle unfoldThread = UT_UNFOLD_THREAD;
+    OpParam param = MakeParam(false, OpMode::OFFLOAD);
+    EXPECT_EQ(orderLaunch.HcclOrderLaunchPrepare(MakeComm(), param, unfoldThread), HCCL_E_INTERNAL);
 }
 
 // unfoldThread 为 0：Phase1 跳过，零入图
@@ -494,6 +567,22 @@ TEST_F(OrderLaunchUtTest, phase2_wait_notify_once)
     EXPECT_EQ(OrderLaunchUtStub::g_notifyWaitCalls - waitCallsBeforePhase2, 1);
     EXPECT_EQ(OrderLaunchUtStub::g_addCalls.size(), 1u);
     EXPECT_GT(OrderLaunchUtStub::g_lastNotifyWaitSeq, OrderLaunchUtStub::g_addSeq);
+}
+
+// Phase2 notify wait 失败：Phase1 成功后二次注入，错误传播
+TEST_F(OrderLaunchUtTest, phase2_notify_wait_fail_returns_error)
+{
+    OrderLaunch orderLaunch;
+    ThreadHandle unfoldThread = UT_UNFOLD_THREAD;
+    OpParam param = MakeParam(true, OpMode::OPBASE);
+    HcclComm comm = MakeComm();
+    ASSERT_EQ(orderLaunch.HcclOrderLaunchPrepare(comm, param, unfoldThread), HCCL_SUCCESS);
+    ASSERT_EQ(
+        orderLaunch.HcclOrderLaunchToOrderStream(comm, param, unfoldThread, ORDER_UNFOLD_THREAD_NOTIFY_IDX),
+        HCCL_SUCCESS);
+    OrderLaunchUtStub::g_notifyWaitRet = HCCL_E_INTERNAL; // Phase1 完成后注入
+    EXPECT_EQ(orderLaunch.HcclOrderLaunchToKernelStream(comm, HOST_ORDER_THREAD_NOTIFY_IDX), HCCL_E_INTERNAL);
+    EXPECT_EQ(OrderLaunchUtStub::g_notifyWaitCalls, 2); // Phase1 与 Phase2 各一次
 }
 
 // Phase2 跳过：零 notify wait

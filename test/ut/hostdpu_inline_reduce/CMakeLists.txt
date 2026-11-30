@@ -64,6 +64,10 @@ macro(_detect_cann_version _target)
             ${_cann_arch_dir}/pkg_inc/hccl
             ${_cann_arch_dir}/pkg_inc/base
             ${_cann_arch_dir}/pkg_inc/hcomm/ccu
+            # stream_capture.cc 含 AddStreamToCaptureModel（rt_external.h），与 order_launch 等 UT 的 RT 头路径对齐
+            ${_cann_arch_dir}/pkg_inc/runtime
+            ${_cann_arch_dir}/pkg_inc/runtime/runtime
+            ${_cann_arch_dir}/pkg_inc/runtime/runtime/rts
         )
         foreach(_arch_dir ${_cann_arch_dirs})
             set(_ut_cann_ver_header "${_arch_dir}/include/version/cann_version.h")

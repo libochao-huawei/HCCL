@@ -28,6 +28,7 @@ extern int32_t g_notifyRecordCalls;
 extern int32_t g_acqRet;
 extern uint64_t g_acqThread;
 extern uint64_t g_deviceAcqThread; // DEVICE 类专用线程句柄（默认与 g_acqThread 同值）
+extern int32_t g_deviceAcqRet;     // DEVICE 类acquire独立返回旋钮（与host失败路径解耦）
 extern bool g_supportDedicated;
 extern int32_t g_captureRet;
 extern int32_t g_captureStatus;

@@ -48,7 +48,7 @@
 #include "alg_param.h"
 #include "alg_type.h"
 #include "op_common.h"
-#include "stream_capture.h"   // IsStreamInCaptureMode（独立编译单元，轻依赖便于UT直连真实实现）
+#include "stream_capture.h"   // RT capture公共单元
 #include "comm_negotiation.h" // NEGOTIATION_COMM_SUFFIX唯一来源收敛于协商模块（生成方/识别方同源）
 #include "ccu_fallback.h"
 #include "ccu_fallback_c.h"
@@ -65,7 +65,6 @@
 #include "hccl_host_comm_dl.h"
 #include "hccl_res_dl.h"
 #include "hccl_rank_graph_dl.h"
-#include "rt_external.h"
 #include "dlhcomm_function.h"
 #include "hcomm_primitives_dl.h"
 #include "hcomm_diag_dl.h"
@@ -1940,19 +1939,14 @@ HcclResult
 CaptureSlaveStreams(HcclComm comm, aclrtStream mainStream, const std::vector<ThreadHandle>& threads, bool& isCapture)
 {
     isCapture = false;
+    CaptureState captureState = CaptureState::INACTIVE;
     aclmdlRI rtModel = nullptr;
-    aclmdlRICaptureStatus captureStatus = aclmdlRICaptureStatus::ACL_MODEL_RI_CAPTURE_STATUS_NONE;
-    aclError ret = aclmdlRICaptureGetInfo(mainStream, &captureStatus, &rtModel);
-    if (ret == ACL_ERROR_RT_FEATURE_NOT_SUPPORT) {
+    CHK_RET(GetCaptureState(mainStream, captureState, rtModel));
+    if (captureState == CaptureState::NOT_SUPPORTED) {
         HCCL_WARNING("[%s]Stream capture is not supported.", __func__);
         return HCCL_SUCCESS;
-    } else {
-        CHK_PRT_RET(
-            ret != ACL_SUCCESS, HCCL_ERROR("[%s]aclmdlRICaptureGetInfo fail. return[%d].", __func__, ret),
-            HCCL_E_RUNTIME);
     }
-    if (captureStatus != aclmdlRICaptureStatus::ACL_MODEL_RI_CAPTURE_STATUS_ACTIVE) {
-        HCCL_INFO("[%s]captureStatus is not active, captureStatus[%d]", __func__, captureStatus);
+    if (captureState != CaptureState::ACTIVE) {
         return HCCL_SUCCESS;
     }
     isCapture = true;
@@ -1964,10 +1958,7 @@ CaptureSlaveStreams(HcclComm comm, aclrtStream mainStream, const std::vector<Thr
             !HcclThreadResGetInfoFunc.dlHcclThreadResGetInfo, HCCL_ERROR("AclGraph is not supported."),
             HCCL_E_NOT_SUPPORT);
         CHK_RET(HcclThreadResGetInfoFunc.dlHcclThreadResGetInfo(comm, threads[i], 0, sizeof(void*), &stream));
-        rtError_t addRet = rtStreamAddToModel(stream, rtModel);
-        CHK_PRT_RET(
-            addRet != RT_ERROR_NONE, HCCL_ERROR("[%s]rtStreamAddToModel fail. return[%d].", __func__, addRet),
-            HCCL_E_RUNTIME);
+        CHK_RET(AddStreamToCaptureModel(stream, rtModel));
         HCCL_DEBUG(
             "[%s]add slaveStream to model success, idx[%zu], stream[%p], rtModel[%p]", __func__, i, stream, rtModel);
     }

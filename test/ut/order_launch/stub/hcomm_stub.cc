@@ -22,6 +22,7 @@ int32_t g_notifyRecordCalls = 0;
 int32_t g_acqRet = 0;
 uint64_t g_acqThread = 0;
 uint64_t g_deviceAcqThread = 0;
+int32_t g_deviceAcqRet = 0;
 bool g_supportDedicated = true;
 int32_t g_captureRet = 0;    // ACL_SUCCESS
 int32_t g_captureStatus = 0; // ACL_MODEL_RI_CAPTURE_STATUS_NONE
@@ -46,6 +47,7 @@ void Reset()
     g_acqRet = 0;
     g_acqThread = 0x1234;            // 默认非零句柄
     g_deviceAcqThread = g_acqThread; // DEVICE 类默认同值
+    g_deviceAcqRet = 0;
     g_supportDedicated = true;
     g_captureRet = 0; // ACL_SUCCESS
     g_captureStatus = static_cast<int32_t>(aclmdlRICaptureStatus::ACL_MODEL_RI_CAPTURE_STATUS_ACTIVE);
@@ -81,7 +83,9 @@ HcclResult HcclDedicatedThreadAcquire(
         // DEVICE 类句柄独立旋钮
         *thread = (useType == HCCL_DED_THREAD_TYPE_AICPU_ORDER_LAUNCH_DEVICE) ? g_deviceAcqThread : g_acqThread;
     }
-    return static_cast<HcclResult>(g_acqRet);
+    // DEVICE 类返回值独立旋钮（host/device失败路径解耦）
+    return static_cast<HcclResult>(
+        (useType == HCCL_DED_THREAD_TYPE_AICPU_ORDER_LAUNCH_DEVICE) ? g_deviceAcqRet : g_acqRet);
 }
 
 bool HcommIsSupportHcclDedicatedThreadAcquire(void) { return g_supportDedicated; }

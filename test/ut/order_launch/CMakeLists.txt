@@ -39,6 +39,7 @@ add_executable(order_launch_test
     order_launch_test.cc
     stub/hcomm_stub.cc
     ${PROJECT_SOURCE_DIR}/src/ops/op_common/order_launch.cc
+    ${PROJECT_SOURCE_DIR}/src/ops/op_common/stream_capture.cc
     ${PROJECT_SOURCE_DIR}/src/ops/op_common/dlhcomm_function.cc
     ${PROJECT_SOURCE_DIR}/src/common/hcomm_dlsym/hccl_dl.cc
     ${PROJECT_SOURCE_DIR}/src/common/log.cc

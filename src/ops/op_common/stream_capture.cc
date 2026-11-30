@@ -12,25 +12,73 @@
 #include "acl_base.h"
 #include "acl_rt.h"
 #include "error_codes/rt_error_codes.h"
+#include "rt_external.h"
 #include "log.h"
 
 namespace ops_hccl {
+namespace {
+    // ops_hccl op层唯一aclmdlRICaptureGetInfo调用点（adapter_acl.cc另有同类实现），降级决策由各包装函数按自身契约解释
+    struct CaptureQuery {
+        aclError ret;
+        aclmdlRICaptureStatus status;
+        aclmdlRI model;
+    };
+
+    CaptureQuery QueryCaptureRaw(aclrtStream stream)
+    {
+        // nullptr（图编译期离线无runtime stream）不进入ACL，视为非捕获
+        CaptureQuery q{ACL_SUCCESS, aclmdlRICaptureStatus::ACL_MODEL_RI_CAPTURE_STATUS_NONE, nullptr};
+        if (stream == nullptr) {
+            return q;
+        }
+        q.ret = aclmdlRICaptureGetInfo(stream, &q.status, &q.model);
+        return q;
+    }
+} // namespace
+
 bool IsStreamInCaptureMode(aclrtStream stream)
 {
-    // 无stream必不在捕获态（图编译期离线选路无runtime stream）；同时防未初始化脏值传入ACL
-    if (stream == nullptr) {
+    CaptureQuery q = QueryCaptureRaw(stream);
+    if (q.ret == ACL_ERROR_RT_FEATURE_NOT_SUPPORT) {
         return false;
     }
-    aclmdlRICaptureStatus captureStatus = aclmdlRICaptureStatus::ACL_MODEL_RI_CAPTURE_STATUS_NONE;
-    aclmdlRI rtModel = nullptr;
-    aclError aclRet = aclmdlRICaptureGetInfo(stream, &captureStatus, &rtModel);
-    if (aclRet == ACL_ERROR_RT_FEATURE_NOT_SUPPORT) {
+    if (q.ret != ACL_SUCCESS) {
+        HCCL_ERROR("[%s] aclmdlRICaptureGetInfo fail, ret[%d]", __func__, q.ret);
         return false;
     }
-    if (aclRet != ACL_SUCCESS) {
-        HCCL_ERROR("[%s] aclmdlRICaptureGetInfo fail, ret[%d]", __func__, aclRet);
-        return false;
+    return q.status == aclmdlRICaptureStatus::ACL_MODEL_RI_CAPTURE_STATUS_ACTIVE;
+}
+
+HcclResult GetCaptureState(aclrtStream stream, CaptureState& state, aclmdlRI& rtModel)
+{
+    state = CaptureState::INACTIVE;
+    rtModel = nullptr;
+    // fail-closed：入图链路空流属上游异常（合法空流场景由IsStreamInCaptureMode承担）
+    CHK_PRT_RET(stream == nullptr, HCCL_ERROR("[%s]stream is nullptr, fail-closed.", __func__), HCCL_E_RUNTIME);
+    CaptureQuery q = QueryCaptureRaw(stream);
+    if (q.ret == ACL_ERROR_RT_FEATURE_NOT_SUPPORT) {
+        state = CaptureState::NOT_SUPPORTED;
+        return HCCL_SUCCESS;
     }
-    return captureStatus == aclmdlRICaptureStatus::ACL_MODEL_RI_CAPTURE_STATUS_ACTIVE;
+    CHK_PRT_RET(
+        q.ret != ACL_SUCCESS, HCCL_ERROR("[%s]aclmdlRICaptureGetInfo fail. return[%d].", __func__, q.ret),
+        HCCL_E_RUNTIME);
+    if (q.status == aclmdlRICaptureStatus::ACL_MODEL_RI_CAPTURE_STATUS_ACTIVE) {
+        state = CaptureState::ACTIVE;
+        rtModel = q.model;
+    } else {
+        // 原始状态留痕（NONE/INIT/INVALIDATED等折叠为INACTIVE前），供replay问题定位
+        HCCL_INFO("[%s]captureStatus[%d] is not active.", __func__, q.status);
+    }
+    return HCCL_SUCCESS;
+}
+
+HcclResult AddStreamToCaptureModel(aclrtStream stream, aclmdlRI rtModel)
+{
+    rtError_t addRet = rtStreamAddToModel(stream, rtModel);
+    CHK_PRT_RET(
+        addRet != RT_ERROR_NONE, HCCL_ERROR("[%s]rtStreamAddToModel fail. return[%d].", __func__, addRet),
+        HCCL_E_RUNTIME);
+    return HCCL_SUCCESS;
 }
 } // namespace ops_hccl
