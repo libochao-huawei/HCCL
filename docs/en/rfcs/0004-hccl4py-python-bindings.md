@@ -60,8 +60,7 @@ Runtime `libhcomm.so` / `libhccl.so` / `libascendcl.so`. Search order matches `h
 ## Impact
 
 - Perf: wrapper overhead ≤ 10µs vs same-process ctypes direct call.
-- Scope: primarily additive under `experimental/`; this PR also includes a small
-  `src/` topo UBG gate fix needed for Ascend 950PR acceptance on CANN 9.2 beta.
+- Scope: primarily additive under `experimental/`; no `src/` changes.
 - Release: optional wheel (`python -m build`); CMake artifacts unchanged.
 
 ## Compatibility

@@ -25,7 +25,7 @@ Optional native baseline: compile `c_allreduce_bench.c` locally (binary ignored 
 
 | Variable | Effect |
 |---|---|
-| `HCCL4PY_CHIP` | `a2` / `a3` / `a5` / `auto` (default) |
+| `HCCL4PY_CHIP` | `a2` / `a3` / `a5` / `auto` (default); aliases `950` / `atlas350` / `ascend950` → `a5` (see `normalize_chip`) |
 | `HCCL4PY_ASSUME_CHIP` | Fallback only when auto-detect finds no product tag |
 | `HCCL_IF_IP` | HCCL runtime NIC selection (not written into ranktable; ranktable `host_ip` comes from `hostname -I` / UDP probe) |
 | `HCCL4PY_PERF_WARMUP` / `ITERS` / `COUNT` / `ROUNDS` / `LIMIT_US` / `JITTER` | Perf knobs |

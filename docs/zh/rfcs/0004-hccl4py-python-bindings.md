@@ -69,7 +69,7 @@ experimental/eco_system/python/
 ## 影响分析
 
 - 性能：绑定层相对同进程 ctypes 直调额外开销目标 ≤ 10µs。
-- 功能范围：主体为 `experimental/` 纯新增；本 PR 另含一处 `src/` 拓扑 UBG 门控宏修复（配合 CANN 9.2 beta 的 `CANN_VERSION(9,2,0,0)` 窗口），以便 Ascend 950PR 验收，不改变既有 C API 语义。
+- 功能范围：主体为 `experimental/` 纯新增，不含 `src/` 改动，不改变既有 C API 语义。
 - 构建发布：新增可选 whl（`python -m build`），不强制改主仓 CMake 产物。
 
 ## 兼容性考虑

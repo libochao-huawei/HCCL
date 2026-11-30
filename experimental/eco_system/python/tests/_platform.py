@@ -25,9 +25,15 @@ import subprocess
 from typing import Dict, List, Optional, Tuple
 
 
+# HCCL4PY_CHIP 的 A5 别名：README 与 normalize_chip/detect_chip 共用同一映射，
+# 保证各套件入口（run_dtype_suite 等）对别名的行为一致。
+_CHIP_ALIASES = {"950": "a5", "atlas350": "a5", "ascend950": "a5"}
+
+
 def detect_chip() -> str:
-    """Return 'a2' | 'a3' | 'a5' from HCCL4PY_CHIP or npu-smi / product name."""
+    """Return 'a2' | 'a3' | 'a5' from HCCL4PY_CHIP (or its A5 aliases) or npu-smi / product name."""
     forced = (os.environ.get("HCCL4PY_CHIP") or "auto").strip().lower()
+    forced = _CHIP_ALIASES.get(forced, forced)
     if forced in ("a2", "a3", "a5"):
         return forced
 
@@ -64,7 +70,8 @@ def detect_chip() -> str:
         return assume
     raise RuntimeError(
         "chip detect failed (npu-smi gave no A2/A3/A5 product tag). "
-        "Set HCCL4PY_CHIP=a2|a3|a5 or HCCL4PY_ASSUME_CHIP explicitly."
+        "Set HCCL4PY_CHIP=a2|a3|a5 (or aliases 950/atlas350/ascend950 for a5) "
+        "or HCCL4PY_ASSUME_CHIP explicitly."
     )
 
 
@@ -147,11 +154,10 @@ def normalize_chip(chip: Optional[str] = None) -> str:
     raw = (chip if chip is not None else (os.environ.get("HCCL4PY_CHIP") or "")).strip().lower()
     if not raw or raw == "auto":
         return detect_chip()
-    aliases = {"950": "a5", "atlas350": "a5", "ascend950": "a5"}
-    chip_n = aliases.get(raw, raw)
+    chip_n = _CHIP_ALIASES.get(raw, raw)
     if chip_n not in ("a2", "a3", "a5"):
         raise ValueError(
-            "chip must be a2|a3|a5 (or aliases 950/atlas350→a5), got %r" % chip
+            "chip must be a2|a3|a5 (or aliases 950/atlas350/ascend950 for a5), got %r" % chip
         )
     return chip_n
 

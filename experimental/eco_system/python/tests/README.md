@@ -25,7 +25,7 @@
 
 | 变量 | 作用 |
 |---|---|
-| `HCCL4PY_CHIP` | `a2` / `a3` / `a5` / `auto`（默认） |
+| `HCCL4PY_CHIP` | `a2` / `a3` / `a5` / `auto`（默认）；别名 `950` / `atlas350` / `ascend950` → `a5`（见 `normalize_chip`） |
 | `HCCL4PY_ASSUME_CHIP` | 自动探测无产品 tag 时的兜底 |
 | `HCCL_IF_IP` | HCCL 运行时网卡选择（不写入 ranktable；`host_ip` 来自 `hostname -I` / UDP 探测） |
 | `HCCL4PY_PERF_WARMUP` / `ITERS` / `COUNT` / `ROUNDS` / `LIMIT_US` / `JITTER` | 性能旋钮 |
