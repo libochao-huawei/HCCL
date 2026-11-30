@@ -99,6 +99,9 @@ set(_ut_src
     ${_repo_root}/src/ops/all_reduce/algorithm/template/aicpu/ins_temp_all_reduce_aicpu_reduce_nhr.cc
     ${_repo_root}/src/ops/all_reduce/algorithm/template/aicpu/ins_temp_all_reduce_nhr.cc
     ${_repo_root}/src/ops/all_gather/algorithm/template/aicpu/ins_temp_all_gather_nhr.cc
+    # ZAxisDetour(SoleMeshConcur) 模板: 仅静态 CalcCostCoeff 被测, 其余方法引用未链接的
+    # Mesh1D 基类符号, 按 function-section 编译交由 --gc-sections 裁掉
+    ${_repo_root}/src/ops/all_gather/algorithm/template/aicpu/ins_temp_all_gather_mesh_1D_Z_axis_detour.cc
     ${_repo_root}/src/ops/reduce_scatter/algorithm/template/aicpu/ins_temp_reduce_scatter_mesh_1D.cc
     ${_repo_root}/src/ops/op_common/algorithm/template/alg_v2_template_base.cc
     ${_repo_root}/src/ops/op_common/algorithm/template/template_utils.cc
@@ -111,6 +114,13 @@ set(_ut_src
     ${_repo_root}/src/ops/op_common/selector/cost_table.cc
     ${_repo_root}/src/ops/op_common/algorithm/executor/registry/coll_alg_v2_exec_registry.cc
     ${_repo_root}/src/common/alg_parse.cc
+)
+
+# ZAxisDetour 模板单独按 function/data-section 编译: 未被测方法(ctor/CalcRes 等)引用的
+# Mesh1D 基类符号不在本目标链接闭包内, 依赖 --gc-sections 按节裁掉
+set_source_files_properties(
+    ${_repo_root}/src/ops/all_gather/algorithm/template/aicpu/ins_temp_all_gather_mesh_1D_Z_axis_detour.cc
+    PROPERTIES COMPILE_OPTIONS "-ffunction-sections;-fdata-sections"
 )
 
 # 编译生产 executor 的 REGISTER_ALG_ATTRS，供 pipeline_alg_attrs_test 读取真实 registry；

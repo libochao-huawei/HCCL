@@ -54,9 +54,6 @@ std::vector<CostModelParam> InsTempAllGatherMesh1D1DZAxisDetour::CalcCostCoeff(C
         level1PortTotal = 0;
     }
     int portNum1 = level1PortTotal;
-    if (param.algName != nullptr && strcmp(param.algName, "AicpuAllGatherSoleMeshConcur") == 0) {
-        portNum1 /= 2;
-    }
     // 分流分母 = level1 端口Σ(与运行态 totalWeight 一致); 0 时全量走 level0
     float level0Ratio = (level1PortTotal > 0) ? static_cast<float>(level0Bandwidth)
                                                     / (level0Bandwidth + static_cast<u32>(level1PortTotal)) :
