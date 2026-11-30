@@ -36,7 +36,7 @@ For example: `0001-add-new-feature.md`
 4. **Writing phase**: Write the system solution following the [RFC template](./0000-template.md).
 5. **Review phase**: Submit the RFC document PR for review. Modify the solution based on feedback.
 6. **Decision phase**:
-   - **Merged**: The Maintainer passes the review, adds `/lgtm` and `/approve`, and merges. Update the status in INDEX.md to `accepted`.
+   - **Merged**: The Committer passes the review, adds `/lgtm` and `/approve`, and merges. Update the status in INDEX.md to `accepted`.
    - **Closed**: The review is not passed. The PR is closed. The number remains `reserved` and is not recycled. The author can restart the review process.
 7. **Implementation phase**: The merged RFC serves as the implementation contract. Code PRs must follow the RFC solution.
 

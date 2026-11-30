@@ -36,7 +36,7 @@ RFC 文件命名格式：`{4位编号}-{简短描述}.md`
 4. **编写阶段**：按 [RFC 模板](./0000-template.md) 撰写系统方案
 5. **评审阶段**：通过 RFC 文档 PR 评审，过程中根据意见修改
 6. **决策阶段**：
-   - **合入**：Maintainer 评审通过，添加 `/lgtm` 与 `/approve` 后合入，INDEX.md 中状态修改为 `accepted`
+   - **合入**：Committer 评审通过，添加 `/lgtm` 与 `/approve` 后合入，INDEX.md 中状态修改为 `accepted`
    - **关闭**：评审未通过，关闭 PR，编号仍保留 `reserved`，编号不回收（作者可重新走评审）
 7. **实施阶段**：合入的 RFC 作为实现合约，代码 PR 需遵循 RFC 方案
 

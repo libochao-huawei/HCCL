@@ -3,6 +3,8 @@
 
 ## 🔥Latest News
 
+- [2026/09] 支持在experimental目录扩展自定义算法，提升生态扩展易用性，详见[PR#2734](https://gitcode.com/cann/hccl/pull/2734)。
+- [2026/08] 使能CostModel评估机制，支持算法灵活选择，详见[PR#2602](https://gitcode.com/cann/hccl/pull/2602)。
 - [2026/05] Ascend950 通信算子支持静态库，详见[Issue#90](https://gitcode.com/cann/hccl/issues/90)，[Issue#105](https://gitcode.com/cann/hccl/issues/105)
 - [2026/04] Ascend950 通信算子支持图模式，详见[PR#613](https://gitcode.com/cann/hccl/pull/613), [PR#340](https://gitcode.com/cann/hccl/pull/340), [PR#296](https://gitcode.com/cann/hccl/pull/296), [GE PR#1620](https://gitcode.com/cann/ge/pull/1620)
 - [2026/03] Ascend950 通信算子支持AIV&AICPU通信引擎（单算子）

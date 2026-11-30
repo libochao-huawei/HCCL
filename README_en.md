@@ -3,6 +3,8 @@ English | [简体中文](./README.md)
 
 ## Latest News
 
+- [2026/09] Custom algorithms can be extended in the experimental directory, improving ecosystem extensibility. For details, see [PR#2734](https://gitcode.com/cann/hccl/pull/2734).
+- [2026/08] The CostModel evaluation mechanism is enabled, supporting flexible algorithm selection. For details, see [PR#2602](https://gitcode.com/cann/hccl/pull/2602).
 - [2026/05] Ascend950 communication operators support static libraries. For details, see [Issue#90](https://gitcode.com/cann/hccl/issues/90) and [Issue#105](https://gitcode.com/cann/hccl/issues/105).
 - [2026/04] Ascend950 communication operators support graph mode. For details, see [PR#613](https://gitcode.com/cann/hccl/pull/613), [PR#340](https://gitcode.com/cann/hccl/pull/340), [PR#296](https://gitcode.com/cann/hccl/pull/296), and [GE PR#1620](https://gitcode.com/cann/ge/pull/1620).
 - [2026/03] Ascend950 communication operators support AIV and AICPU communication engines (single operator).
