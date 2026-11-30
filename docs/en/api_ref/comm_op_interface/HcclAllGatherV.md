@@ -98,7 +98,7 @@ HcclResult HcclAllGatherV(void *sendBuf, uint64_t sendCount, void *recvBuf, cons
 - For Atlas A3 products, only single-server use cases are supported.
 <!-- end id15 -->
 <!-- npu="910b" id16 -->
-- For Atlas A2 products, only multi-server symmetric deployment use cases are supported. Asymmetric deployment (that is, an asymmetric number of devices) is not supported.
+- For Atlas A2 products, only symmetric deployment use cases are supported. Asymmetric deployment (that is, an asymmetric number of devices) is not supported.
 <!-- end id16 -->
 <!-- npu="310p" id10 -->
 - For Atlas inference products, only single-server use cases are supported. A single server supports deploying a maximum of 2 inference devices (4 NPUs).

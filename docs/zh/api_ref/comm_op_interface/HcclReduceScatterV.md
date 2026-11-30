@@ -107,7 +107,7 @@ HcclResult HcclReduceScatterV(void *sendBuf, const void *sendCounts, const void 
 - 针对Atlas A3系列产品，仅支持单Server场景。
 <!-- end id18 -->
 <!-- npu="910b" id19 -->
-- 针对Atlas A2系列产品，仅支持多机对称分布场景，不支持非对称分布（即卡数非对称）的场景。
+- 针对Atlas A2系列产品，仅支持对称分布场景，不支持非对称分布（即卡数非对称）的场景。
 <!-- end id19 -->
 <!-- npu="310p" id8 -->
 - 针对Atlas推理系列产品，仅支持单Server场景，单Server中最大支持部署2张推理卡（即4个NPU）。

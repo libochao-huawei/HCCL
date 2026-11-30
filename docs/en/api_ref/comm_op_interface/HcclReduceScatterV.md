@@ -109,7 +109,7 @@ HcclResult HcclReduceScatterV(void *sendBuf, const void *sendCounts, const void 
 - For Atlas A3 products, only single-server use cases are supported.
 <!-- end id18 -->
 <!-- npu="910b" id19 -->
-- For Atlas A2 products, only multi-server symmetric deployment use cases are supported. Asymmetric deployment (that is, an asymmetric number of devices) is not supported.
+- For Atlas A2 products, only symmetric deployment use cases are supported. Asymmetric deployment (that is, an asymmetric number of devices) is not supported.
 <!-- end id19 -->
 <!-- npu="310p" id8 -->
 - For Atlas inference products, only single-server use cases are supported, and a maximum of two inference devices (4 NPUs) can be deployed in a single server.
