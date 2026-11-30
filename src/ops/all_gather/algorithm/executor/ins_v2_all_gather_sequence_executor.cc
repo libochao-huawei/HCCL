@@ -374,6 +374,15 @@ REGISTER_ALG_ATTRS(
     });
 
 REGISTER_EXECUTOR_BY_TWO_TEMPS(
+    HcclCMDType::HCCL_CMD_ALLGATHER, DpuAllGatherSequenceMeshNHRNDA, InsV2AllGatherSequenceExecutor, TopoMatchTwoLevel,
+    InsTempAllGatherMesh1D, InsTempAllGatherNHRNDA);
+REGISTER_ALG_ATTRS(
+    DpuAllGatherSequenceMeshNHRNDA, topo.supportLevel0Topos = LEVEL0_TOPO_MESH_1D_CLOS; topo.isHostDpuOnly = true;
+    topo.topoCustomCheck = [](const TopoInfoWithNetLayerDetails* topo) -> bool {
+        return !topo->level0PcieMix;
+    });
+
+REGISTER_EXECUTOR_BY_TWO_TEMPS(
     HcclCMDType::HCCL_CMD_ALLGATHER, DpuAllGatherSequenceMeshConcurRHD, InsV2AllGatherSequenceExecutor,
     TopoMatchTwoLevel, InsTempAllGatherMesh1D1DZAxisDetour, InsTempAllGatherRHDDPU);
 REGISTER_ALG_ATTRS(

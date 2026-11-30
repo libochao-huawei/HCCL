@@ -540,7 +540,7 @@ SelectorStatus AllGatherAutoSelector::SelectNdaAlgo(
     if (topoInfo->topoLevelNums > 1) {
         if ((topoInfo->netLayerDetails.localNetInsSizeOfLayer[0] == 1)
             || (topoInfo->level0Topo == Level0Shape::MESH_1D)) {
-            selectAlgName = "DpuAllGatherSequenceNHRNHRNDA";
+            selectAlgName = "DpuAllGatherSequenceMeshNHRNDA";
             HCCL_INFO(
                 "[AllGatherAutoSelector][%s] Algo match [%s], branch[singleNetIns-or-mesh1d]", __func__,
                 selectAlgName.c_str());
@@ -560,7 +560,7 @@ SelectorStatus AllGatherAutoSelector::SelectNdaAlgo(
                 return SelectorStatus::MATCH;
             }
         } else {
-            selectAlgName = "DpuAllGatherSequenceNHRNHRNDA";
+            selectAlgName = "DpuAllGatherSequenceMeshNHRNDA";
             HCCL_INFO(
                 "[AllGatherAutoSelector][%s] Algo match [%s], branch[other-level0topo]", __func__,
                 selectAlgName.c_str());
