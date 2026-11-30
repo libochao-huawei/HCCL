@@ -145,7 +145,7 @@ namespace {
 
     // A5 及以后代际平台返回 true，A2/A3 及更早代际返回 false。
     // PlatformInfoManager 为进程级单例，这里加锁并缓存成功结果，避免并发初始化/读取。
-    // 离线编译等场景可能取不到默认平台信息，此时尝试用 OptionalInfo 中的 SoC 版本再取一次。
+    // 默认平台查询失败时，OptionalInfo 已携带目标 SoC，可直接判代，无需再次初始化并查询平台信息。
     bool IsA5OrLaterPlatform(const char* nodeName)
     {
         static std::mutex platformMutex;
@@ -159,26 +159,19 @@ namespace {
         fe::PlatformInfo platformInfo;
         fe::OptionalInfo optionalInfo;
         auto& platformManager = fe::PlatformInfoManager::Instance();
+        std::string socVersion;
         if (platformManager.GetPlatformInfoWithOutSocVersion(platformInfo, optionalInfo) != ge::GRAPH_SUCCESS) {
-            const std::string& socVersion = optionalInfo.soc_version;
+            // 避免依赖老 toolkit 可能缺失的 InitializePlatformInfo(std::string)/GetPlatformInfo(...)。
+            socVersion = optionalInfo.soc_version;
             if (socVersion.empty()) {
                 OP_LOGW(nodeName, "Get platform info failed, schedule_mode will not be set in ascend config.");
                 return false; // 不缓存失败结果，后续节点可重试
             }
-            const uint32_t initRet = platformManager.InitializePlatformInfo(socVersion);
-            if (initRet != ge::GRAPH_SUCCESS) {
-                OP_LOGW(
-                    nodeName, "Initialize platform info failed by socVersion[%s], ret[%u].", socVersion.c_str(),
-                    initRet);
-                return false;
-            }
-            if (platformManager.GetPlatformInfo(socVersion, platformInfo, optionalInfo) != ge::GRAPH_SUCCESS) {
-                OP_LOGW(nodeName, "Get platform info failed by socVersion[%s].", socVersion.c_str());
-                return false;
-            }
+        } else {
+            socVersion = platformInfo.str_info.short_soc_version;
         }
 
-        isA5OrLater = IsA5OrLaterShortSocVersion(platformInfo.str_info.short_soc_version);
+        isA5OrLater = IsA5OrLaterShortSocVersion(socVersion);
         return *isA5OrLater;
     }
 

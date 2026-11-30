@@ -181,6 +181,18 @@ size_t AscendString::GetLength() const { return name_ == nullptr ? 0U : name_->s
 } // namespace ge
 
 namespace fe {
+namespace {
+    bool g_platformQuerySucceeds = true;
+    std::string g_platformSocVersion = "Ascend910B";
+} // namespace
+
+// UT 注入默认平台查询结果；失败时仅 OptionalInfo 携带 socVersion，模拟离线回退场景。
+void SetPlatformQueryResult(bool succeeded, const std::string& socVersion)
+{
+    g_platformQuerySucceeds = succeeded;
+    g_platformSocVersion = socVersion;
+}
+
 PlatformInfoManager::PlatformInfoManager() = default;
 PlatformInfoManager::~PlatformInfoManager() = default;
 
@@ -192,22 +204,15 @@ PlatformInfoManager& PlatformInfoManager::Instance()
 
 uint32_t PlatformInfoManager::GetPlatformInfoWithOutSocVersion(PlatformInfo& platformInfo, OptionalInfo& optionalInfo)
 {
-    platformInfo.str_info.short_soc_version = "Ascend910B";
-    optionalInfo.soc_version = "Ascend910B";
+    optionalInfo.soc_version = g_platformSocVersion;
+    if (!g_platformQuerySucceeds) {
+        platformInfo.str_info.short_soc_version.clear();
+        return 1U;
+    }
+    platformInfo.str_info.short_soc_version = g_platformSocVersion;
     return 0U;
 }
 
-uint32_t PlatformInfoManager::InitializePlatformInfo(std::string socVersion)
-{
-    (void)socVersion;
-    return 0U;
-}
-
-uint32_t PlatformInfoManager::GetPlatformInfo(
-    const std::string socVersion, PlatformInfo& platformInfo, OptionalInfo& optionalInfo)
-{
-    platformInfo.str_info.short_soc_version = socVersion;
-    optionalInfo.soc_version = socVersion;
-    return 0U;
-}
+// 不提供 InitializePlatformInfo(std::string)/GetPlatformInfo(...) 定义，
+// 以确保 UT 链接阶段即可发现生产代码是否仍引用这两个接口。
 } // namespace fe

@@ -14,6 +14,7 @@
  */
 
 #include <cstdint>
+#include <cstdlib>
 #include <cstdio>
 #include <cstring>
 #include <dirent.h>
@@ -27,6 +28,10 @@
 #include "gtest/gtest.h"
 #include "graph/arg_desc_info.h"
 #include "hccl_gen_task_superkernel.h"
+
+namespace fe {
+void SetPlatformQueryResult(bool succeeded, const std::string& socVersion);
+}
 
 namespace ops {
 TEST(HcclSuperKernelGenTaskTest, BuildSuperKernelArgsFormat)
@@ -89,6 +94,21 @@ namespace {
 
     // Serialize 失败注入开关：true 时模拟老版本 GE 未实现 kHcclSuperKernel 序列化（返回空串）的场景
     bool g_forceEmptySerialize = false;
+
+    // 静态判代缓存需用全新进程隔离；子进程设置标记后仅运行当前用例，避免递归重启。
+    int RunCurrentTestInFreshProcess()
+    {
+        char executable[4096] = {};
+        const ssize_t pathLength = readlink("/proc/self/exe", executable, sizeof(executable) - 1U);
+        if (pathLength <= 0) {
+            return -1;
+        }
+        const auto* testInfo = ::testing::UnitTest::GetInstance()->current_test_info();
+        const std::string filter = std::string(testInfo->test_suite_name()) + "." + testInfo->name();
+        const std::string command
+            = "HCCL_SUPERKERNEL_UT_CHILD=1 " + std::string(executable, pathLength) + " --gtest_filter=" + filter;
+        return std::system(command.c_str());
+    }
 
 } // namespace
 } // namespace ops
@@ -161,8 +181,29 @@ protected:
     void SetUp() override
     {
         g_ctxStub.Reset();
+        fe::SetPlatformQueryResult(true, "Ascend910B");
         g_forceEmptySerialize = false; // 注入开关随用例复位，避免中断的用例残留污染后续用例
     }
+
+    std::string GenerateJson(const std::string& metaDir)
+    {
+        tasks_.clear();
+        g_ctxStub.Reset();
+        g_ctxStub.SetAllValid();
+        g_ctxStub.strAttrs["kernel_meta_parent_dir"] = metaDir;
+        EXPECT_EQ(HcclSuperKernelGenTaskCallback(&ctx_, tasks_), ge::GRAPH_SUCCESS);
+        if (g_ctxStub.setAttrs.count("json_file_path") == 0U) {
+            return "";
+        }
+
+        const std::string& jsonPath = g_ctxStub.setAttrs["json_file_path"];
+        std::ifstream in(jsonPath);
+        const std::string content((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        in.close();
+        std::remove(jsonPath.c_str());
+        return content;
+    }
+
     gert::ExeResGenerationContext ctx_{};
     std::vector<std::vector<uint8_t>> tasks_;
 };
@@ -381,5 +422,41 @@ TEST_F(HcclSuperKernelGenTaskCallbackTest, Success)
 
     std::remove(jsonPath.c_str());
     rmdir(metaDir.c_str());
+}
+
+TEST_F(HcclSuperKernelGenTaskCallbackTest, OptionalSocFallbackA5)
+{
+    if (getenv("HCCL_SUPERKERNEL_UT_CHILD") == nullptr) {
+        EXPECT_EQ(RunCurrentTestInFreshProcess(), 0);
+        return;
+    }
+
+    fe::SetPlatformQueryResult(false, "Ascend950");
+    const std::string metaDir = std::string("/tmp/hccl_sk_ut_fallback_a5_") + std::to_string(getpid());
+    const std::string content = GenerateJson(metaDir);
+    rmdir(metaDir.c_str());
+    ASSERT_FALSE(content.empty());
+    EXPECT_NE(content.find("\"schedule_mode\":1"), std::string::npos);
+}
+
+TEST_F(HcclSuperKernelGenTaskCallbackTest, EmptyOptionalSocFailureIsNotCached)
+{
+    if (getenv("HCCL_SUPERKERNEL_UT_CHILD") == nullptr) {
+        EXPECT_EQ(RunCurrentTestInFreshProcess(), 0);
+        return;
+    }
+
+    const std::string metaDir = std::string("/tmp/hccl_sk_ut_fallback_retry_") + std::to_string(getpid());
+    fe::SetPlatformQueryResult(false, "");
+    const std::string emptyContent = GenerateJson(metaDir);
+    ASSERT_FALSE(emptyContent.empty());
+    EXPECT_EQ(emptyContent.find("\"schedule_mode\""), std::string::npos);
+
+    // 首次失败不得缓存 false；第二次注入 A5 后必须重新查询、判代并写入 schedule_mode。
+    fe::SetPlatformQueryResult(false, "Ascend950");
+    const std::string retryContent = GenerateJson(metaDir);
+    rmdir(metaDir.c_str());
+    ASSERT_FALSE(retryContent.empty());
+    EXPECT_NE(retryContent.find("\"schedule_mode\":1"), std::string::npos);
 }
 } // namespace ops
