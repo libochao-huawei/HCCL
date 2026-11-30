@@ -359,7 +359,8 @@ ge::graphStatus HcomSendOp::ExtractParamsDynamic(hccl::HcclOpState& st)
 
 ge::graphStatus HcomSendOp::LaunchHcclOpDynamic(hccl::HcclOpState& st)
 {
-    // host 侧参数写入, 置于 WorkflowMode 相位包裹之前
+    // host 侧参数写入, 置于本算子 WorkflowMode 相位包裹之前; 但在基类 Execute 外层
+    // LaunchKernelMode 相位之内 (该相位覆盖整个 LaunchHcclOpDynamic)
     HcclResult ret = HcclSetAivCoreLimitGraphMode(st.group, st.aivCoreLimit);
     if (ret != HCCL_SUCCESS) {
         HCCL_ERROR(

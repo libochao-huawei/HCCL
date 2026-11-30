@@ -20,7 +20,14 @@ struct StubCommCall {
     const void* buf2;
     uint64_t count;
     std::string tag;
+    bool launchMode; // 调用瞬间的 HcomSetLaunchKernelMode 相位 — 动态图 launch 相位置位/复位守护断言用
 };
+
+// 相位桩状态: HcomSetLaunchKernelMode 桩记录当前值 (不再丢弃), 通信桩入口快照进 launchMode;
+// 测试夹具每用例复位, 断言"launch 期间为 true / Execute 返回后回 false"
+extern bool g_stubLaunchKernelMode;
+// AllReduce 桩失败注入 (记录后再失败): 驱动 LaunchHcclOpDynamic 失败路径, 断言相位仍复位
+extern bool g_stubArForceFail;
 
 extern std::vector<StubCommCall> g_stubArCalls;
 extern std::vector<StubCommCall> g_stubRsCalls;

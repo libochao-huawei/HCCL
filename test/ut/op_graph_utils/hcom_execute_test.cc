@@ -70,6 +70,9 @@ protected:
         g_stubReduceCalls.clear();
         g_stubRecvCalls.clear();
         g_stubOutputTensors.clear();
+        // 相位桩状态每用例复位 (launch 相位守护用例的断言基线, 防跨用例泄漏)
+        g_stubLaunchKernelMode = false;
+        g_stubArForceFail = false;
     }
 };
 
@@ -138,6 +141,70 @@ TEST_F(ExecuteTest, AllReduceDynamicBatchSingleSlice)
     // 多 input 经 CCL buf 中转单 slice: commCount = 2+3 = 5
     ASSERT_EQ(1U, g_stubArCalls.size());
     EXPECT_EQ(5U, g_stubArCalls[0].count);
+}
+
+// ---------------------------------------------------------------------------
+// 相位守护 (检视闭环): 动态 Execute 的 HcomSetLaunchKernelMode 置位/复位 —
+// 桩不再丢弃 state, 通信调用快照 launchMode; 漏置位 (快照 false) / 漏复位 (返回后 true) 都会红
+// ---------------------------------------------------------------------------
+TEST_F(ExecuteTest, AllReduceDynamicLaunchPhaseSetAndReset)
+{
+    float d0[2] = {};
+    float d1[3] = {};
+    float out0[2] = {};
+    float out1[3] = {};
+    g_stubCtxVal[kIdxStaticModel] = 0; // 动态图 (信号成功注入, 值 0)
+    HcomAllReduceOp op;
+    hcut::CtxBuilder ctx;
+    ctx.Input({2}, ge::DT_FLOAT, d0).Input({3}, ge::DT_FLOAT, d1);
+    ctx.Output({2}, ge::DT_FLOAT, out0).Output({3}, ge::DT_FLOAT, out1);
+    ctx.Attr(0, "sum").Attr(1, "ut_group").Attr(2, static_cast<int64_t>(0)).Attr(3, static_cast<int64_t>(0));
+
+    EXPECT_EQ(ge::GRAPH_SUCCESS, op.Execute(ctx.Build()));
+    ASSERT_EQ(1U, g_stubArCalls.size());
+    EXPECT_TRUE(g_stubArCalls[0].launchMode); // launch 期间相位为 true
+    EXPECT_FALSE(g_stubLaunchKernelMode);     // 成功返回后相位复位
+}
+
+// ---------------------------------------------------------------------------
+// 相位守护: LaunchHcclOpDynamic 失败返回 — 相位内失败仍须复位 (通信桩记录后注入失败)
+// ---------------------------------------------------------------------------
+TEST_F(ExecuteTest, AllReduceDynamicLaunchPhaseResetOnLaunchFailure)
+{
+    float d0[2] = {};
+    float d1[3] = {};
+    float out0[2] = {};
+    float out1[3] = {};
+    g_stubCtxVal[kIdxStaticModel] = 0; // 动态图 (信号成功注入, 值 0)
+    HcomAllReduceOp op;
+    hcut::CtxBuilder ctx;
+    ctx.Input({2}, ge::DT_FLOAT, d0).Input({3}, ge::DT_FLOAT, d1);
+    ctx.Output({2}, ge::DT_FLOAT, out0).Output({3}, ge::DT_FLOAT, out1);
+    ctx.Attr(0, "sum").Attr(1, "ut_group").Attr(2, static_cast<int64_t>(0)).Attr(3, static_cast<int64_t>(0));
+
+    g_stubArForceFail = true; // 通信桩记录后失败 → LaunchBatchDynamic → LaunchHcclOpDynamic 失败
+    EXPECT_EQ(ge::GRAPH_FAILED, op.Execute(ctx.Build()));
+    ASSERT_EQ(1U, g_stubArCalls.size());
+    EXPECT_TRUE(g_stubArCalls[0].launchMode); // 失败发生在相位内 (置位先行)
+    EXPECT_FALSE(g_stubLaunchKernelMode);     // 失败返回后相位复位
+}
+
+// ---------------------------------------------------------------------------
+// 相位守护: 静态路径无此相位 — 通信期间与返回后相位均保持 false
+// ---------------------------------------------------------------------------
+TEST_F(ExecuteTest, AllReduceStaticLaunchPhaseUntouched)
+{
+    float data[8] = {};
+    float outBuf[8] = {};
+    HcomAllReduceOp op; // kIdxStaticModel 默认 1 (静态)
+    hcut::CtxBuilder ctx;
+    ctx.Input({8}, ge::DT_FLOAT, data).Output({8}, ge::DT_FLOAT, outBuf);
+    ctx.Attr(0, "sum").Attr(1, "ut_group").Attr(2, static_cast<int64_t>(0)).Attr(3, static_cast<int64_t>(0));
+
+    EXPECT_EQ(ge::GRAPH_SUCCESS, op.Execute(ctx.Build()));
+    ASSERT_EQ(1U, g_stubArCalls.size());
+    EXPECT_FALSE(g_stubArCalls[0].launchMode);
+    EXPECT_FALSE(g_stubLaunchKernelMode);
 }
 
 // ---------------------------------------------------------------------------

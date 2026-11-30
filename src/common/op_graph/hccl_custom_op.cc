@@ -284,6 +284,9 @@ ge::graphStatus HcclCustomOpBase::RequestFollowStreams(HcclOpState& st)
 // @note), 双层去重。thread 经 HcclThreadResGetInfo(THREAD_RES_TYPE_STREAM) 转 stream。
 static HcclResult GetHcclUnfoldStream(HcclComm comm, const char* group, const char* opType, void*& unfoldStream)
 {
+    HCCL_INFO(
+        "[GetHcclUnfoldStream] Get Unfold Stream from group:%s, opType=%s.", group != nullptr ? group : "(null)",
+        opType != nullptr ? opType : "(null)");
     const std::string ctxName = std::string(group != nullptr ? group : "") + "_unfold";
     void* ctx = nullptr;
     uint64_t ctxSize = sizeof(ThreadHandle);
@@ -307,6 +310,9 @@ static HcclResult GetHcclUnfoldStream(HcclComm comm, const char* group, const ch
                 "[GetHcclUnfoldStream] HcclDedicatedThreadAcquire returned null thread handle, opType='%s'.", opType);
             return HCCL_E_INTERNAL;
         }
+        HCCL_INFO(
+            "[GetHcclUnfoldStream] HcclDedicatedThreadAcquire success, ctx[%s], unfoldThread[%lu]", ctxName.c_str(),
+            unfoldThread);
         ret = HcclEngineCtxCreate(comm, ctxName.c_str(), CommEngine::COMM_ENGINE_CPU_TS, ctxSize, &ctx);
         if (ret != HCCL_SUCCESS) {
             // 竞态降级: 并发首建时后到者 Create 可能因 "already exists" 失败,
@@ -552,7 +558,16 @@ ge::graphStatus HcclCustomOpBase::Execute(gert::EagerOpExecutionContext* ctx)
     if (st.isDynamicShape) {
         HCCL_GE_CHK_RET(ExtractParamsDynamic(st));
         HCCL_GE_CHK_RET(GetCommunicator(st));
-        return LaunchHcclOpDynamic(st);
+        // 动态图 launch 相位复刻 lowering 通用链 (LaunchHcomKernel): HcomSetLaunchKernelMode(true)
+        // 自此处起覆盖至 LaunchHcclOpDynamic 返回 (含失败路径) — 期间 GE 链路下发 profiling 跳过
+        // ACL 层 host api 上报。send/recv 前置于其内部相位的 aivCoreLimit host 写入段也落入本
+        // 相位 (该段在其自身 WorkflowMode 包裹之外、本相位之内)。send/recv 内部细粒度语义不变:
+        // 其数据段 set 在时间上覆盖本相位 (recv 数据段 HcclRecv 前置 false 等)。静态图路径
+        // (InfoStore 流程) 无此相位, 不动
+        HcomSetLaunchKernelMode(true);
+        ge::graphStatus ret = LaunchHcclOpDynamic(st);
+        HcomSetLaunchKernelMode(false);
+        return ret;
     }
     HCCL_GE_CHK_RET(ExtractParamsStatic(st));
     // 静态专属信号 (Refresh/Direct 分派 + crack 门控): 动态路径不消费, 见 ResolvePathSignals 注释

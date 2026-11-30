@@ -36,6 +36,10 @@ std::vector<StubCommCall> g_stubAgCalls;
 std::vector<StubCommCall> g_stubReduceCalls;
 std::vector<StubCommCall> g_stubRecvCalls;
 
+// 相位桩状态 (stub_comm_recorder.h 持 extern 声明)
+bool g_stubLaunchKernelMode = false;
+bool g_stubArForceFail = false;
+
 extern "C" {
 
 // hcomm 通信域/CCL buffer 族
@@ -94,7 +98,7 @@ HcclResult HcclAllReduceGraphMode(
     (void)streamCount;
     (void)scratchMemAddr;
     (void)scratchMemSize;
-    g_stubArCalls.push_back({sendBuf, recvBuf, sendCount, tag != nullptr ? tag : ""});
+    g_stubArCalls.push_back({sendBuf, recvBuf, sendCount, tag != nullptr ? tag : "", g_stubLaunchKernelMode});
     return HCCL_SUCCESS;
 }
 
@@ -111,7 +115,7 @@ HcclResult HcclReduceScatterGraphMode(
     (void)streamCount;
     (void)scratchMemAddr;
     (void)scratchMemSize;
-    g_stubRsCalls.push_back({sendBuf, recvBuf, recvCount, tag != nullptr ? tag : ""});
+    g_stubRsCalls.push_back({sendBuf, recvBuf, recvCount, tag != nullptr ? tag : "", g_stubLaunchKernelMode});
     return HCCL_SUCCESS;
 }
 
@@ -127,7 +131,7 @@ HcclResult HcclSendGraphMode(
     (void)streamCount;
     (void)scratchMemAddr;
     (void)scratchMemSize;
-    g_stubSendCalls.push_back({sendBuf, nullptr, count, tag != nullptr ? tag : ""});
+    g_stubSendCalls.push_back({sendBuf, nullptr, count, tag != nullptr ? tag : "", g_stubLaunchKernelMode});
     return HCCL_SUCCESS;
 }
 
@@ -143,7 +147,7 @@ HcclResult HcclBroadcastGraphMode(
     (void)streamCount;
     (void)scratchMemAddr;
     (void)scratchMemSize;
-    g_stubBcastCalls.push_back({buf, nullptr, count, tag != nullptr ? tag : ""});
+    g_stubBcastCalls.push_back({buf, nullptr, count, tag != nullptr ? tag : "", g_stubLaunchKernelMode});
     return HCCL_SUCCESS;
 }
 
@@ -158,7 +162,7 @@ HcclResult HcclAllGatherGraphMode(
     (void)streamCount;
     (void)scratchMemAddr;
     (void)scratchMemSize;
-    g_stubAgCalls.push_back({sendBuf, recvBuf, sendCount, tag != nullptr ? tag : ""});
+    g_stubAgCalls.push_back({sendBuf, recvBuf, sendCount, tag != nullptr ? tag : "", g_stubLaunchKernelMode});
     return HCCL_SUCCESS;
 }
 } // extern "C"
@@ -234,7 +238,11 @@ HcclResult HcclAllReduce(
     (void)op;
     (void)comm;
     (void)stream;
-    g_stubArCalls.push_back({sendBuf, recvBuf, count, ""});
+    g_stubArCalls.push_back({sendBuf, recvBuf, count, "", g_stubLaunchKernelMode});
+    // 失败注入: 记录后再失败 — "launch 失败后相位复位"用例仍可用相位快照断言置位发生过
+    if (g_stubArForceFail) {
+        return HCCL_E_INTERNAL;
+    }
     return HCCL_SUCCESS;
 }
 
@@ -400,7 +408,7 @@ HcclBroadcast(void* buf, uint64_t count, HcclDataType dataType, uint32_t root, H
     (void)root;
     (void)comm;
     (void)stream;
-    g_stubBcastCalls.push_back({buf, nullptr, count, ""});
+    g_stubBcastCalls.push_back({buf, nullptr, count, "", g_stubLaunchKernelMode});
     return HCCL_SUCCESS;
 }
 
@@ -410,7 +418,7 @@ HcclResult HcclAllGather(
     (void)dataType;
     (void)comm;
     (void)stream;
-    g_stubAgCalls.push_back({sendBuf, recvBuf, sendCount, ""});
+    g_stubAgCalls.push_back({sendBuf, recvBuf, sendCount, "", g_stubLaunchKernelMode});
     return HCCL_SUCCESS;
 }
 
@@ -422,7 +430,7 @@ HcclResult HcomSetWorkflowMode(HcclWorkflowMode mode)
     return HCCL_SUCCESS;
 }
 
-void HcomSetLaunchKernelMode(bool state) { (void)state; }
+void HcomSetLaunchKernelMode(bool state) { g_stubLaunchKernelMode = state; }
 } // extern "C"
 
 // aclrt 内存管理 (C++ 链接, 与 aclrtSynchronizeStream 桩同款)
@@ -563,7 +571,7 @@ HcclRecv(void* recvBuf, uint64_t count, HcclDataType dataType, uint32_t srcRank,
     (void)srcRank;
     (void)comm;
     (void)stream;
-    g_stubRecvCalls.push_back({recvBuf, nullptr, count, ""});
+    g_stubRecvCalls.push_back({recvBuf, nullptr, count, "", g_stubLaunchKernelMode});
     return HCCL_SUCCESS;
 }
 
@@ -579,7 +587,7 @@ HcclResult HcclRecvGraphMode(
     (void)streamCount;
     (void)scratchMemAddr;
     (void)scratchMemSize;
-    g_stubRecvCalls.push_back({recvBuf, nullptr, count, tag != nullptr ? tag : ""});
+    g_stubRecvCalls.push_back({recvBuf, nullptr, count, tag != nullptr ? tag : "", g_stubLaunchKernelMode});
     return HCCL_SUCCESS;
 }
 } // extern "C"
@@ -644,7 +652,7 @@ HcclResult HcclReduce(
     (void)root;
     (void)comm;
     (void)stream;
-    g_stubReduceCalls.push_back({sendBuf, recvBuf, count, ""});
+    g_stubReduceCalls.push_back({sendBuf, recvBuf, count, "", g_stubLaunchKernelMode});
     return HCCL_SUCCESS;
 }
 
@@ -662,7 +670,7 @@ HcclResult HcclReduceGraphMode(
     (void)streamCount;
     (void)scratchMemAddr;
     (void)scratchMemSize;
-    g_stubReduceCalls.push_back({sendBuf, recvBuf, count, tag != nullptr ? tag : ""});
+    g_stubReduceCalls.push_back({sendBuf, recvBuf, count, tag != nullptr ? tag : "", g_stubLaunchKernelMode});
     return HCCL_SUCCESS;
 }
 } // extern "C"
