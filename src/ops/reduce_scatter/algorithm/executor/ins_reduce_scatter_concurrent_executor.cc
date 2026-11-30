@@ -26,9 +26,9 @@
 #endif
 
 constexpr u32 MESH_BW_SCHED = 10;
-constexpr u32 CLOS_BW_SCHED = 12;
-constexpr u32 MESH_BW_MS = 11;
-constexpr u32 CLOS_BW_MS = 10;
+constexpr u32 CLOS_BW_SCHED = 18;
+constexpr u32 MESH_BW_MS = 12;
+constexpr u32 CLOS_BW_MS = 9;
 
 #include "alg_attrs_registry.h"
 #include "auto_selector_base.h"

@@ -197,10 +197,10 @@ void CcuTempAllReduceNhrMem2Mem1DMultiJetty::BuildTaskArgsAndGoSize(
 {
     LoopGroupConfig config{};
     config.msInterleave = CCU_MS_INTERLEAVE;
-    config.loopCount = CCU_MS_DEFAULT_LOOP_COUNT;
-    config.memSlice = CCU_MS_SIZE;
-    localCopyGoSize = CalGoSize(dataSizePerRank, config);
-    localCopyGoSizeLastSlice = CalGoSize(lastRankSliceSize, config);
+    config.loopCount = CCU_MS_LOCAL_COPY_LOOP_COUNT;
+    config.memSlice = CCU_MS_SIZE * LOCAL_COPY_MS_PER_LOOP;
+    localCopyGoSize = CalGoSize(dataSizePerRank, config, GetCcuVersion());
+    localCopyGoSizeLastSlice = CalGoSize(lastRankSliceSize, config, GetCcuVersion());
 
     taskArgs = {inputAddr,       outputAddr,      outputToken,       isInplace,
                 dataSizePerRank, dataSizePerPort, lastRankSliceSize, lastPortSliceSize};

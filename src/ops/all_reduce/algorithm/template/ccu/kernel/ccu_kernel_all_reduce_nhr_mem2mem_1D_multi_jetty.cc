@@ -162,10 +162,23 @@ static CcuResult DoLocalCopySlice(
     ccu::Event& event, uint16_t mask)
 {
     bool islastSlice = (copySliceIdx + 1 == ctx.rankSize);
-    auto& sliceSize = islastSlice ? ctx.lastRankSliceSize : ctx.dataSizePerRank;
 
-    CCU_IF(sliceSize != 0) { ccu::LocalCopy(dst, src, sliceSize, event, mask); }
-    CCU_ELSE { ccu::EventRecord(event, mask); }
+    if (islastSlice) {
+        CCU_IF(ctx.lastRankSliceSize != 0)
+        {
+            CCU_CHK_RET(GroupCopy(ctx, dst, src, ctx.localCopyGoSizeLastSlice, GetCcuVersion()));
+            CCU_CHK_RET(ccu::EventRecord(event, mask));
+        }
+        CCU_ELSE { ccu::EventRecord(event, mask); }
+    } else {
+        CCU_IF(ctx.dataSizePerRank != 0)
+        {
+            CCU_CHK_RET(GroupCopy(ctx, dst, src, ctx.localCopyGoSize, GetCcuVersion()));
+            CCU_CHK_RET(ccu::EventRecord(event, mask));
+        }
+        CCU_ELSE { ccu::EventRecord(event, mask); }
+    }
+
     return CCU_SUCCESS;
 }
 

@@ -76,6 +76,8 @@ struct ReduceScatterNhrMem2Mem1DMultiJettyContext : public CcuKernelCtxBase {
     ccu::LocalAddr localDst;
     ccu::RemoteAddr remoteDst;
     ccu::Variable flag;
+
+    GroupOpSizeVars goSize;
 };
 
 CcuResult CcuReduceScatterNhrMem2Mem1DMultiJettyKernel(CcuKernelArg arg);

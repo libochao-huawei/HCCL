@@ -63,6 +63,10 @@ static CcuResult LoadArgs(ReduceScatterNhrMem2Mem1DMultiJettyContext& ctx)
     CCU_CHK_RET(ccu::LoadArg(ctx.repeatNumVar, argId++));
     CCU_CHK_RET(ccu::LoadArg(ctx.inputRepeatStride, argId++));
     CCU_CHK_RET(ccu::LoadArg(ctx.outputRepeatStride, argId++));
+    CCU_CHK_RET(ccu::LoadArg(ctx.goSize.addrOffset, argId++));
+    CCU_CHK_RET(ccu::LoadArg(ctx.goSize.loopParam, argId++));
+    CCU_CHK_RET(ccu::LoadArg(ctx.goSize.parallelParam, argId++));
+    CCU_CHK_RET(ccu::LoadArg(ctx.goSize.residual, argId++));
     ctx.repeatNumVarTemp = ctx.repeatNumVar;
     HCCL_INFO("[CcuKernelReduceScatterNhrMultiJettyMem2Mem1D] LoadArgs success!");
     return CCU_SUCCESS;
@@ -239,7 +243,11 @@ static CcuResult DoRepeatReduceScatter(ReduceScatterNhrMem2Mem1DMultiJettyContex
             ctx.localDst.addr += ctx.outputRepeatStride;
         }
         CCU_IF(ctx.sliceSize == 0) { ccu::EventRecord(ctx.event, 1); }
-        CCU_IF(ctx.sliceSize != 0) { ccu::LocalCopy(ctx.localDst, ctx.localSrc, ctx.sliceSize, ctx.event, 1); }
+        CCU_IF(ctx.sliceSize != 0)
+        {
+            CCU_CHK_RET(GroupCopy(ctx, ctx.localDst, ctx.localSrc, ctx.goSize, GetCcuVersion()));
+            CCU_CHK_RET(ccu::EventRecord(ctx.event, 1));
+        }
         ccu::EventWait(ctx.event, 1);
         ctx.flag = 1;
     }
@@ -253,7 +261,12 @@ CcuResult CcuReduceScatterNhrMem2Mem1DMultiJettyKernel(CcuKernelArg arg)
 
     ReduceScatterNhrMem2Mem1DMultiJettyContext ctx;
     ctx.arg = kernelArg;
-
+    ctx.resourceAllocated = false;
+    ctx.moConfig.msInterleave = 0;
+    ctx.moConfig.loopCount = 0;
+    ctx.moConfig.memSlice = 0;
+    ctx.moRes.eventCount = 0;
+    ctx.moRes.bufCount = 0;
     ctx.rankId = kernelArg->rankId;
     ctx.dimSize = kernelArg->dimSize;
     ctx.portNum = kernelArg->portNum;

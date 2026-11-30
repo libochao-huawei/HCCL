@@ -24,10 +24,10 @@
 #include "auto_selector_base.h"
 
 constexpr u32 CLOS_PORT_NUM = 4;
-constexpr u32 MESH_BW_SCHED = 11;
-constexpr u32 CLOS_BW_SCHED = 10;
+constexpr u32 MESH_BW_SCHED = 110;
+constexpr u32 CLOS_BW_SCHED = 179;
 constexpr u32 MESH_BW_MS = 22;
-constexpr u32 CLOS_BW_MS = 10;
+constexpr u32 CLOS_BW_MS = 16;
 
 namespace ops_hccl {
 

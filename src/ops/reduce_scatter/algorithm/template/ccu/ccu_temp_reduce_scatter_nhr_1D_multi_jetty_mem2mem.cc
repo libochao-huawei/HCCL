@@ -132,15 +132,19 @@ HcclResult CcuTempReduceScatterNhrMultiJettyMem2Mem1D::FastLaunch(
     std::vector<uint64_t> taskArgs = {
         PointerToAddr(buffInfo_.inputPtr) + args[0],
         PointerToAddr(buffInfo_.outputPtr) + args[1],
-        args[2], // token
-        args[3], // sliceSize
-        args[4], // inputSliceStride
-        args[5], // outputSliceStride
-        args[6], // sliceOneJettySize
-        args[7], // sliceLastJettySize
-        args[8], // repeatNum
-        args[9], // inputRepeatStride
-        args[10] // outputRepeatStride
+        args[2],  // token
+        args[3],  // sliceSize
+        args[4],  // inputSliceStride
+        args[5],  // outputSliceStride
+        args[6],  // sliceOneJettySize
+        args[7],  // sliceLastJettySize
+        args[8],  // repeatNum
+        args[9],  // inputRepeatStride
+        args[10], // outputRepeatStride
+        args[11], // goSize[0]
+        args[12], // goSize[1]
+        args[13], // goSize[2]
+        args[14]  // goSize[3]
     };
     uint64_t argSize = taskArgs.size();
 
@@ -178,10 +182,17 @@ HcclResult CcuTempReduceScatterNhrMultiJettyMem2Mem1D::KernelRun(
     uint64_t inputRepeatStride = templateDataParams.inputRepeatStride;
     uint64_t outputRepeatStride = templateDataParams.outputRepeatStride;
 
+    LoopGroupConfig config{};
+    config.msInterleave = CCU_MS_INTERLEAVE;
+    config.loopCount = CCU_MS_LOCAL_COPY_LOOP_COUNT;
+    config.memSlice = CCU_MS_SIZE * LOCAL_COPY_MS_PER_LOOP;
+    auto goSize = CalGoSize(sliceSize, config, GetCcuVersion());
+
     std::vector<uint64_t> taskArgs
-        = {inputAddr,         outputAddr,         token,     sliceSize,         inputSliceStride,  outputSliceStride,
-           sliceOneJettySize, sliceLastJettySize, repeatNum, inputRepeatStride, outputRepeatStride};
-    uint64_t argSize = 11;
+        = {inputAddr,         outputAddr,         token,     sliceSize,         inputSliceStride,   outputSliceStride,
+           sliceOneJettySize, sliceLastJettySize, repeatNum, inputRepeatStride, outputRepeatStride, goSize[0],
+           goSize[1],         goSize[2],          goSize[3]};
+    uint64_t argSize = taskArgs.size();
 
     HCCL_INFO(
         "[CcuTempReduceScatterNhrMultiJettyMem2Mem1D::KernelRun] inputAddr[%llx], outputAddr[%llx], sliceSize[%u] "
@@ -205,7 +216,8 @@ HcclResult CcuTempReduceScatterNhrMultiJettyMem2Mem1D::KernelRun(
     submitInfo.kernelHandle = templateResource.ccuKernels[0];
     CHK_RET(FillCachedArgs(
         submitInfo, buffInfo_.inBuffBaseOff, buffInfo_.outBuffBaseOff, token, sliceSize, inputSliceStride,
-        outputSliceStride, sliceOneJettySize, sliceLastJettySize, repeatNum, inputRepeatStride, outputRepeatStride));
+        outputSliceStride, sliceOneJettySize, sliceLastJettySize, repeatNum, inputRepeatStride, outputRepeatStride,
+        goSize[0], goSize[1], goSize[2], goSize[3]));
     templateResource.submitInfos.push_back(submitInfo);
 
     HCCL_DEBUG("[CcuTempReduceScatterNhrMultiJettyMem2Mem1D::KernelRun] end");
