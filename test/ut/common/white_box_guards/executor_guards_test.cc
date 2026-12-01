@@ -37,6 +37,12 @@ HcclResult HcclGetHcclAlgo(HcclComm, std::string& config)
     return HCCL_SUCCESS;
 }
 
+HcclResult GetUbMultiChannelNum(HcclComm, u32& multiChannelNum)
+{
+    multiChannelNum = 1;
+    return HCCL_SUCCESS;
+}
+
 namespace {
 
     // InsSendExecutor/InsRecvExecutor 的 OrchestrateOpbase 为 protected，测试子类仅做可见性提升。

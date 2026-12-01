@@ -20,9 +20,7 @@
 
 namespace ops_hccl {
 
-// Barrier 顺序编排：框间 DPU 模板 + 框内 AICPU 模板，各执行一次，纯同步无数据搬运。
-// 与 AllGather SequenceExecutor 的区别：barrier 不按 dataCount 分 loop，
-// 也不需要 buffer/stride 计算，固定执行一次同步对。
+// Barrier 顺序编排：跨 Pod/跨框 NHR 同步后，执行 Pod 内/框内 Mesh 同步。
 template <typename AlgTopoMatch, typename InsAlgTemplate0, typename InsAlgTemplate1>
 class InsV2BarrierSequenceExecutor : public InsCollAlgBase {
 public:

@@ -143,6 +143,7 @@ set(_wb_executor_src
     ${PROJECT_SOURCE_DIR}/src/ops/barrier/algorithm/executor/ins_v2_barrier_sequence_rhd_executor.cc
     ${PROJECT_SOURCE_DIR}/src/ops/barrier/algorithm/template/aicpu/barrier_rhd_utils.cc
     ${PROJECT_SOURCE_DIR}/src/ops/barrier/algorithm/template/aicpu/ins_temp_barrier_mesh_1D.cc
+    ${PROJECT_SOURCE_DIR}/src/ops/barrier/algorithm/template/aicpu/ins_temp_barrier_nhr_aicpu.cc
     ${PROJECT_SOURCE_DIR}/src/ops/barrier/algorithm/template/aicpu/ins_temp_barrier_nhr_dpu.cc
     ${PROJECT_SOURCE_DIR}/src/ops/barrier/algorithm/template/aicpu/ins_temp_barrier_rhd_aicpu.cc
     ${PROJECT_SOURCE_DIR}/src/ops/barrier/algorithm/template/aicpu/ins_temp_barrier_rhd_dpu.cc

@@ -10,8 +10,10 @@
 
 #include "ins_v2_barrier_sequence_executor.h"
 #include <algorithm>
+#include <type_traits>
 #include "executor_common_ops.h"
 #include "ins_temp_barrier_mesh_1D.h"
+#include "ins_temp_barrier_nhr_aicpu.h"
 #include "ins_temp_barrier_nhr_dpu.h"
 #include "coll_alg_v2_exec_registry.h"
 #include "alg_attrs_registry.h"
@@ -43,6 +45,10 @@ template <typename AlgTopoMatch, typename InsAlgTemplate0, typename InsAlgTempla
 HcclResult InsV2BarrierSequenceExecutor<AlgTopoMatch, InsAlgTemplate0, InsAlgTemplate1>::CalcAlgHierarchyInfoV2(
     TopoInfoWithNetLayerDetails* topoInfo, AlgHierarchyInfoForAllLevel& algHierarchyInfo, const AlgAttrs& algAttrs)
 {
+    // 插件可以直接指定算法，资源构建阶段也需校验拓扑硬前提。
+    if (algAttrs.topo.topoPrecondCheck && !algAttrs.topo.topoPrecondCheck(topoInfo)) {
+        return HCCL_E_NOT_SUPPORT;
+    }
     AlgTopoMatch topoMatch;
     CHK_RET(topoMatch.MatchTopo(topoInfo, algHierarchyInfo, algAttrs));
     return HCCL_SUCCESS;
@@ -68,7 +74,7 @@ HcclResult InsV2BarrierSequenceExecutor<AlgTopoMatch, InsAlgTemplate0, InsAlgTem
     CHK_RET(interTempAlg.CalcRes(comm, param, topoInfo, resReqInter));
 
     resourceRequest.slaveThreadNum = std::max(resReqIntra.slaveThreadNum, resReqInter.slaveThreadNum);
-    resourceRequest.notifyNumPerThread = resReqIntra.notifyNumPerThread; // DPU 目前无 notify
+    resourceRequest.notifyNumPerThread = resReqIntra.notifyNumPerThread; // NHR 模板不申请从线程
     resourceRequest.notifyNumOnMainThread
         = std::max(resReqIntra.notifyNumOnMainThread, resReqInter.notifyNumOnMainThread);
 
@@ -116,7 +122,7 @@ HcclResult InsV2BarrierSequenceExecutor<AlgTopoMatch, InsAlgTemplate0, InsAlgTem
     TemplateResource templateResourceIntra;
     SetTemplateCommResource(templateResourceIntra, remoteRankToChannelInfo_[0], resCtx);
 
-    // 先框间（DPU）再框内（AICPU），与 AllGather SequenceExecutor 顺序一致。
+    // 先汇合跨 Pod/跨框的到达信号，再通过组内 Mesh 同步到所有 rank。
     CHK_RET(interTempAlg.KernelRun(param, interTempDataParams, templateResourceInter));
     CHK_RET(intraTempAlg.KernelRun(param, intraTempDataParams, templateResourceIntra));
 
@@ -132,6 +138,14 @@ std::vector<CostModelParam> InsV2BarrierSequenceExecutor<AlgTopoMatch, InsAlgTem
     (void)topoInfo;
     (void)algName;
     (void)param;
+    if constexpr (std::is_same_v<InsAlgTemplate1, InsTempBarrierNhrAicpu>) {
+        AlgHierarchyInfoForAllLevel hierarchy;
+        if (!MatchTopoForProbe<AlgTopoMatch>(
+                topoInfo, hierarchy, algName, "[InsV2BarrierSequenceExecutor][CalcCostCoeff]",
+                TopoProbeScene::PROBE_CALC_COST_COEFF)) {
+            return {};
+        }
+    }
     return {{0.0f, 0.0f, 1.0f, 0.0f}};
 }
 
@@ -150,4 +164,10 @@ REGISTER_EXECUTOR_BY_TWO_TEMPS(
 REGISTER_ALG_ATTRS(DpuBarrierSequenceMeshNHR, topo.isSupportLevel0PcieMix = true; topo.isHostDpuOnly = true;
                    topo.supportLevel0Topos = LEVEL0_TOPO_MESH_1D | LEVEL0_TOPO_MESH_1D_CLOS | LEVEL0_TOPO_CLOS;
                    topo.isSupportLevel1Nhr = true;);
+
+REGISTER_EXECUTOR_BY_TWO_TEMPS(
+    HcclCMDType::HCCL_CMD_BARRIER, AicpuBarrierSequenceMeshNHR, InsV2BarrierSequenceExecutor, TopoMatchTwoLevel,
+    InsTempBarrierMesh1D, InsTempBarrierNhrAicpu);
+REGISTER_ALG_ATTRS(AicpuBarrierSequenceMeshNHR, topo.minTopoLevelNum = TOPO_LEVEL_NUM_3;
+                   topo.maxTopoLevelNum = HCCL_LOGIC_TOPO_LEVEL_NUM; topo.topoPrecondCheck = IsAicpuRailTopology;);
 } // namespace ops_hccl
