@@ -99,8 +99,9 @@ set(_ut_src
     ${_repo_root}/src/ops/all_reduce/algorithm/template/aicpu/ins_temp_all_reduce_aicpu_reduce_nhr.cc
     ${_repo_root}/src/ops/all_reduce/algorithm/template/aicpu/ins_temp_all_reduce_nhr.cc
     ${_repo_root}/src/ops/all_gather/algorithm/template/aicpu/ins_temp_all_gather_nhr.cc
-    # ZAxisDetour(SoleMeshConcur) 模板: 仅静态 CalcCostCoeff 被测, 其余方法引用未链接的
-    # Mesh1D 基类符号, 按 function-section 编译交由 --gc-sections 裁掉
+    # ZAxisDetour(SoleMeshConcur) 模板: 仅静态 CalcCostCoeff 被测; rankSize<=1 时该函数会委派
+    # Mesh1D 基类, 故基类 TU 一并编入, 二者均按 function-section 编译, 未测方法交由 --gc-sections 裁掉
+    ${_repo_root}/src/ops/all_gather/algorithm/template/aicpu/ins_temp_all_gather_mesh_1D.cc
     ${_repo_root}/src/ops/all_gather/algorithm/template/aicpu/ins_temp_all_gather_mesh_1D_Z_axis_detour.cc
     ${_repo_root}/src/ops/reduce_scatter/algorithm/template/aicpu/ins_temp_reduce_scatter_mesh_1D.cc
     ${_repo_root}/src/ops/op_common/algorithm/template/alg_v2_template_base.cc
@@ -116,9 +117,10 @@ set(_ut_src
     ${_repo_root}/src/common/alg_parse.cc
 )
 
-# ZAxisDetour 模板单独按 function/data-section 编译: 未被测方法(ctor/CalcRes 等)引用的
-# Mesh1D 基类符号不在本目标链接闭包内, 依赖 --gc-sections 按节裁掉
+# Mesh1D 基类与 ZAxisDetour 模板按 function/data-section 编译: 本目标只保留被测的 cost 方法,
+# 其余方法(ctor/CalcRes/通道等)引用的符号不必全部闭合, 依赖 --gc-sections 按节裁掉
 set_source_files_properties(
+    ${_repo_root}/src/ops/all_gather/algorithm/template/aicpu/ins_temp_all_gather_mesh_1D.cc
     ${_repo_root}/src/ops/all_gather/algorithm/template/aicpu/ins_temp_all_gather_mesh_1D_Z_axis_detour.cc
     PROPERTIES COMPILE_OPTIONS "-ffunction-sections;-fdata-sections"
 )

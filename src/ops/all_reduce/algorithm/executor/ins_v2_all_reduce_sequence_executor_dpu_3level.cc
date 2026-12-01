@@ -117,7 +117,9 @@ std::vector<CostModelParam> InsV2AllReduceSequenceExecutorDpu3Level<
             static_cast<int>(phyLevelLocTypes[1][0]));
         return {};
     }
-    if (portNumLevel0.empty() || (!skipL1 && portNumLevel1.empty()) || portNumLevel2.empty()) {
+    // L0 组内仅本卡(d0=1)时组内没有对端，level0 端口列表必然为空；此时 L0 模板退化为本地拷贝
+    const bool skipL0 = (rankSizeLevel0 == 1);
+    if ((!skipL0 && portNumLevel0.empty()) || (!skipL1 && portNumLevel1.empty()) || portNumLevel2.empty()) {
         HCCL_WARNING("[InsV2AllReduceSequenceExecutorDpu3Level][CalcCostCoeff] portNum is empty");
         return {};
     }
@@ -593,7 +595,10 @@ HcclResult InsV2AllReduceSequenceExecutorDpu3Level<
         ctx.agLevel1.params, ctx.agLevel0.params);
 
     ctx.rsLevel0.algorithm = std::make_shared<InsAlgTemplate0>(param, myRank_, algHierarchyInfo_.infos[0]);
-    CHK_RET(ctx.rsLevel0.algorithm->SetchannelsPerRank(remoteRankToChannelInfo_[0]));
+    // d0=1 时 L0 组内只有本卡，没有通道可注入；L0 模板已退化为纯本地 staging（input->CCL）。
+    if (rankSizeLevel0_ > 1) {
+        CHK_RET(ctx.rsLevel0.algorithm->SetchannelsPerRank(remoteRankToChannelInfo_[0]));
+    }
     if (!skipLevel1_) {
         ctx.rsLevel1.algorithm = std::make_shared<InsAlgTemplate1>(param, myRank_, algHierarchyInfo_.infos[1]);
         CHK_RET(ctx.rsLevel1.algorithm->SetchannelsPerRank(remoteRankToChannelInfo_[1]));
@@ -610,7 +615,10 @@ HcclResult InsV2AllReduceSequenceExecutorDpu3Level<
     }
 
     ctx.agLevel0.algorithm = std::make_shared<InsAlgTemplate5>(param, myRank_, algHierarchyInfo_.infos[0]);
-    CHK_RET(ctx.agLevel0.algorithm->SetchannelsPerRank(remoteRankToChannelInfo_[0]));
+    // d0=1 时 AGL0 只做 CCL->output 本地回填，无通道注入。
+    if (rankSizeLevel0_ > 1) {
+        CHK_RET(ctx.agLevel0.algorithm->SetchannelsPerRank(remoteRankToChannelInfo_[0]));
+    }
     CHK_RET(GenTempResource(resCtx, 0, ctx.rsLevel0.algorithm, ctx.rsLevel0.resource));
     if (!skipLevel1_) {
         CHK_RET(GenTempResource(resCtx, 1, ctx.rsLevel1.algorithm, ctx.rsLevel1.resource));
@@ -1158,10 +1166,10 @@ REGISTER_EXEC_V2_MULTI(
     InsTempReduceScatterMesh1dDpuInter, InsTempAllGatherNhrDpuInter, InsTempAllGatherNHR,
     InsTempAllGatherMesh1D1DZAxisDetour);
 REGISTER_ALG_ATTRS(DpuAllReduceSequenceMeshConcurNHRMesh, topo.supportLevel0Topos = LEVEL0_TOPO_MESH_1D;
-                   topo.isHostDpuOnly = true; topo.isSupportLevel0PcieMix = true; op.isSupportProd = false;
-                   op.unsupportedDataTypes
-                   = {HcclDataType::HCCL_DATA_TYPE_INT64, HcclDataType::HCCL_DATA_TYPE_UINT64,
-                      HcclDataType::HCCL_DATA_TYPE_FP64});
+                   topo.isHostDpuOnly = true; topo.isSupportLevel0PcieMix = true; topo.isSupportLevel1Nhr = true;
+                   op.isSupportProd = false; op.unsupportedDataTypes
+                                             = {HcclDataType::HCCL_DATA_TYPE_INT64, HcclDataType::HCCL_DATA_TYPE_UINT64,
+                                                HcclDataType::HCCL_DATA_TYPE_FP64});
 
 // 三级 HostDPU RHD：L0 MeshConcur，L1 设备侧 RHD，L2 DPU RHD；仅显式配置时参与选路。
 // L1 必须为设备侧 CLOS，避免 RHD 模板过滤 ROCE 后无可用通道。

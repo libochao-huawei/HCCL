@@ -26,7 +26,11 @@ InsTempAllGatherMesh1D1DZAxisDetour::~InsTempAllGatherMesh1D1DZAxisDetour() {}
 
 std::vector<CostModelParam> InsTempAllGatherMesh1D1DZAxisDetour::CalcCostCoeff(CalcCostCoeffParam param)
 {
-    if (param.rankSize <= 1 || param.rankSize > MAX_RANK_SIZE_FOR_MESH_1D) {
+    // L0 组内仅本卡(d0=1)时无 level0 对端可绕，退化为普通 Mesh1D 的本地拷贝代价：直接复用基类口径
+    if (param.rankSize == 1) {
+        return InsTempAllGatherMesh1D::CalcCostCoeff(param);
+    }
+    if (param.rankSize < 1 || param.rankSize > MAX_RANK_SIZE_FOR_MESH_1D) {
         return {};
     }
     // rankSize is the local mesh group size, including self, even for multi-server executors.
@@ -107,6 +111,11 @@ HcclResult InsTempAllGatherMesh1D1DZAxisDetour::CalcRes(
     CHK_PRT_RET(
         topoInfo == nullptr, HCCL_ERROR("[InsTempAllGatherMesh1D1DZAxisDetour][CalcRes] topoInfo is nullptr"),
         HCCL_E_PARA);
+    // L0 组内仅本卡(d0=1)时组内没有对端通道，detour 无路可绕：退化为普通 Mesh1D 的资源模型
+    if (templateRankSize_ == 1) {
+        HCCL_INFO("[InsTempAllGatherMesh1D1DZAxisDetour][CalcRes] templateRankSize is 1, degrade to Mesh1D");
+        return InsTempAllGatherMesh1D::CalcRes(comm, param, topoInfo, resourceRequest);
+    }
     std::vector<HcclChannelDesc> level0Channels;
     CHK_RET(CalcChannelRequestMesh1DLevel0(comm, param, topoInfo, subCommRanks_, level0Channels));
     std::vector<HcclChannelDesc> level1Channels;

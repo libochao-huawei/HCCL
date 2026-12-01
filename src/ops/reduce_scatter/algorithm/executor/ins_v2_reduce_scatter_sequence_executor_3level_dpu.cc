@@ -298,7 +298,9 @@ InsV2ReduceScatterSequenceExecutor3LevelDpu<AlgTopoMatch, InsAlgTemplate0, InsAl
     const std::vector<u32>& portNumLevel0 = phyLevelPortNums[0][0];
     const std::vector<u32>& portNumLevel1 = phyLevelPortNums[1][0];
     const std::vector<u32>& portNumLevel2 = phyLevelPortNums[2][0];
-    if (portNumLevel0.empty() || portNumLevel1.empty() || portNumLevel2.empty()) {
+    // L0 组内仅本卡(d0=1)时组内没有对端，level0 端口列表必然为空；此时 L0 模板退化为本地拷贝
+    const bool skipL0 = (rankSizeLevel0 == 1);
+    if ((!skipL0 && portNumLevel0.empty()) || portNumLevel1.empty() || portNumLevel2.empty()) {
         HCCL_WARNING("[InsV2ReduceScatterSequenceExecutor3LevelDpu][CalcCostCoeff] portNum is empty");
         return {};
     }
@@ -382,7 +384,8 @@ REGISTER_EXEC_V2_MULTI(
 REGISTER_ALG_ATTRS(
     DpuReduceScatterSequenceMeshConcurNHRMesh, topo.supportLevel0Topos = LEVEL0_TOPO_MESH_1D;
     topo.minTopoLevelNum = TOPO_LEVEL_NUM_3; topo.maxTopoLevelNum = TOPO_LEVEL_NUM_3; topo.isHostDpuOnly = true;
-    topo.isSupportLevel0PcieMix = true; op.isSupportProd = false; op.unsupportedDataTypes = UNSUPPORTED_64BIT;
+    topo.isSupportLevel0PcieMix = true; topo.isSupportLevel1Nhr = true; op.isSupportProd = false;
+    op.unsupportedDataTypes = UNSUPPORTED_64BIT;
     // 准入(原 CalcCostCoeff 内嵌, 收敛至 attrs 统一走 CheckAlgoMatchTopoWithReason, 过滤原因可查):
     // 中间层网型须为 CLOS(目标场景为超节点内 clos)且为设备侧(host 侧 CLOS 不适配 L1 的设备侧 NHR 模板)。
     // hostdpu 标准三层布局物理层自底向上为 [框内mesh, 框间, HOST DPU], 锚点把 L0/L1 定为首/中/末层

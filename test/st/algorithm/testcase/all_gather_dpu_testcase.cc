@@ -443,6 +443,18 @@ TEST_F(ST_ALL_GATHER_DPU_3LEVEL_SEQ_TEST, sequence_dpu_3level_4x2x2_int32_stomp)
     RunAllGatherDPUA5(topoMeta, sendCount, dataType);
 }
 
+// L0 单 rank 框回归: 2 超节点 x 4 框 x 1 卡(d0=1, d1=4, d2=2)。L0 组内只有本卡、无对端通道，
+// InsTempAllGatherMesh1D1DZAxisDetour 退化为普通 Mesh1D 的本地拷贝(CCL->output)
+TEST_F(ST_ALL_GATHER_DPU_3LEVEL_SEQ_TEST, sequence_dpu_3level_2x4x1_fp32)
+{
+    TopoMeta topoMeta;
+    GenTopoMeta(topoMeta, 2, 4, 1);
+    u64 sendCount = 512;
+    HcclDataType dataType = HcclDataType::HCCL_DATA_TYPE_FP32;
+    RunAllGatherDPUA5(topoMeta, sendCount, dataType);
+    ExpectAlgoHit("DpuAllGatherSequenceMeshConcurNHRNHR");
+}
+
 // ========== DPU RHD 二级/三级 Sequence 绑定点（PR#3933 评审 MEDIUM：ST 零覆盖定向补齐）==========
 // 选路词与 AICPU 侧 RHD（all_gather_aicpu_testcase.cc §RHD）不同源，按注册名拼名口径（alg_parse
 // ComposeAlgoName 按 [Engine]AllGatherSequence[level0 词][level1 词]… 精确匹配注册名）：

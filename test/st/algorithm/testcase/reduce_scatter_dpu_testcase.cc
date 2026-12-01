@@ -10,6 +10,7 @@
 
 #include "testcase_common.h"
 #include "hccl_sim_pub.h"
+#include "selected_algo_log_stub.h"
 
 using namespace HcclSim;
 using namespace ops_hccl;
@@ -162,7 +163,12 @@ TEST_F(ST_REDUCE_SCATTER_OMNIPIPE_DPU_TEST, omnipipe_dpu_3level_2x2x2_fp32_recv1
 
 class ST_REDUCE_SCATTER_SEQUENCE_DPU_TEST : public ::testing::Test {
 protected:
-    void SetUp() override { ResetAlgEnvConfigInitState(); }
+    void SetUp() override
+    {
+        ResetAlgEnvConfigInitState();
+        // 清空选路命中记录
+        ResetSelectedAlgoLog();
+    }
     void TearDown() override
     {
         unsetenv("HCCL_OP_EXPANSION_MODE");
@@ -278,11 +284,19 @@ TEST_F(ST_REDUCE_SCATTER_SEQUENCE_DPU_TEST, seq_dpu_3level_8x1x2_fp32)
     RunReduceScatterSequenceDPU(topoMeta, 512, HcclDataType::HCCL_DATA_TYPE_FP32, HcclReduceOp::HCCL_REDUCE_SUM);
 }
 
+// d0==1 单 rank 框: x=1, y=4, z=2: L0 无对端通道
+TEST_F(ST_REDUCE_SCATTER_SEQUENCE_DPU_TEST, seq_dpu_3level_1x4x2_fp32)
+{
+    TopoMeta topoMeta;
+    GenTopoMeta(topoMeta, 2, 4, 1);
+    RunReduceScatterSequenceDPU(topoMeta, 256, HcclDataType::HCCL_DATA_TYPE_FP32, HcclReduceOp::HCCL_REDUCE_SUM);
+    ExpectAlgoHit("DpuReduceScatterSequenceMeshConcurNHRMesh");
+}
+
 // ---------- 边界与尾块 (AC-2) ----------
 
-// 双退化边界 x=1,y=1,z=4: L0 ZAxisDetour 静态 cost 对 rankSize<=1 返回空 => 三级不进 cost 表,
-// 回退二级(与设备侧三级同款限制); 强制三级 HCCL_ALGO 下验证回退路径结果正确 (AC-3)
-TEST_F(ST_REDUCE_SCATTER_SEQUENCE_DPU_TEST, seq_dpu_3level_1x1x4_fallback_2level)
+// 双退化边界 x=1,y=1,z=4: L0/L1 均为单实例。
+TEST_F(ST_REDUCE_SCATTER_SEQUENCE_DPU_TEST, seq_dpu_3level_1x1x4_fp32_odd)
 {
     TopoMeta topoMeta;
     GenTopoMeta(topoMeta, 4, 1, 1);

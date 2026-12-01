@@ -9,13 +9,19 @@
  */
 
 #include "testcase_common.h"
+#include "selected_algo_log_stub.h"
 
 using namespace HcclSim;
 using namespace ops_hccl;
 
 class ST_ALL_REDUCE_DPU_TEST : public ::testing::Test {
 protected:
-    void SetUp() override { ResetAlgEnvConfigInitState(); }
+    void SetUp() override
+    {
+        ResetAlgEnvConfigInitState();
+        // 清空选路命中记录
+        ResetSelectedAlgoLog();
+    }
     void TearDown() override
     {
         unsetenv("ENABLE_HOSTDPU_FOR_LLT");
@@ -285,6 +291,21 @@ TEST_F(ST_ALL_REDUCE_DPU_TEST, forced_3level_dpu_4x4x2_fp32_256)
     HcclDataType dataType = HcclDataType::HCCL_DATA_TYPE_FP32;
     HcclReduceOp reduceOp = HcclReduceOp::HCCL_REDUCE_SUM;
     RunAllReduceOmniPipeDPU(topoMeta, dataCount, dataType, reduceOp);
+}
+
+// L0 单 rank 框（d0=1）: 2 超节点 x 4 框 x 1 卡，d1=4、d2=2 保证 L1/L2 仍为多对端。
+// L0 组内只有本卡、无对端通道，ReduceScatter/AllGather 两个 ZAxisDetour 模板退化为普通 Mesh1D 的
+// 本地搬运（input->CCL staging、CCL->output）
+TEST_F(ST_ALL_REDUCE_DPU_TEST, forced_3level_dpu_1x4x2_fp32_256)
+{
+    setenv("HCCL_ALGO", "sequence{meshconcur,nhr,mesh}", 1);
+    TopoMeta topoMeta;
+    GenTopoMeta(topoMeta, 2, 4, 1);
+    u64 dataCount = 256;
+    HcclDataType dataType = HcclDataType::HCCL_DATA_TYPE_FP32;
+    HcclReduceOp reduceOp = HcclReduceOp::HCCL_REDUCE_SUM;
+    RunAllReduceOmniPipeDPU(topoMeta, dataCount, dataType, reduceOp);
+    ExpectAlgoHit("DpuAllReduceSequenceMeshConcurNHRMesh");
 }
 
 // ========== RHD（递归折半倍增）显式配置二级形态（HostDPU）==========

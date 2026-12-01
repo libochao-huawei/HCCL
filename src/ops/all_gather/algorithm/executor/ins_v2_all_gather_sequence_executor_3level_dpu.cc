@@ -95,7 +95,9 @@ InsV2AllGatherSequenceExecutor3LevelDpu<AlgTopoMatch, InsAlgTemplate0, InsAlgTem
     const std::vector<u32>& portNumLevel0 = phyLevelPortNums[0][0];
     const std::vector<u32>& portNumLevel1 = phyLevelPortNums[1][0];
     const std::vector<u32>& portNumLevel2 = phyLevelPortNums[2][0];
-    if (portNumLevel0.empty() || portNumLevel1.empty() || portNumLevel2.empty()) {
+    // L0 组内仅本卡(d0=1)时组内没有对端，level0 端口列表必然为空；此时 L0 模板退化为本地拷贝
+    const bool skipL0 = (rankSizeLevel0 == 1);
+    if ((!skipL0 && portNumLevel0.empty()) || portNumLevel1.empty() || portNumLevel2.empty()) {
         HCCL_WARNING("[InsV2AllGatherSequenceExecutor3LevelDpu][CalcCostCoeff] portNum is empty");
         return {};
     }
@@ -204,7 +206,10 @@ InsV2AllGatherSequenceExecutor3LevelDpu<AlgTopoMatch, InsAlgTemplate0, InsAlgTem
         HCCL_INFO("[InsV2AllGatherSequenceExecutor3LevelDpu][Orchestrate] level1 rankSize is 1, skip level1");
     }
 
-    CHK_RET(Level0TempAlg.SetchannelsPerRank(levels_[0].channels));
+    // d0=1 时，L0 模板已退化为纯本地拷贝（CCL->output）。
+    if (levels_[0].rankSize > 1) {
+        CHK_RET(Level0TempAlg.SetchannelsPerRank(levels_[0].channels));
+    }
     if (!skipLevel1_) {
         CHK_RET(Level1TempAlg.SetchannelsPerRank(levels_[1].channels));
     }
@@ -366,7 +371,7 @@ REGISTER_EXEC_V2_MULTI(
     TopoMatchThreeLevel, InsTempAllGatherMesh1D1DZAxisDetour, InsTempAllGatherNHR, InsTempAllGatherNHRDPU);
 REGISTER_ALG_ATTRS(DpuAllGatherSequenceMeshConcurNHRNHR, topo.isHostDpuOnly = true;
                    topo.maxTopoLevelNum = TOPO_LEVEL_NUM_3; topo.minTopoLevelNum = TOPO_LEVEL_NUM_3;
-                   topo.supportLevel0Topos = LEVEL0_TOPO_MESH_1D);
+                   topo.supportLevel0Topos = LEVEL0_TOPO_MESH_1D; topo.isSupportLevel1Nhr = true);
 
 REGISTER_EXEC_V2_MULTI(
     HcclCMDType::HCCL_CMD_ALLGATHER, DpuAllGatherSequenceMeshConcurRHDRHD, InsV2AllGatherSequenceExecutor3LevelDpu,
