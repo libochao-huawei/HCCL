@@ -9,6 +9,7 @@
  */
 
 #include <gtest/gtest.h>
+#include <cstring>
 #include <string>
 #include <vector>
 
@@ -21,6 +22,8 @@ namespace ops_hccl {
 namespace ut_stub {
     void InjectProbeAlgAttrs(const std::string& name, const AlgAttrs& attrs);
     void ResetEngineCtx();
+    void InjectEndpointInfoFail(bool fail);
+    void ResetChannelScenario();
     void* LastEngineCtx();
     void ResetLaunchRecords();
     size_t LaunchRecordCount();
@@ -104,6 +107,47 @@ namespace {
         topo.topoLevelNums = 2;
         return topo;
     }
+
+    // die 编码于 endpoint.raws 头 4 字节（与 ccu_stub 桩约定一致）
+    EndpointDesc MakeDieEndpoint(u32 dieId)
+    {
+        EndpointDesc ep{};
+        (void)memcpy(ep.raws, &dieId, sizeof(dieId));
+        return ep;
+    }
+
+    // pc16 判据夹具：三级拓扑, L1/L2 出框层 die 可配（判据只看拓扑形态，不限机型）
+    TopoInfoWithNetLayerDetails MakeJudgeTopo(
+        u32 levelNum, u32 l1Die, u32 l2Die, const std::vector<u32>& l1PortNums, const std::vector<u32>& l1Dies = {})
+    {
+        TopoInfoWithNetLayerDetails topo = MakeTwoLevelTopo(3, 16);
+        topo.topoLevelNums = levelNum;
+
+        PhysicalLevelInfo& l1 = topo.physicalLevels[1];
+        l1.ref.netLayer = POD_NET_LAYER;
+        l1.portNums = l1PortNums;
+        for (u32 die : (l1Dies.empty() ? std::vector<u32>{l1Die} : l1Dies)) {
+            l1.endpoints.push_back(MakeDieEndpoint(die));
+        }
+
+        if (levelNum >= TOPO_LEVEL_NUM_3) {
+            PhysicalLevelInfo l2;
+            for (u32 i = 0; i < 16; i++) {
+                l2.localRanks.push_back(i);
+            }
+            l2.view = PhysicalLevelView::GLOBAL;
+            l2.instSizeListByLayer = {16};
+            l2.hasTopoInst = true;
+            l2.topoType = CommTopo::COMM_TOPO_CLOS;
+            l2.locType = ENDPOINT_LOC_TYPE_DEVICE;
+            l2.ref.netLayer = RAIL_NET_LAYER;
+            l2.portNums = {1};
+            l2.endpoints.push_back(MakeDieEndpoint(l2Die));
+            topo.physicalLevels.push_back(std::move(l2));
+            topo.physicalLevelNum = static_cast<u32>(topo.physicalLevels.size());
+        }
+        return topo;
+    }
 } // namespace
 
 class CcuA2ASequenceExecutorTest : public ::testing::Test {
@@ -115,9 +159,14 @@ protected:
         topo_ = MakeTwoLevelTopo(3, 16);
         attrs_ = MakeTwoLevelAttrs();
         ut_stub::ResetEngineCtx();
+        ut_stub::ResetChannelScenario();
     }
 
-    void TearDown() override { ut_stub::ResetEngineCtx(); }
+    void TearDown() override
+    {
+        ut_stub::ResetEngineCtx();
+        ut_stub::ResetChannelScenario();
+    }
 
     OpParam param_{};
     TopoInfoWithNetLayerDetails topo_{};
@@ -511,6 +560,105 @@ TEST_F(CcuA2ASequenceExecutorTest, CalcCostCoeffUnregisteredNameReturnsEmpty)
     TestSeqExecutor executor;
     std::vector<CostModelParam> coeffs = executor.CalcCostCoeff(nullptr, &topo_, "NotRegisteredAlgo", param_);
     EXPECT_TRUE(coeffs.empty());
+}
+
+// pc16 三级：L1@die1/L2@die0 出框层 die 分居 → 判据拦截, CCU 出局
+TEST_F(CcuA2ASequenceExecutorTest, CalcCostCoeffCcuSchedPc16OutboxCrossDieReturnsEmpty)
+{
+    TestSeqExecutor executor;
+    AlgAttrs attrs = MakeTwoLevelAttrs();
+    attrs.name = "CcuSchedAllToAllSequenceMeshMesh";
+    ut_stub::InjectProbeAlgAttrs(attrs.name, attrs);
+
+    TopoInfoWithNetLayerDetails topo = MakeJudgeTopo(TOPO_LEVEL_NUM_3, 1, 0, {8});
+    std::vector<CostModelParam> coeffs
+        = executor.CalcCostCoeff(reinterpret_cast<HcclComm>(0x1), &topo, attrs.name.c_str(), param_);
+    EXPECT_TRUE(coeffs.empty());
+}
+
+// normal 三级：出框层同 die0 → 放行
+TEST_F(CcuA2ASequenceExecutorTest, CalcCostCoeffCcuSchedNormalThreeLevelSameDieAllowed)
+{
+    TestSeqExecutor executor;
+    AlgAttrs attrs = MakeTwoLevelAttrs();
+    attrs.name = "CcuSchedAllToAllSequenceMeshMesh";
+    ut_stub::InjectProbeAlgAttrs(attrs.name, attrs);
+
+    TopoInfoWithNetLayerDetails topo = MakeJudgeTopo(TOPO_LEVEL_NUM_3, 0, 0, {8});
+    std::vector<CostModelParam> coeffs
+        = executor.CalcCostCoeff(reinterpret_cast<HcclComm>(0x1), &topo, attrs.name.c_str(), param_);
+    EXPECT_EQ(coeffs.size(), 2u);
+}
+
+// 2+6 三级：L1 双 plane → 放行（双 kernel 各绑一 die）
+TEST_F(CcuA2ASequenceExecutorTest, CalcCostCoeffCcuSchedMultiPlaneOutboxAllowed)
+{
+    TestSeqExecutor executor;
+    AlgAttrs attrs = MakeTwoLevelAttrs();
+    attrs.name = "CcuSchedAllToAllSequenceMeshMesh";
+    ut_stub::InjectProbeAlgAttrs(attrs.name, attrs);
+
+    TopoInfoWithNetLayerDetails topo = MakeJudgeTopo(TOPO_LEVEL_NUM_3, 1, 0, {2, 6});
+    std::vector<CostModelParam> coeffs
+        = executor.CalcCostCoeff(reinterpret_cast<HcclComm>(0x1), &topo, attrs.name.c_str(), param_);
+    EXPECT_EQ(coeffs.size(), 2u);
+}
+
+// 2+6 三级：L1 跨 die 双挂 → 放行
+TEST_F(CcuA2ASequenceExecutorTest, CalcCostCoeffCcuSchedCrossDieDualHangOutboxAllowed)
+{
+    TestSeqExecutor executor;
+    AlgAttrs attrs = MakeTwoLevelAttrs();
+    attrs.name = "CcuSchedAllToAllSequenceMeshMesh";
+    ut_stub::InjectProbeAlgAttrs(attrs.name, attrs);
+
+    TopoInfoWithNetLayerDetails topo = MakeJudgeTopo(TOPO_LEVEL_NUM_3, 0, 0, {8}, {0, 1});
+    std::vector<CostModelParam> coeffs
+        = executor.CalcCostCoeff(reinterpret_cast<HcclComm>(0x1), &topo, attrs.name.c_str(), param_);
+    EXPECT_EQ(coeffs.size(), 2u);
+}
+
+// 两级（L0@die0/L1@die1 分层对齐）→ 级数门放行
+TEST_F(CcuA2ASequenceExecutorTest, CalcCostCoeffCcuSchedTwoLevelDieSplitAllowed)
+{
+    TestSeqExecutor executor;
+    AlgAttrs attrs = MakeTwoLevelAttrs();
+    attrs.name = "CcuSchedAllToAllSequenceMeshMesh";
+    ut_stub::InjectProbeAlgAttrs(attrs.name, attrs);
+
+    TopoInfoWithNetLayerDetails topo = MakeJudgeTopo(TOPO_LEVEL_NUM_2, 1, 0, {8});
+    std::vector<CostModelParam> coeffs
+        = executor.CalcCostCoeff(reinterpret_cast<HcclComm>(0x1), &topo, attrs.name.c_str(), param_);
+    EXPECT_EQ(coeffs.size(), 2u);
+}
+
+// fail-open：die 查询失败 → 判据放行（运行期兜底接管）
+TEST_F(CcuA2ASequenceExecutorTest, CalcCostCoeffCcuSchedDieQueryFailFailsOpen)
+{
+    TestSeqExecutor executor;
+    AlgAttrs attrs = MakeTwoLevelAttrs();
+    attrs.name = "CcuSchedAllToAllSequenceMeshMesh";
+    ut_stub::InjectProbeAlgAttrs(attrs.name, attrs);
+    ut_stub::InjectEndpointInfoFail(true);
+
+    TopoInfoWithNetLayerDetails topo = MakeJudgeTopo(TOPO_LEVEL_NUM_3, 1, 0, {8});
+    std::vector<CostModelParam> coeffs
+        = executor.CalcCostCoeff(reinterpret_cast<HcclComm>(0x1), &topo, attrs.name.c_str(), param_);
+    ut_stub::InjectEndpointInfoFail(false);
+    EXPECT_EQ(coeffs.size(), 2u);
+}
+
+// 空 comm → fail-open 放行（判据入口守卫，与查询失败分支同口径）
+TEST_F(CcuA2ASequenceExecutorTest, CalcCostCoeffCcuSchedNullCommFailsOpen)
+{
+    TestSeqExecutor executor;
+    AlgAttrs attrs = MakeTwoLevelAttrs();
+    attrs.name = "CcuSchedAllToAllSequenceMeshMesh";
+    ut_stub::InjectProbeAlgAttrs(attrs.name, attrs);
+
+    TopoInfoWithNetLayerDetails topo = MakeJudgeTopo(TOPO_LEVEL_NUM_3, 1, 0, {8});
+    std::vector<CostModelParam> coeffs = executor.CalcCostCoeff(nullptr, &topo, attrs.name.c_str(), param_);
+    EXPECT_EQ(coeffs.size(), 2u);
 }
 
 // 契约硬失败：threadNum=0/两级缺 kernel → HCCL_E_INTERNAL

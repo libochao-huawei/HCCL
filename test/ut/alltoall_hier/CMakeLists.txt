@@ -95,11 +95,12 @@ endmacro()
 # 文件级单次探测，先于一切版本门——消除跨目标副作用依赖
 _detect_cann_version()
 
-# CCU 二级 AllToAll stage 真实源（注册表/hier stage/基类链/kernel 基座，两目标共用）
+# CCU 二级 AllToAll stage 真实源（注册表/hier stage/基类链/kernel 基座/physical_level 纯函数，两目标共用）
 set(_ccu_a2a_stage_src
     ${_repo_root}/src/ops/all_to_all_v/algorithm/template/ccu/hier/ccu_alltoall_stage_template_registry.cc
     ${_repo_root}/src/ops/all_to_all_v/algorithm/template/ccu/hier/ccu_temp_all_to_all_hier_last_stage.cc
     ${_repo_root}/src/ops/all_to_all_v/algorithm/template/ccu/hier/ccu_temp_all_to_all_hier_first_stage.cc
+    ${_repo_root}/src/ops/op_common/topo_info/physical_level_normalize.cc
     ${_repo_root}/src/ops/op_common/algorithm/template/ccu_alg_template_base.cc
     ${_repo_root}/src/ops/op_common/ccu_log.cc
     ${_repo_root}/src/ops/op_common/algorithm/template/template_utils.cc

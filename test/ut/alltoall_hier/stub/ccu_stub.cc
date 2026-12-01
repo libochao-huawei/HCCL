@@ -8,6 +8,7 @@
  * See LICENSE in the root of the software repository for the full text of the License.
  */
 
+#include <algorithm>
 #include <cerrno>
 #include <cstring>
 #include <vector>
@@ -33,6 +34,11 @@ namespace {
         uint32_t die1Bw = 1;
         std::vector<uint32_t> peers;            // 空 = 组序默认（排除自身）
         uint32_t die1MissingPeer = 0xFFFFFFFFu; // 该对端第二通道落 die0（die1 桶缺对端）
+        std::vector<uint32_t> multiPeers; // 混合形态：置非空生效，成员对端双通道、其余对端单通道
+        uint32_t singleDie = 0;           // 混合形态：单通道对端的通道 die
+        uint32_t multiFirstDie = 0;       // 混合形态：多通道对端首条通道 die
+        uint32_t multiSecondDie = 1;      // 混合形态：多通道对端第二条通道 die
+        bool endpointInfoFail = false;    // die 查询失败注入（fail-open 用例）
     };
     ChannelScenario& Scenario()
     {
@@ -44,11 +50,13 @@ namespace {
         static std::vector<std::vector<uint64_t>> records;
         return records;
     }
-    // 端点属性编码于 localEndpoint.raws：[0..3]=dieId，[4..7]=bwCoeff
+    // 端点属性编码于 localEndpoint.raws：[0..3]=dieId，[4..7]=bwCoeff；commAddr 按 die 差异化供消歧
     void EncodeEndpoint(EndpointDesc& endpoint, uint32_t dieId, uint32_t bwCoeff)
     {
         uint32_t attrs[2] = {dieId, bwCoeff};
         (void)memcpy(endpoint.raws, attrs, sizeof(attrs));
+        endpoint.commAddr.type = COMM_ADDR_TYPE_ID;
+        (void)memcpy(endpoint.commAddr.raws, &dieId, sizeof(dieId));
     }
 } // namespace
 
@@ -74,7 +82,22 @@ namespace ut_stub {
         Scenario().die1MissingPeer = peer;
     }
 
+    // 混合形态：multiPeers 对端双通道（multiFirstDie + multiSecondDie），其余对端单通道落 singleDie
+    void InjectMixedScenario(
+        const std::vector<uint32_t>& multiPeers, uint32_t singleDie, uint32_t multiSecondDie,
+        uint32_t multiFirstDie = 0)
+    {
+        Scenario().multiPeers = multiPeers;
+        Scenario().singleDie = singleDie;
+        Scenario().multiSecondDie = multiSecondDie;
+        Scenario().multiFirstDie = multiFirstDie;
+    }
+
     void ResetChannelScenario() { Scenario() = ChannelScenario{}; }
+
+    // fail-open 用例：注入 DIE_ID 查询失败（状态随 ResetChannelScenario 复位）
+    void InjectEndpointInfoFail(bool fail) { Scenario().endpointInfoFail = fail; }
+    bool EndpointInfoFail() { return Scenario().endpointInfoFail; }
 
     uint32_t ChannelDieOf(const HcclChannelDesc& channel)
     {
@@ -123,22 +146,31 @@ HcclResult CalcChannelRequestMesh1D(
     }
     u32 myRank = (topoInfo != nullptr) ? topoInfo->userRank : 0;
     const std::vector<u32>& peerList = Scenario().peers.empty() ? subcommInfo[0] : Scenario().peers;
+    bool mixed = !Scenario().multiPeers.empty();
     for (u32 rank : peerList) {
         if (rank == myRank) {
             continue;
         }
-        HcclChannelDesc die0Desc{};
-        die0Desc.remoteRank = rank;
-        EncodeEndpoint(die0Desc.localEndpoint, 0, Scenario().die0Bw);
-        channels.push_back(die0Desc);
-        if (Scenario().dualDie) {
-            u32 secondDie = (rank == Scenario().die1MissingPeer) ? 0 : 1;
-            uint32_t secondBw = (secondDie == 1) ? Scenario().die1Bw : Scenario().die0Bw;
-            HcclChannelDesc secondDesc{};
-            secondDesc.remoteRank = rank;
-            EncodeEndpoint(secondDesc.localEndpoint, secondDie, secondBw);
-            channels.push_back(secondDesc);
+        bool isMulti = Scenario().dualDie;
+        uint32_t firstDie = 0;
+        if (mixed) {
+            isMulti = std::find(Scenario().multiPeers.begin(), Scenario().multiPeers.end(), rank)
+                      != Scenario().multiPeers.end();
+            firstDie = isMulti ? Scenario().multiFirstDie : Scenario().singleDie;
         }
+        HcclChannelDesc firstDesc{};
+        firstDesc.remoteRank = rank;
+        EncodeEndpoint(firstDesc.localEndpoint, firstDie, Scenario().die0Bw);
+        channels.push_back(firstDesc);
+        if (!isMulti) {
+            continue;
+        }
+        u32 secondDie = mixed ? Scenario().multiSecondDie : ((rank == Scenario().die1MissingPeer) ? 0 : 1);
+        uint32_t secondBw = (secondDie == 1) ? Scenario().die1Bw : Scenario().die0Bw;
+        HcclChannelDesc secondDesc{};
+        secondDesc.remoteRank = rank;
+        EncodeEndpoint(secondDesc.localEndpoint, secondDie, secondBw);
+        channels.push_back(secondDesc);
     }
     return HcclResult::HCCL_SUCCESS;
 }
@@ -213,6 +245,9 @@ extern "C" HcclResult HcclRankGraphGetEndpointInfo(
     (void)infoLen;
     if (endpointDesc == nullptr || info == nullptr) {
         return HCCL_E_PTR;
+    }
+    if (endpointAttr == ENDPOINT_ATTR_DIE_ID && ops_hccl::ut_stub::EndpointInfoFail()) {
+        return HCCL_E_INTERNAL;
     }
     uint32_t attrs[2] = {0, 0};
     (void)memcpy(attrs, endpointDesc->raws, sizeof(attrs));

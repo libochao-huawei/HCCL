@@ -42,6 +42,7 @@ HcclResult CcuTempAlltoAllHierLastStage::CalcRes(
     std::vector<HcclChannelDesc> channelDescs;
     // 通道契约：按 subCommRanks_ 组序申请，与 kernel 组序遍历一一对齐（每对端恰一条）
     CHK_RET(CalcChannelRequestMesh1D(comm, param, topoInfo, subCommRanks_, channelDescs));
+    CHK_RET(CheckChannelsSingleDie(comm, channelDescs));
     auto kernelArg = std::make_shared<CcuKernelArgAllToAllHierLastStage>();
     kernelArg->rankId = myRank_;
     kernelArg->myAlgRank = myAlgRank_;

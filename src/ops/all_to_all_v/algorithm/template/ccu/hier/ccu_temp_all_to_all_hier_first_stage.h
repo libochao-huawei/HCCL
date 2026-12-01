@@ -61,8 +61,10 @@ private:
     // 2+6：双 die 桶 → CLOS_MAJOR/CLOS_MINOR 双 kernel 通道（带宽序 + 契约/组序校验 + 分段比例）
     HcclResult
     BuildDualKernelChannels(HcclComm comm, const std::map<uint32_t, std::vector<HcclChannelDesc>>& multiChByDie);
-    // 非 2+6：单 kernel 全量，按组序装配
-    HcclResult BuildSingleKernelChannels(const std::map<u32, std::vector<HcclChannelDesc>>& rankIdToChannelDesc);
+    // 单 kernel 全量：按组序装配，消费已查 die 校验同 die；跨 die → UNAVAIL 回退 AICPU（PC16 已由选路期判据剔除）
+    HcclResult BuildSingleKernelChannels(
+        const std::map<u32, std::vector<HcclChannelDesc>>& rankIdToChannelDesc,
+        const std::map<u32, uint32_t>& rankDieIds);
     // 2+6 分段：MAJOR 承载前 majorSize 段、MINOR 承载剩余，边界夹紧后按 128B 向下对齐
     HcclResult CalcSegSize(u32 kernelIdx, u64 fullSliceSize, u64& segSize, u64& segOffset);
     // 下发循环：taskArgs 组装（13 槽，布局见 FastLaunch 槽位常量）→ launch → submitInfo 缓存

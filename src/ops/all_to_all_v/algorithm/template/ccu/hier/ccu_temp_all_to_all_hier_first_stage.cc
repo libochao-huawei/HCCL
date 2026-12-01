@@ -16,6 +16,7 @@
 #include "ccu_alltoall_stage_template_registry.h"
 #include "ccu_temp_all_to_all_hier_first_stage.h"
 #include "kernel/ccu_kernel_all_to_all_hier_first_stage.h"
+#include "physical_level.h" // CommAddrEqual
 
 namespace ops_hccl {
 
@@ -23,6 +24,30 @@ CcuTempAlltoAllHierFirstStage::CcuTempAlltoAllHierFirstStage(
     const OpParam& param, u32 rankId, const std::vector<std::vector<u32>>& subCommRanks, u32 stageIndex)
     : CcuTempAlltoAllHierStageBase(param, rankId, subCommRanks, stageIndex)
 {}
+
+// 从 SplitChannelsByDie 分桶结果恢复每对端首条通道 die（零查询）：单通道对端取桶键，多通道对端按 commAddr 定位首条
+static void CollectPeerFirstDie(
+    const std::map<u32, std::vector<HcclChannelDesc>>& rankIdToChannelDesc,
+    const std::map<uint32_t, std::vector<HcclChannelDesc>>& singleChByDie,
+    const std::map<uint32_t, std::vector<HcclChannelDesc>>& multiChByDie, std::map<u32, uint32_t>& rankDieIds)
+{
+    for (const auto& dieChs : singleChByDie) {
+        for (const auto& ch : dieChs.second) {
+            rankDieIds.emplace(ch.remoteRank, dieChs.first);
+        }
+    }
+    for (const auto& dieChs : multiChByDie) {
+        for (const auto& ch : dieChs.second) {
+            auto peerIt = rankIdToChannelDesc.find(ch.remoteRank);
+            if (peerIt == rankIdToChannelDesc.end() || peerIt->second.empty()) {
+                continue;
+            }
+            if (CommAddrEqual(peerIt->second.front().localEndpoint.commAddr, ch.localEndpoint.commAddr)) {
+                rankDieIds.emplace(ch.remoteRank, dieChs.first);
+            }
+        }
+    }
+}
 
 // 2+6 multilink：双 die 出框链路 → CLOS_MAJOR/CLOS_MINOR 双 kernel 分段并行
 HcclResult CcuTempAlltoAllHierFirstStage::BuildDualKernelChannels(
@@ -71,9 +96,9 @@ HcclResult CcuTempAlltoAllHierFirstStage::BuildDualKernelChannels(
     return CalcDieSplitRatio(comm, myRank_, true, kernelChannels_[0], kernelChannels_[1], dieSplitRatio_);
 }
 
-// 非 2+6：单 kernel 全量，按组序装配（每对端取首条 channel，无则报错）
+// 单 kernel 全量：按组序装配，消费已查 die 校验同 die；跨 die → UNAVAIL 回退 AICPU（PC16 已由选路期判据剔除）
 HcclResult CcuTempAlltoAllHierFirstStage::BuildSingleKernelChannels(
-    const std::map<u32, std::vector<HcclChannelDesc>>& rankIdToChannelDesc)
+    const std::map<u32, std::vector<HcclChannelDesc>>& rankIdToChannelDesc, const std::map<u32, uint32_t>& rankDieIds)
 {
     kernelChannels_[0].clear();
     for (u32 rank : subCommRanks_[0]) {
@@ -89,6 +114,7 @@ HcclResult CcuTempAlltoAllHierFirstStage::BuildSingleKernelChannels(
             HcclResult::HCCL_E_INTERNAL);
         kernelChannels_[0].push_back(peerIt->second[0]);
     }
+    CHK_RET(CheckChannelsSingleDie(kernelChannels_[0], rankDieIds));
     kernelCount_ = 1;
     kernelChannels_[1].clear();
     dieSplitRatio_ = 1.0;
@@ -119,7 +145,9 @@ HcclResult CcuTempAlltoAllHierFirstStage::PartitionInterBoardChannels(
     if (is2Plus6_ && multiChByDie.size() >= 2 && singleChByDie.empty()) {
         CHK_RET(BuildDualKernelChannels(comm, multiChByDie));
     } else {
-        CHK_RET(BuildSingleKernelChannels(rankIdToChannelDesc));
+        std::map<u32, uint32_t> rankDieIds;
+        CollectPeerFirstDie(rankIdToChannelDesc, singleChByDie, multiChByDie, rankDieIds);
+        CHK_RET(BuildSingleKernelChannels(rankIdToChannelDesc, rankDieIds));
     }
 
     HCCL_INFO(

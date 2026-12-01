@@ -71,6 +71,52 @@ protected:
         return HCCL_SUCCESS;
     }
 
+    // 装配集同 die 校验：跨 die → UNAVAIL 回退 AICPU，查询失败 fail-open（PC16 已由选路期判据全域剔除）
+    HcclResult CheckChannelsSingleDie(HcclComm comm, const std::vector<HcclChannelDesc>& channels) const
+    {
+        uint32_t kernelDieId = 0;
+        bool dieSet = false;
+        for (const HcclChannelDesc& ch : channels) {
+            uint32_t dieId = 0;
+            HcclResult ret = GetChannelDieId(comm, myRank_, ch, dieId);
+            if (ret != HCCL_SUCCESS) {
+                HCCL_WARNING(
+                    "[CcuTempAlltoAllHierStageBase][%s] query die failed, ret[%d], skip check.", __func__,
+                    static_cast<int>(ret));
+                continue; // fail-open
+            }
+            if (!dieSet) {
+                kernelDieId = dieId;
+                dieSet = true;
+            } else if (dieId != kernelDieId) {
+                return HCCL_E_UNAVAIL;
+            }
+        }
+        return HCCL_SUCCESS;
+    }
+
+    // 消费已查 die 版（FirstStage 复用 SplitChannelsByDie 结果，免二次查询）
+    HcclResult CheckChannelsSingleDie(
+        const std::vector<HcclChannelDesc>& channels, const std::map<u32, uint32_t>& rankDieIds) const
+    {
+        uint32_t kernelDieId = 0;
+        bool dieSet = false;
+        for (const HcclChannelDesc& ch : channels) {
+            auto dieIt = rankDieIds.find(ch.remoteRank);
+            CHK_PRT_RET(
+                dieIt == rankDieIds.end(),
+                HCCL_ERROR("[CcuTempAlltoAllHierStageBase][%s] missing die for peer[%u].", __func__, ch.remoteRank),
+                HcclResult::HCCL_E_INTERNAL);
+            if (!dieSet) {
+                kernelDieId = dieIt->second;
+                dieSet = true;
+            } else if (dieIt->second != kernelDieId) {
+                return HCCL_E_UNAVAIL;
+            }
+        }
+        return HCCL_SUCCESS;
+    }
+
     u32 stageIndex_{0};
     u32 totalStages_{0};
     bool isFirstStage_{false};

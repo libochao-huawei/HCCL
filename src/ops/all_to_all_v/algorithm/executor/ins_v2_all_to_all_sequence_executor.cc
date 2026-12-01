@@ -10,6 +10,7 @@
 
 #include "ins_v2_all_to_all_sequence_executor.h"
 #ifndef AICPU_COMPILE
+#include "hccl_rank_graph_dl.h"
 #if CANN_VERSION_NUM >= CANN_VERSION(9, 0, 0)
 #include "ccu/hier/ccu_alltoall_stage_template_registry.h"
 #include "ccu/hier/ccu_temp_all_to_all_hier_last_stage.h"
@@ -535,12 +536,52 @@ HcclResult InsV2AlltoAllSequenceExecutor<AlgTopoMatch>::FastLaunch(const OpParam
 #endif // CANN_VERSION_NUM >= CANN_VERSION(9, 0, 0)
 #endif
 
+#ifndef AICPU_COMPILE
+// 三级pc16形: 出框层die分居且本层单plane——装配集必跨die, 选路期出局让位AICPU(缝隙与fail-open由兜底覆盖)
+static bool IsPc16OutboxCrossDie(HcclComm comm, const TopoInfoWithNetLayerDetails* topoInfo)
+{
+    if (topoInfo == nullptr || comm == nullptr || topoInfo->topoLevelNums < TOPO_LEVEL_NUM_3) {
+        return false;
+    }
+    std::set<u32> outboxDieIds;
+    for (const auto& level : topoInfo->physicalLevels) {
+        if (!level.hasTopoInst || level.ref.netLayer == INVALID_UINT || level.ref.netLayer < POD_NET_LAYER) {
+            continue; // 只看出框层
+        }
+        if (level.portNums.size() >= 2) {
+            return false; // 2+6多plane
+        }
+        EndpointAttrDieId levelDieId = 0;
+        bool dieSet = false;
+        for (const auto& desc : level.endpoints) {
+            EndpointAttrDieId dieId = 0;
+            if (HcclRankGraphGetEndpointInfo(
+                    comm, topoInfo->userRank, &desc, ENDPOINT_ATTR_DIE_ID, sizeof(EndpointAttrDieId), &dieId)
+                != HCCL_SUCCESS) {
+                return false; // fail-open: 放行
+            }
+            if (dieSet && dieId != levelDieId) {
+                return false; // 2+6双挂
+            }
+            levelDieId = dieId;
+            dieSet = true;
+        }
+        if (dieSet) {
+            outboxDieIds.insert(levelDieId);
+        }
+    }
+    return outboxDieIds.size() >= 2; // 出框层die分居: pc16
+}
+#endif
+
 template <typename AlgTopoMatch>
 std::vector<CostModelParam> InsV2AlltoAllSequenceExecutor<AlgTopoMatch>::CalcCostCoeff(
     HcclComm comm, TopoInfoWithNetLayerDetails* topoInfo, const char* algName, const OpParam& param)
 {
-    (void)comm;
     (void)param;
+#ifdef AICPU_COMPILE
+    (void)comm;
+#endif
     AlgHierarchyInfoForAllLevel algHierarchyInfo;
     if (!MatchTopoForProbe<AlgTopoMatch>(
             topoInfo, algHierarchyInfo, algName, "[InsV2AlltoAllSequenceExecutor][CalcCostCoeff]",
@@ -555,19 +596,21 @@ std::vector<CostModelParam> InsV2AlltoAllSequenceExecutor<AlgTopoMatch>::CalcCos
     u32 d0 = static_cast<u32>(algHierarchyInfo.infos[0][0].size());
     u32 d1 = static_cast<u32>(algHierarchyInfo.infos[1][0].size());
     bool isCcu = (algName != nullptr && std::string(algName).rfind("CcuSched", 0) == 0);
-    if (isCcu && (d0 < A2A_HIER_UNROLL_MIN || d1 < A2A_HIER_UNROLL_MIN)) {
+    if (isCcu
+        && (d0 < A2A_HIER_UNROLL_MIN || d1 < A2A_HIER_UNROLL_MIN || d0 > A2A_SEQ_CCU_MAX_PEER_NUM + 1u
+            || d1 > A2A_SEQ_CCU_MAX_PEER_NUM + 1u)) {
         HCCL_INFO(
-            "[InsV2AlltoAllSequenceExecutor][%s] algName[%s] skipped: d0[%u]/d1[%u] < %u.", __func__, algName, d0, d1,
-            A2A_HIER_UNROLL_MIN);
+            "[InsV2AlltoAllSequenceExecutor][%s] algName[%s] skipped: d0[%u]/d1[%u] out of CCU range [%u, %u].",
+            __func__, algName, d0, d1, A2A_HIER_UNROLL_MIN, A2A_SEQ_CCU_MAX_PEER_NUM + 1u);
         return {};
     }
-    if (isCcu && (d0 - 1 > A2A_SEQ_CCU_MAX_PEER_NUM || d1 - 1 > A2A_SEQ_CCU_MAX_PEER_NUM)) {
-        HCCL_INFO(
-            "[InsV2AlltoAllSequenceExecutor][%s] algName[%s] skipped: d0[%u]/d1[%u] exceed CCU channel limit, "
-            "max peer num[%u].",
-            __func__, algName, d0, d1, A2A_SEQ_CCU_MAX_PEER_NUM);
+#ifndef AICPU_COMPILE
+    // pc16三级: 选路期出局让位AICPU
+    if (isCcu && IsPc16OutboxCrossDie(comm, topoInfo)) {
+        HCCL_INFO("[InsV2AlltoAllSequenceExecutor][%s] algName[%s] skipped: pc16 outbox cross-die.", __func__, algName);
         return {};
     }
+#endif
     CHK_PRT_RET(
         algHierarchyInfo.physicalIdxForAlgoLevels.size() != TOPO_LEVEL_NUM_2,
         HCCL_WARNING("[InsV2AlltoAllSequenceExecutor][CalcCostCoeff] physicalIdxForAlgoLevels size != 2."), {});

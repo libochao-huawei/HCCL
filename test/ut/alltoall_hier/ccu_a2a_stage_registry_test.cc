@@ -28,6 +28,10 @@ namespace ut_stub {
     void InjectChannelScenario(bool dualDie, uint32_t die0Bw, uint32_t die1Bw);
     void InjectMisorderedPeers(const std::vector<uint32_t>& peers);
     void InjectDie1MissingPeer(uint32_t peer);
+    void InjectMixedScenario(
+        const std::vector<uint32_t>& multiPeers, uint32_t singleDie, uint32_t multiSecondDie,
+        uint32_t multiFirstDie = 0);
+    void InjectEndpointInfoFail(bool fail);
     void ResetChannelScenario();
     uint32_t ChannelDieOf(const HcclChannelDesc& channel);
     uint32_t ChannelBwOf(const HcclChannelDesc& channel);
@@ -247,6 +251,142 @@ TEST_F(CcuA2AStageRegistryTest, CalcResDualKernelSwapsLowBwToMinor)
     EXPECT_EQ(ut_stub::ChannelDieOf(req.ccuKernelInfos[1].channels[0]), 0u);
     EXPECT_EQ(ut_stub::ChannelBwOf(req.ccuKernelInfos[1].channels[0]), 10u);
     EXPECT_NEAR(req.dieSplitRatio, 0.75, 1e-9); // 30/(30+10)
+}
+
+// 混合形态：单 kernel 装配集跨 die → UNAVAIL 回退 AICPU
+TEST_F(CcuA2AStageRegistryTest, CalcResMixedAssembledSetCrossDieReturnsUnavailable)
+{
+    ut_stub::InjectMixedScenario({0}, 1, 1); // peer0 双通道[die0,die1]，peer1/3 单通道 die1
+    auto stage = CcuAlltoAllStageTemplateRegistry::Instance().Create(
+        CCU_A2A_FIRST_STAGE_ALGO, param_, rankId_, subCommRanks_, stageIndex_);
+    ASSERT_NE(stage, nullptr);
+    TopoInfoWithNetLayerDetails topo{};
+    topo.userRank = rankId_;
+    topo.userRankSize = 8;
+    AlgResourceRequest req;
+    EXPECT_EQ(stage->CalcRes(nullptr, param_, &topo, req), HcclResult::HCCL_E_UNAVAIL);
+}
+
+// 混合形态：multi 桶同 die、单通道对端异 die → UNAVAIL
+TEST_F(CcuA2AStageRegistryTest, CalcResMixedMultiSameDieSingleOtherDieReturnsUnavailable)
+{
+    ut_stub::InjectMixedScenario({0}, 1, 0); // peer0 双通道均 die0，peer1/3 单通道 die1
+    auto stage = CcuAlltoAllStageTemplateRegistry::Instance().Create(
+        CCU_A2A_FIRST_STAGE_ALGO, param_, rankId_, subCommRanks_, stageIndex_);
+    ASSERT_NE(stage, nullptr);
+    TopoInfoWithNetLayerDetails topo{};
+    topo.userRank = rankId_;
+    topo.userRankSize = 8;
+    AlgResourceRequest req;
+    EXPECT_EQ(stage->CalcRes(nullptr, param_, &topo, req), HcclResult::HCCL_E_UNAVAIL);
+}
+
+// 混合形态：桶虽跨两 die，但装配集（每对端首条通道）同 die → 单 kernel 正常装配
+TEST_F(CcuA2AStageRegistryTest, CalcResMixedAssembledSetSameDieKeepsSingleKernel)
+{
+    ut_stub::InjectMixedScenario({0}, 0, 1); // peer0 双通道[die0,die1]，peer1/3 单通道 die0
+    auto stage = CcuAlltoAllStageTemplateRegistry::Instance().Create(
+        CCU_A2A_FIRST_STAGE_ALGO, param_, rankId_, subCommRanks_, stageIndex_);
+    ASSERT_NE(stage, nullptr);
+    TopoInfoWithNetLayerDetails topo{};
+    topo.userRank = rankId_;
+    topo.userRankSize = 8;
+    AlgResourceRequest req;
+    EXPECT_EQ(stage->CalcRes(nullptr, param_, &topo, req), HcclResult::HCCL_SUCCESS);
+
+    EXPECT_EQ(req.ccuKernelNum, (std::vector<u32>{1}));
+    ASSERT_EQ(req.ccuKernelInfos.size(), 1u);
+    ASSERT_EQ(req.ccuKernelInfos[0].channels.size(), 3u);
+    EXPECT_EQ(req.ccuKernelInfos[0].channels[0].remoteRank, 0u);
+    EXPECT_EQ(req.ccuKernelInfos[0].channels[1].remoteRank, 1u);
+    EXPECT_EQ(req.ccuKernelInfos[0].channels[2].remoteRank, 3u);
+    for (u32 i = 0; i < 3; i++) {
+        EXPECT_EQ(ut_stub::ChannelDieOf(req.ccuKernelInfos[0].channels[i]), 0u);
+    }
+    EXPECT_DOUBLE_EQ(req.dieSplitRatio, 1.0);
+}
+
+// 混合形态：多通道对端首条 die1（与单通道对端同 die1）→ 装配集全 die1，单 kernel 正常装配
+TEST_F(CcuA2AStageRegistryTest, CalcResMixedFirstChannelOnDie1SameDieKeepsSingleKernel)
+{
+    ut_stub::InjectMixedScenario({0}, 1, 0, 1); // peer0 首条 die1、次条 die0；peer1/3 单通道 die1
+    auto stage = CcuAlltoAllStageTemplateRegistry::Instance().Create(
+        CCU_A2A_FIRST_STAGE_ALGO, param_, rankId_, subCommRanks_, stageIndex_);
+    ASSERT_NE(stage, nullptr);
+    TopoInfoWithNetLayerDetails topo{};
+    topo.userRank = rankId_;
+    topo.userRankSize = 8;
+    AlgResourceRequest req;
+    EXPECT_EQ(stage->CalcRes(nullptr, param_, &topo, req), HcclResult::HCCL_SUCCESS);
+    EXPECT_EQ(req.ccuKernelNum, (std::vector<u32>{1}));
+    ASSERT_EQ(req.ccuKernelInfos.size(), 1u);
+    for (const auto& ch : req.ccuKernelInfos[0].channels) {
+        EXPECT_EQ(ut_stub::ChannelDieOf(ch), 1u);
+    }
+}
+
+// 混合形态：多通道对端首条 die1、单通道对端 die0 → 装配集跨 die → UNAVAIL
+TEST_F(CcuA2AStageRegistryTest, CalcResMixedFirstChannelOnDie1CrossDieReturnsUnavailable)
+{
+    ut_stub::InjectMixedScenario({0}, 0, 0, 1); // peer0 首条 die1、次条 die0；peer1/3 单通道 die0
+    auto stage = CcuAlltoAllStageTemplateRegistry::Instance().Create(
+        CCU_A2A_FIRST_STAGE_ALGO, param_, rankId_, subCommRanks_, stageIndex_);
+    ASSERT_NE(stage, nullptr);
+    TopoInfoWithNetLayerDetails topo{};
+    topo.userRank = rankId_;
+    topo.userRankSize = 8;
+    AlgResourceRequest req;
+    EXPECT_EQ(stage->CalcRes(nullptr, param_, &topo, req), HcclResult::HCCL_E_UNAVAIL);
+}
+
+// LastStage：装配集跨 die → UNAVAIL 回退 AICPU
+TEST_F(CcuA2AStageRegistryTest, CalcResLastStageCrossDieReturnsUnavailable)
+{
+    ut_stub::InjectChannelScenario(true, 1, 1); // 每对端双通道[die0,die1]
+    auto stage = CcuAlltoAllStageTemplateRegistry::Instance().Create(
+        CCU_A2A_LAST_STAGE_ALGO, param_, rankId_, subCommRanks_, stageIndex_);
+    ASSERT_NE(stage, nullptr);
+    TopoInfoWithNetLayerDetails topo{};
+    topo.userRank = rankId_;
+    topo.userRankSize = 8;
+    AlgResourceRequest req;
+    EXPECT_EQ(stage->CalcRes(nullptr, param_, &topo, req), HcclResult::HCCL_E_UNAVAIL);
+}
+
+// LastStage：装配集同 die → 正常单 kernel 装配
+TEST_F(CcuA2AStageRegistryTest, CalcResLastStageSingleDieAssemblesSingleKernel)
+{
+    auto stage = CcuAlltoAllStageTemplateRegistry::Instance().Create(
+        CCU_A2A_LAST_STAGE_ALGO, param_, rankId_, subCommRanks_, stageIndex_);
+    ASSERT_NE(stage, nullptr);
+    TopoInfoWithNetLayerDetails topo{};
+    topo.userRank = rankId_;
+    topo.userRankSize = 8;
+    AlgResourceRequest req;
+    EXPECT_EQ(stage->CalcRes(nullptr, param_, &topo, req), HcclResult::HCCL_SUCCESS);
+
+    EXPECT_EQ(req.ccuKernelNum, (std::vector<u32>{1}));
+    ASSERT_EQ(req.ccuKernelInfos.size(), 1u);
+    ASSERT_EQ(req.ccuKernelInfos[0].channels.size(), 3u);
+    for (u32 i = 0; i < 3; i++) {
+        EXPECT_EQ(ut_stub::ChannelDieOf(req.ccuKernelInfos[0].channels[i]), 0u);
+    }
+}
+
+// LastStage：die 查询失败 fail-open → 单 kernel 照常装配
+TEST_F(CcuA2AStageRegistryTest, CalcResLastStageDieQueryFailFailsOpen)
+{
+    ut_stub::InjectEndpointInfoFail(true);
+    auto stage = CcuAlltoAllStageTemplateRegistry::Instance().Create(
+        CCU_A2A_LAST_STAGE_ALGO, param_, rankId_, subCommRanks_, stageIndex_);
+    ASSERT_NE(stage, nullptr);
+    TopoInfoWithNetLayerDetails topo{};
+    topo.userRank = rankId_;
+    topo.userRankSize = 8;
+    AlgResourceRequest req;
+    EXPECT_EQ(stage->CalcRes(nullptr, param_, &topo, req), HcclResult::HCCL_SUCCESS);
+    EXPECT_EQ(req.ccuKernelNum, (std::vector<u32>{1}));
+    ut_stub::InjectEndpointInfoFail(false);
 }
 
 // CalcSegSize 分段边界
