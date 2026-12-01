@@ -41,6 +41,7 @@ static CcuResult ParseKernelArg(AllReduceMesh1DMem2Mem2DieOneShotContext& ctx)
     ctx.rmtReduceWithMyRank = arg->rmtReduceWithMyRank;
     ctx.rmtReduceRankNum = arg->channelCount + (ctx.rmtReduceWithMyRank ? 1 : 0);
     ctx.scratchBaseOffset0 = 0;
+    ctx.scratchBaseOffset1 = 0;
     for (uint32_t i = 0; i < ctx.rmtReduceRankNum; i++) {
         ctx.scratchBaseOffset1 += ctx.normalSliceSize;
     }
