@@ -94,6 +94,42 @@ TEST_F(ST_REDUCE_DPU_TEST, host_dpu_opbase_reduce_301M_fp32_sum_1x8)
     RunReduceDPUCase(topoMeta, dataCount, dataType, dataTypeSize, reduceOp, root);
 }
 
+// 多分片批量传输，覆盖不等长尾片和非零root。
+TEST_F(ST_REDUCE_DPU_TEST, host_dpu_opbase_reduce_1027_fp32_sum_1x8_root7)
+{
+    TopoMeta topoMeta{{{0}, {0}, {0}, {0}, {0}, {0}, {0}, {0}}};
+    u64 dataCount = 1027;
+    HcclDataType dataType = HcclDataType::HCCL_DATA_TYPE_FP32;
+    u32 dataTypeSize = 4;
+    u32 root = 7;
+    HcclReduceOp reduceOp = HcclReduceOp::HCCL_REDUCE_SUM;
+    RunReduceDPUCase(topoMeta, dataCount, dataType, dataTypeSize, reduceOp, root);
+}
+
+// 部分rank分片为空，覆盖批量传输的单向收发和空分片过滤。
+TEST_F(ST_REDUCE_DPU_TEST, host_dpu_opbase_reduce_3_fp32_sum_1x8_root7)
+{
+    TopoMeta topoMeta{{{0}, {0}, {0}, {0}, {0}, {0}, {0}, {0}}};
+    u64 dataCount = 3;
+    HcclDataType dataType = HcclDataType::HCCL_DATA_TYPE_FP32;
+    u32 dataTypeSize = 4;
+    u32 root = 7;
+    HcclReduceOp reduceOp = HcclReduceOp::HCCL_REDUCE_SUM;
+    RunReduceDPUCase(topoMeta, dataCount, dataType, dataTypeSize, reduceOp, root);
+}
+
+// 非2的幂框间rank数，覆盖算法rank到全局rank的映射。
+TEST_F(ST_REDUCE_DPU_TEST, host_dpu_opbase_reduce_1031_fp32_sum_2x5_root9)
+{
+    TopoMeta topoMeta{{{0, 1}, {0, 1}, {0, 1}, {0, 1}, {0, 1}}};
+    u64 dataCount = 1031;
+    HcclDataType dataType = HcclDataType::HCCL_DATA_TYPE_FP32;
+    u32 dataTypeSize = 4;
+    u32 root = 9;
+    HcclReduceOp reduceOp = HcclReduceOp::HCCL_REDUCE_SUM;
+    RunReduceDPUCase(topoMeta, dataCount, dataType, dataTypeSize, reduceOp, root);
+}
+
 // asymmetric topology
 TEST_F(ST_REDUCE_DPU_TEST, host_dpu_opbase_reduce_asymmetric_100_int16_max)
 {

@@ -9,10 +9,11 @@
  */
 
 #include "ins_temp_gather_dpu_inter.h"
+#include "dpu_alg_nhr_opt_wrapper.h"
 #include "alg_data_trans_wrapper.h"
-#include "dpu_alg_data_trans_wrapper.h"
 #include "channel.h"
 #include "alg_v2_template_register.h"
+#include "hcomm_primitives.h"
 #include "exec_timeout_manager.h"
 
 namespace ops_hccl {
@@ -222,8 +223,10 @@ HcclResult InsTempGatherDpuInter::RunNHR(
     ThreadHandle thread, bool isDrainSupported)
 {
     CHK_RET(CheckScratchRepeatNum(tempAlgParams, "InsTempGatherDpuInter"));
+    if (tempAlgParams.repeatNum == 0) {
+        return HcclResult::HCCL_SUCCESS;
+    }
     const uint32_t nSteps = GetNHRStepNum(templateRankSize_);
-
     for (uint32_t step = 0; step < nSteps; ++step) {
         AicpuNHRStepInfo stepInfo;
         CHK_RET(GetStepInfo(step, nSteps, stepInfo));
@@ -232,115 +235,19 @@ HcclResult InsTempGatherDpuInter::RunNHR(
             "[InsTempGatherDpuInter] rank[%d] rankSize[%u] recvFrom[%u] sendTo[%u] step[%u] nSteps[%u] nSlices[%u]",
             myRank_, templateRankSize_, stepInfo.fromRank, stepInfo.toRank, step, nSteps, stepInfo.nSlices);
 
-        auto rxChannel = channels.at(GetRankFromMap(stepInfo.fromRank));
-        auto txChannel = channels.at(GetRankFromMap(stepInfo.toRank));
-
-        void* recvCclBuffAddr = rxChannel[0].remoteCclMem.addr;
-        void* sendCclBuffAddr = txChannel[0].remoteCclMem.addr;
-
-        for (u32 i = 0; i < stepInfo.nSlices; ++i) {
-            const u32 txIdx = stepInfo.txSliceIdxs[i];
-            const u32 rxIdx = stepInfo.rxSliceIdxs[i];
-
-            u64 sendSize = tempAlgParams.allRankSliceSize.at(txIdx);
-            u64 sendCount = tempAlgParams.allRankProcessedDataCount.at(txIdx);
-
-            u64 recvSize = tempAlgParams.allRankSliceSize.at(rxIdx);
-            u64 recvCount = tempAlgParams.allRankProcessedDataCount.at(rxIdx);
-
-            // 无需发送和接收数据
-            if (sendSize == 0 && recvSize == 0) {
-                continue;
-            }
-
-            std::vector<DataSlice> txSrcSlicesAll;
-            std::vector<DataSlice> txDstSlicesAll;
-            std::vector<DataSlice> rxSrcSlicesAll;
-            std::vector<DataSlice> rxDstSlicesAll;
-
-            const uint64_t scratchRepeatStride = tempAlgParams.sliceSize * templateRankSize_;
-            for (uint32_t rpt = 0; rpt < tempAlgParams.repeatNum; ++rpt) {
-                const uint64_t scratchBase = tempAlgParams.buffInfo.hcclBuffBaseOff + rpt * scratchRepeatStride;
-
-                u64 sendOffset = scratchBase + tempAlgParams.allRankDispls.at(txIdx);
-                u64 recvOffset = scratchBase + tempAlgParams.allRankDispls.at(rxIdx);
-
-                txSrcSlicesAll.emplace_back(tempAlgParams.buffInfo.hcclBuff.addr, sendOffset, sendSize, sendCount);
-                txDstSlicesAll.emplace_back(sendCclBuffAddr, sendOffset, sendSize, sendCount);
-                rxSrcSlicesAll.emplace_back(recvCclBuffAddr, recvOffset, recvSize, recvCount);
-                rxDstSlicesAll.emplace_back(tempAlgParams.buffInfo.hcclBuff.addr, recvOffset, recvSize, recvCount);
-            }
-
-            if (sendSize > 0 && recvSize > 0) {
-                if (txChannel[0].remoteRank == rxChannel[0].remoteRank) {
-                    TxRxChannels sendRecvChannels(txChannel[0], rxChannel[0]);
-                    TxRxSlicesList sendRecvSlicesList(
-                        {txSrcSlicesAll, txDstSlicesAll}, {rxSrcSlicesAll, rxDstSlicesAll});
-                    SendRecvInfo sendRecvInfo(sendRecvChannels, sendRecvSlicesList);
-                    CHK_PRT_RET(
-                        DpuSendRecvWrite(sendRecvInfo, thread, isDrainSupported),
-                        HCCL_ERROR("[InsTempGatherDpuInter] SendRecvWrite failed (step=%u)", step),
-                        HcclResult::HCCL_E_INTERNAL);
-                    HCCL_INFO(
-                        "[InsTempGatherDpuInter][RunNHR]SendRecvWrite on rank %u, slices=%zu, size=%llu", myRank_,
-                        txSrcSlicesAll.size(), sendSize);
-                    HCCL_INFO(
-                        "[InsTempGatherDpuInter][RunNHR]SendRecvWrite src addr %p, dst addr %p",
-                        tempAlgParams.buffInfo.hcclBuff.addr, sendCclBuffAddr);
-                } else if (txChannel[0].remoteRank < rxChannel[0].remoteRank) {
-                    SlicesList sendSliceList(txSrcSlicesAll, txDstSlicesAll);
-                    DataInfo sendInfo(txChannel[0], sendSliceList);
-                    CHK_PRT_RET(
-                        DpuSendWrite(sendInfo, thread, isDrainSupported),
-                        HCCL_ERROR("[InsTempGatherDpuInter][RunNHR] Send failed (step=%u)", step),
-                        HcclResult::HCCL_E_INTERNAL);
-                    HCCL_INFO(
-                        "[InsTempGatherDpuInter][RunNHR]SendWrite src addr %p, dst addr %p",
-                        tempAlgParams.buffInfo.hcclBuff.addr, sendCclBuffAddr);
-
-                    SlicesList recvSliceList(rxSrcSlicesAll, rxDstSlicesAll);
-                    DataInfo recvInfo(rxChannel[0], recvSliceList);
-                    CHK_PRT_RET(
-                        DpuRecvWrite(recvInfo, thread, isDrainSupported),
-                        HCCL_ERROR("[InsTempGatherDpuInter][RunNHR] Recv failed (step=%u)", step),
-                        HcclResult::HCCL_E_INTERNAL);
-                } else {
-                    SlicesList recvSliceList(rxSrcSlicesAll, rxDstSlicesAll);
-                    DataInfo recvInfo(rxChannel[0], recvSliceList);
-                    CHK_PRT_RET(
-                        DpuRecvWrite(recvInfo, thread, isDrainSupported),
-                        HCCL_ERROR("[InsTempGatherDpuInter][RunNHR] Recv failed (step=%u)", step),
-                        HcclResult::HCCL_E_INTERNAL);
-
-                    SlicesList sendSliceList(txSrcSlicesAll, txDstSlicesAll);
-                    DataInfo sendInfo(txChannel[0], sendSliceList);
-                    CHK_PRT_RET(
-                        DpuSendWrite(sendInfo, thread, isDrainSupported),
-                        HCCL_ERROR("[InsTempGatherDpuInter][RunNHR] Send failed (step=%u)", step),
-                        HcclResult::HCCL_E_INTERNAL);
-                    HCCL_INFO(
-                        "[InsTempGatherDpuInter][RunNHR]SendWrite src addr %p, dst addr %p",
-                        tempAlgParams.buffInfo.hcclBuff.addr, sendCclBuffAddr);
-                }
-            } else if (sendSize > 0) {
-                SlicesList sendSliceList(txSrcSlicesAll, txDstSlicesAll);
-                DataInfo sendInfo(txChannel[0], sendSliceList);
-                CHK_PRT_RET(
-                    DpuSendWrite(sendInfo, thread, isDrainSupported),
-                    HCCL_ERROR("[InsTempGatherDpuInter][RunNHR] Send failed (step=%u)", step),
-                    HcclResult::HCCL_E_INTERNAL);
-                HCCL_INFO(
-                    "[InsTempGatherDpuInter][RunNHR]SendWrite src addr %p, dst addr %p",
-                    tempAlgParams.buffInfo.hcclBuff.addr, sendCclBuffAddr);
-            } else if (recvSize > 0) {
-                SlicesList recvSliceList(rxSrcSlicesAll, rxDstSlicesAll);
-                DataInfo recvInfo(rxChannel[0], recvSliceList);
-                CHK_PRT_RET(
-                    DpuRecvWrite(recvInfo, thread, isDrainSupported),
-                    HCCL_ERROR("[InsTempGatherDpuInter][RunNHR] Recv failed (step=%u)", step),
-                    HcclResult::HCCL_E_INTERNAL);
-            }
-        }
+        stepInfo.toRank = GetRankFromMap(stepInfo.toRank);
+        stepInfo.fromRank = GetRankFromMap(stepInfo.fromRank);
+        // 同一步骤的所有分片共用同步，避免逐片握手和Fence。
+        // 失败现场保留 step/对端/分片数：批量后原逐片版的 "failed (step=%u)" 不再存在，STEP_SYNC 超时等故障需据此区分
+        // 是首步（建链/配置）还是末步（对端中途掉线）。
+        CHK_PRT_RET(
+            BatchTransferNHR(stepInfo, channels, tempAlgParams, templateRankSize_, thread, isDrainSupported),
+            HCCL_ERROR(
+                "[InsTempGatherDpuInter][RunNHR] BatchTransferNHR failed, rank[%d] step[%u/%u] toRank[%u] "
+                "fromRank[%u] nSlices[%u] txSlices[%zu] rxSlices[%zu]",
+                myRank_, step, nSteps, stepInfo.toRank, stepInfo.fromRank, stepInfo.nSlices,
+                stepInfo.txSliceIdxs.size(), stepInfo.rxSliceIdxs.size()),
+            HcclResult::HCCL_E_INTERNAL);
     }
     return HcclResult::HCCL_SUCCESS;
 }
