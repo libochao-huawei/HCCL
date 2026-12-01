@@ -241,7 +241,10 @@ HcclResult InsTempAllGatherMesh1D::RunAllGatherMeshOnChannel(
         return HCCL_SUCCESS;
     }
     CHK_PRT_RET(
-        SendRecvBatchRead(sendRecvInfo, thread), HCCL_ERROR("[InsTempAllGatherMesh1D] RunAllGather Send failed"),
+        SendRecvBatchRead(sendRecvInfo, thread),
+        HCCL_ERROR(
+            "[InsTempAllGatherMesh1D] RunAllGather SendRecvRead failed, myRank[%u] connectedRank[%u] channelIdx[%u]",
+            myRank_, connectedRank, channelIdx),
         HcclResult::HCCL_E_INTERNAL);
     return HcclResult::HCCL_SUCCESS;
 }

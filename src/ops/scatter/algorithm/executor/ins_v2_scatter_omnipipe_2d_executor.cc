@@ -142,7 +142,7 @@ HcclResult InsV2ScatterOmniPipe2DExecutor<AlgTopoMatch, InsAlgTempLevel0, InsAlg
     rankSize_ = topoInfo->userRankSize;
     devType_ = topoInfo->deviceType;
 
-    if (algHierarchyInfo.infos.empty()) {
+    if (algHierarchyInfo.infos.size() < 2 || algHierarchyInfo.infos[0].empty() || algHierarchyInfo.infos[1].empty()) {
         HCCL_ERROR(
             "[InsV2ScatterOmniPipe2DExecutor][%s] algHierarchyInfo.infos[0] is invalid (empty or size < 2).", __func__);
         return HcclResult::HCCL_E_PARA;
@@ -186,7 +186,7 @@ HcclResult InsV2ScatterOmniPipe2DExecutor<AlgTopoMatch, InsAlgTempLevel0, InsAlg
     HCCL_DEBUG("[%s] myRank[%u] start", __func__, myRank_);
 
     // 重复的template构造
-    if (algHierarchyInfo.infos.empty()) {
+    if (algHierarchyInfo.infos.size() < 2 || algHierarchyInfo.infos[0].empty() || algHierarchyInfo.infos[1].empty()) {
         HCCL_ERROR("[%s] algHierarchyInfo.infos[0] is invalid (empty or size < 2).", __func__);
         return HcclResult::HCCL_E_PARA;
     }
@@ -255,7 +255,8 @@ HcclResult InsV2ScatterOmniPipe2DExecutor<AlgTopoMatch, InsAlgTempLevel0, InsAlg
         "[%s]localThreads_ size[%zu] dataSize_[%llu] dataCount_[%llu]", __func__, localThreads_.size(), dataSize_,
         dataCount_); // 3 main+x+y
 
-    if (resCtx.algHierarchyInfo.infos.empty()) {
+    if (resCtx.algHierarchyInfo.infos.size() < 2 || resCtx.algHierarchyInfo.infos[0].empty()
+        || resCtx.algHierarchyInfo.infos[1].empty()) {
         HCCL_ERROR(
             "[InsV2ScatterOmniPipe2DExecutor][%s] algHierarchyInfo.infos[0] is invalid (empty or size < 2).", __func__);
         return HcclResult::HCCL_E_PARA;
@@ -415,7 +416,8 @@ HcclResult InsV2ScatterOmniPipe2DExecutor<AlgTopoMatch, InsAlgTempLevel0, InsAlg
     bool isRoot = (myRank_ == param.root);
 
     // 构造subCommRanks
-    if (algHierarchyInfo.infos.empty() || algHierarchyInfo.infos[0][0].empty()) {
+    if (algHierarchyInfo.infos.size() < 2 || algHierarchyInfo.infos[0].empty() || algHierarchyInfo.infos[1].empty()
+        || algHierarchyInfo.infos[0][0].empty()) {
         HCCL_ERROR("[%s] algHierarchyInfo.infos[0] is invalid (empty or size < 2 or infos[0][0] empty).", __func__);
         return HcclResult::HCCL_E_PARA;
     }

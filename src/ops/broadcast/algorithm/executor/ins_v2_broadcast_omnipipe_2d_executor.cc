@@ -201,7 +201,7 @@ HcclResult InsV2BroadcastOmniPipe2dExecutor<
         const OpParam& param, const TopoInfoWithNetLayerDetails* topoInfo,
         const AlgHierarchyInfoForAllLevel& algHierarchyInfo)
 {
-    if (algHierarchyInfo.infos.empty()) {
+    if (algHierarchyInfo.infos.size() < 2 || algHierarchyInfo.infos[0].empty() || algHierarchyInfo.infos[1].empty()) {
         HCCL_ERROR("[%s] algHierarchyInfo.infos[0] is invalid (empty or size < 2).", __func__);
         return HcclResult::HCCL_E_PARA;
     }
@@ -278,7 +278,7 @@ HcclResult InsV2BroadcastOmniPipe2dExecutor<
         std::vector<std::vector<u32>>& subCommRanks0, std::vector<std::vector<u32>>& subCommRanks1,
         const AlgHierarchyInfoForAllLevel& algHierarchyInfo)
 {
-    if (algHierarchyInfo.infos.empty()) {
+    if (algHierarchyInfo.infos.size() < 2 || algHierarchyInfo.infos[0].empty() || algHierarchyInfo.infos[1].empty()) {
         HCCL_ERROR("[%s] algHierarchyInfo.infos[0] is invalid (empty or size < 2).", __func__);
         return HcclResult::HCCL_E_PARA;
     }
@@ -348,7 +348,8 @@ HcclResult InsV2BroadcastOmniPipe2dExecutor<
     AlgTopoMatch, CcuScatterAlgTemplateX, CcuScatterAlgTemplateY, CcuAgAlgTemplateX,
     CcuAgAlgTemplateY>::Orchestrate(const OpParam& param, const AlgResourceCtxSerializable& resCtx)
 {
-    if (resCtx.algHierarchyInfo.infos.empty()) {
+    if (resCtx.algHierarchyInfo.infos.size() < 2 || resCtx.algHierarchyInfo.infos[0].empty()
+        || resCtx.algHierarchyInfo.infos[1].empty()) {
         HCCL_ERROR("[%s] resCtx.algHierarchyInfo.infos[0] is invalid (empty or size < 2).", __func__);
         return HcclResult::HCCL_E_PARA;
     }

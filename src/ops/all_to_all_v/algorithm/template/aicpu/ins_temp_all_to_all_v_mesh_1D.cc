@@ -423,15 +423,18 @@ HcclResult InsTempAlltoAllVMesh1D::RunSendRecv(
         if (sendSizeSplit_[channelId] > 0 && recvSizeSplit_[channelId] > 0) {
             CHK_PRT_RET(
                 SendRecvRead(sendRecvInfo, thread),
-                HCCL_ERROR("[InsTempAlltoAllVMesh1D] RunALLtoALL SendRecvInfo failed"), HcclResult::HCCL_E_INTERNAL);
+                HCCL_ERROR("[InsTempAlltoAllVMesh1D] RunALLtoALL SendRecvRead failed, channelId[%u]", channelId),
+                HcclResult::HCCL_E_INTERNAL);
         } else { // 其中一个或者两个为0
             if (sendSizeSplit_[channelId] > 0) {
                 CHK_PRT_RET(
-                    SendRead(sendInfo, thread), HCCL_ERROR("[InsTempAlltoAllVMesh1D] RunALLtoALL sendInfo failed"),
+                    SendRead(sendInfo, thread),
+                    HCCL_ERROR("[InsTempAlltoAllVMesh1D] RunALLtoALL SendRead failed, channelId[%u]", channelId),
                     HcclResult::HCCL_E_INTERNAL);
             } else if (recvSizeSplit_[channelId] > 0) {
                 CHK_PRT_RET(
-                    RecvRead(recvInfo, thread), HCCL_ERROR("[InsTempAlltoAllVMesh1D] RunALLtoALL recvInfo failed"),
+                    RecvRead(recvInfo, thread),
+                    HCCL_ERROR("[InsTempAlltoAllVMesh1D] RunALLtoALL RecvRead failed, channelId[%u]", channelId),
                     HcclResult::HCCL_E_INTERNAL);
             }
         }
@@ -439,16 +442,19 @@ HcclResult InsTempAlltoAllVMesh1D::RunSendRecv(
         if (sendSizeSplit_[channelId] > 0 && recvSizeSplit_[channelId] > 0) {
             CHK_PRT_RET(
                 SendRecvWrite(sendRecvInfo, thread),
-                HCCL_ERROR("[InsTempAlltoAllVMesh1D] RunALLtoALL SendRecvInfo failed"), HcclResult::HCCL_E_INTERNAL);
+                HCCL_ERROR("[InsTempAlltoAllVMesh1D] RunALLtoALL SendRecvWrite failed, channelId[%u]", channelId),
+                HcclResult::HCCL_E_INTERNAL);
         } else { // 其中一个或者两个为0
             if (sendSizeSplit_[channelId] > 0) {
                 CHK_PRT_RET(
-                    SendWrite(sendInfo, thread), HCCL_ERROR("[InsTempAlltoAllVMesh1D] RunALLtoALL sendInfo failed"),
+                    SendWrite(sendInfo, thread),
+                    HCCL_ERROR("[InsTempAlltoAllVMesh1D] RunALLtoALL SendWrite failed, channelId[%u]", channelId),
                     HcclResult::HCCL_E_INTERNAL);
             }
             if (recvSizeSplit_[channelId] > 0) {
                 CHK_PRT_RET(
-                    RecvWrite(recvInfo, thread), HCCL_ERROR("[InsTempAlltoAllVMesh1D] RunALLtoALL recvInfo failed"),
+                    RecvWrite(recvInfo, thread),
+                    HCCL_ERROR("[InsTempAlltoAllVMesh1D] RunALLtoALL RecvWrite failed, channelId[%u]", channelId),
                     HcclResult::HCCL_E_INTERNAL);
             }
         }

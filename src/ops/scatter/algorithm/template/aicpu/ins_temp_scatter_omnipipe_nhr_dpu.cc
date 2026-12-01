@@ -182,7 +182,9 @@ HcclResult InsTempScatterOmniPipeNHRDpu::WaitDpuResponse(
     void* recvData = nullptr;
     u32 recvMsgId = 0;
     if (HcommWaitResponse(reinterpret_cast<uint64_t>(templateResource.dpu2NpuShmemPtr), recvData, 0, &recvMsgId) != 0) {
-        HCCL_ERROR("[InsTempScatterOmniPipeNHRDpu] HcommWaitResponse failed");
+        HCCL_ERROR(
+            "[InsTempScatterOmniPipeNHRDpu] HcommWaitResponse failed, sendMsgId[%u] recvMsgId[%u] tag[%s]", sendMsgId,
+            recvMsgId, param.algTag);
         HcommBatchModeStart(param.algTag);
         return HCCL_E_INTERNAL;
     }

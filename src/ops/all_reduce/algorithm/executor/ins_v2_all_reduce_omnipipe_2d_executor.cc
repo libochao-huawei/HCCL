@@ -218,7 +218,7 @@ HcclResult InsV2AllReduceOmniPipe2dExecutor<
     dataCount_ = param.DataDes.count;
     dataSize_ = dataCount_ * dataTypeSize_;
 
-    if (algHierarchyInfo.infos.empty()) {
+    if (algHierarchyInfo.infos.size() < 2 || algHierarchyInfo.infos[0].empty() || algHierarchyInfo.infos[1].empty()) {
         HCCL_ERROR(
             "[InsV2AllReduceOmniPipe2dExecutor][%s] algHierarchyInfo.infos[0] is invalid (empty or size < 2).",
             __func__);
@@ -297,7 +297,7 @@ HcclResult InsV2AllReduceOmniPipe2dExecutor<
     CHK_RET(InitCommInfo(param, topoInfo, algHierarchyInfo));
 
     // 初始化通信域subCommRanks
-    if (algHierarchyInfo.infos.empty()) {
+    if (algHierarchyInfo.infos.size() < 2 || algHierarchyInfo.infos[0].empty() || algHierarchyInfo.infos[1].empty()) {
         HCCL_ERROR("[%s] algHierarchyInfo.infos[0] is invalid (empty or size < 2).", __func__);
         return HCCL_E_PARA;
     }
@@ -347,7 +347,8 @@ HcclResult InsV2AllReduceOmniPipe2dExecutor<
     dataTypeSize_ = DATATYPE_SIZE_TABLE[param.DataDes.dataType];
     dataSize_ = dataCount_ * dataTypeSize_;
     maxTmpMemSize_ = resCtx.cclMem.size;
-    if (resCtx.algHierarchyInfo.infos.empty()) {
+    if (resCtx.algHierarchyInfo.infos.size() < 2 || resCtx.algHierarchyInfo.infos[0].empty()
+        || resCtx.algHierarchyInfo.infos[1].empty()) {
         HCCL_ERROR(
             "[InsV2AllReduceOmniPipe2dExecutor][%s] algHierarchyInfo.infos[0] is invalid (empty or size < 2).",
             __func__);
@@ -507,7 +508,8 @@ HcclResult InsV2AllReduceOmniPipe2dExecutor<
     HCCL_INFO("[%s] Start", __func__);
 
     // 初始化通信域subCommRanks
-    if (resCtx.algHierarchyInfo.infos.empty()) {
+    if (resCtx.algHierarchyInfo.infos.size() < 2 || resCtx.algHierarchyInfo.infos[0].empty()
+        || resCtx.algHierarchyInfo.infos[1].empty()) {
         HCCL_ERROR("[%s] algHierarchyInfo.infos[0] is invalid (empty or size < 2).", __func__);
         return HCCL_E_PARA;
     }

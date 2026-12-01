@@ -274,7 +274,11 @@ HcclResult InsTempAllGatherVMesh1D::RunAllGatherVMesh(
                 HcclResult::HCCL_E_INTERNAL);
             CHK_PRT_RET(
                 SendRecvBatchWrite(sendRecvInfo, threads[queIdx]),
-                HCCL_ERROR("[InsTempAllGatherVMesh1D] RunAllGatherV Send failed"), HcclResult::HCCL_E_INTERNAL);
+                HCCL_ERROR(
+                    "[InsTempAllGatherVMesh1D] RunAllGatherV SendRecvWrite failed, myRank[%u] peerIdx[%u] "
+                    "channelIdx[%u]",
+                    myRank_, peerIdx, channelIdx),
+                HcclResult::HCCL_E_INTERNAL);
         }
     }
     return HcclResult::HCCL_SUCCESS;

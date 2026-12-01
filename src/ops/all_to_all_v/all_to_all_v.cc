@@ -392,8 +392,9 @@ HcclResult GenResPack(
     ResPackGraphMode& resPack)
 {
     // 设置tag
-    if (strncpy_s(resPack.tag, sizeof(resPack.tag), tag, sizeof(resPack.tag) - 1) != 0) {
-        HCCL_ERROR("failed to fill resPack.tag");
+    int tagRet = strncpy_s(resPack.tag, sizeof(resPack.tag), tag, sizeof(resPack.tag) - 1);
+    if (tagRet != 0) {
+        HCCL_ERROR("failed to fill resPack.tag, strncpy_s ret[%d], tag[%s]", tagRet, tag);
         return HCCL_E_INTERNAL;
     }
     // 设置streams

@@ -130,7 +130,10 @@ HcclResult InsTempUBXAllToAllVMesh1D::GetBoardSendRecvMatrix(u32 n, std::vector<
 {
     // n必须是
     if (n < UBX_BOARD_PAIR_SIZE || n % UBX_BOARD_PAIR_SIZE != 0) {
-        HCCL_ERROR("n is [%u]", n);
+        HCCL_ERROR(
+            "[InsTempUBXAllToAllVMesh1D][GetBoardSendRecvMatrix] n[%u] is invalid, must be a multiple of "
+            "UBX_BOARD_PAIR_SIZE[%u] and not less than it",
+            n, UBX_BOARD_PAIR_SIZE);
         return HcclResult::HCCL_E_NOT_SUPPORT;
     }
 
@@ -551,8 +554,10 @@ HcclResult InsTempUBXAllToAllVMesh1D::RunPairwise4x4(
         CHK_PRT_RET(
             channelItr == channels.end() || channelItr->second.size() <= step,
             HCCL_ERROR(
-                "[InsTempUBXAllToAllVMesh1D][RunPairwise4x4] targetRank[%u] channelNum[%u] step[%u].", targetRank,
-                channelItr == channels.end() ? 0 : static_cast<u32>(channelItr->second.size()), step),
+                "[InsTempUBXAllToAllVMesh1D][RunPairwise4x4] channel to targetRank[%u] is missing or not enough, "
+                "channelNum[%u] step[%u] templateRankSize[%u].",
+                targetRank, channelItr == channels.end() ? 0 : static_cast<u32>(channelItr->second.size()), step,
+                templateRankSize_),
             HcclResult::HCCL_E_INTERNAL);
 
         // 绑口规则：第step步固定用第step条从流和到对端的第step条链路；两端按同一step互为

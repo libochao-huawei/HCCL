@@ -85,8 +85,8 @@ namespace {
         // 合理性阈值, 不截断: 截断只会把异常掩盖成"正常但数据少", 直接局部降级并告警
         if (num > ENDPOINT_NUM_SANITY_LIMIT) {
             HCCL_WARNING(
-                "[PhysicalLevel][Build] implausible endpoint num[%u] at layer[%u] inst[%u], skip endpoints", num, layer,
-                instId);
+                "[PhysicalLevel][Build] implausible endpoint num[%u] at layer[%u] inst[%u], limit[%u], skip endpoints",
+                num, layer, instId, ENDPOINT_NUM_SANITY_LIMIT);
             return;
         }
 
@@ -153,9 +153,9 @@ namespace {
             // 0与超限都判为不可信, 口径对齐op_common.cc的BuildChannelInfo
             if (portNum == 0 || portNum > PORT_NUM_SANITY_LIMIT) {
                 HCCL_WARNING(
-                    "[PhysicalLevel][Build] implausible port num[%u] for rank[%u] protocol[%d], drop port nums of "
-                    "this level",
-                    portNum, myRank, static_cast<s32>(desc.protocol));
+                    "[PhysicalLevel][Build] implausible port num[%u] for rank[%u] protocol[%d], valid range "
+                    "[1, %u], drop port nums of this level",
+                    portNum, myRank, static_cast<s32>(desc.protocol), PORT_NUM_SANITY_LIMIT);
                 return;
             }
             seenAddrs.push_back(desc.commAddr);

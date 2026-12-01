@@ -141,7 +141,7 @@ HcclResult InsV2AllGatherOmniPipe2DExecutor<AlgTopoMatch, CcuAlgTempLevel0, InsA
     InitCommonCommInfo(param, topoInfo);
     dataSize_ = dataCount_ * dataTypeSize_;
 
-    if (algHierarchyInfo.infos.empty()) {
+    if (algHierarchyInfo.infos.size() < 2 || algHierarchyInfo.infos[0].empty() || algHierarchyInfo.infos[1].empty()) {
         HCCL_ERROR(
             "[InsV2AllGatherOmniPipe2DExecutor][%s] algHierarchyInfo.infos[0] is invalid (empty or size < 2).",
             __func__);
@@ -199,7 +199,7 @@ HcclResult InsV2AllGatherOmniPipe2DExecutor<AlgTopoMatch, CcuAlgTempLevel0, CcuA
     HCCL_DEBUG("[%s] ins0618 alleref start", __func__);
     CHK_RET(InitCommInfo(param, topoInfo, algHierarchyInfo));
 
-    if (algHierarchyInfo.infos.empty()) {
+    if (algHierarchyInfo.infos.size() < 2 || algHierarchyInfo.infos[0].empty() || algHierarchyInfo.infos[1].empty()) {
         HCCL_ERROR("[%s] algHierarchyInfo.infos[0] is invalid (empty or size < 2).", __func__);
         return HcclResult::HCCL_E_PARA;
     }
@@ -252,7 +252,8 @@ HcclResult InsV2AllGatherOmniPipe2DExecutor<AlgTopoMatch, CcuAlgTempLevel0, CcuA
     dataType_ = param.DataDes.dataType;
     dataTypeSize_ = DATATYPE_SIZE_TABLE[param.DataDes.dataType];
     dataSize_ = dataCount_ * dataTypeSize_;
-    if (resCtx.algHierarchyInfo.infos.empty()) {
+    if (resCtx.algHierarchyInfo.infos.size() < 2 || resCtx.algHierarchyInfo.infos[0].empty()
+        || resCtx.algHierarchyInfo.infos[1].empty()) {
         HCCL_ERROR(
             "[InsV2AllGatherOmniPipe2DExecutor][%s] algHierarchyInfo.infos[0] is invalid (empty or size < 2).",
             __func__);
@@ -335,7 +336,7 @@ HcclResult InsV2AllGatherOmniPipe2DExecutor<AlgTopoMatch, CcuAlgTempLevel0, CcuA
 {
     HCCL_DEBUG("[%s] Start", __func__);
     auto algHierarchyInfo = resCtx.algHierarchyInfo;
-    if (algHierarchyInfo.infos.empty()) {
+    if (algHierarchyInfo.infos.size() < 2 || algHierarchyInfo.infos[0].empty() || algHierarchyInfo.infos[1].empty()) {
         HCCL_ERROR("[%s] algHierarchyInfo.infos[0] is invalid (empty or size < 2).", __func__);
         return HcclResult::HCCL_E_PARA;
     }

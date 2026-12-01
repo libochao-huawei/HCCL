@@ -415,19 +415,26 @@ HcclResult SetOpParamFastLaunchTag(OpParam& param)
 {
     // 1. 数据类型
     const char* dataTypeStr = nullptr;
+    HcclDataType dataType = HcclDataType::HCCL_DATA_TYPE_RESERVED;
     if (param.opType == HcclCMDType::HCCL_CMD_ALLTOALL || param.opType == HcclCMDType::HCCL_CMD_ALLTOALLV
         || param.opType == HcclCMDType::HCCL_CMD_ALLTOALLVC) {
-        dataTypeStr = GetHcclDataTypeStr(param.all2AllVDataDes.sendType);
+        dataType = param.all2AllVDataDes.sendType;
+        dataTypeStr = GetHcclDataTypeStr(dataType);
     } else {
-        dataTypeStr = GetHcclDataTypeStr(param.DataDes.dataType);
+        dataType = param.DataDes.dataType;
+        dataTypeStr = GetHcclDataTypeStr(dataType);
     }
-    CHK_PRT_RET((!dataTypeStr), HCCL_ERROR("unsupported data type"), HcclResult::HCCL_E_INTERNAL);
+    CHK_PRT_RET(
+        (!dataTypeStr), HCCL_ERROR("unsupported data type, dataType[%d]", static_cast<int>(dataType)),
+        HcclResult::HCCL_E_INTERNAL);
     // 2. reduce op
     const char* reduceOpStr = nullptr;
     if (param.opType == HcclCMDType::HCCL_CMD_ALLREDUCE || param.opType == HcclCMDType::HCCL_CMD_REDUCE_SCATTER
         || param.opType == HcclCMDType::HCCL_CMD_REDUCE || param.opType == HcclCMDType::HCCL_CMD_REDUCE_SCATTER_V) {
         reduceOpStr = GetHcclReduceOpStr(param.reduceType);
-        CHK_PRT_RET((!reduceOpStr), HCCL_ERROR("unsupported reduce op"), HcclResult::HCCL_E_INTERNAL);
+        CHK_PRT_RET(
+            (!reduceOpStr), HCCL_ERROR("unsupported reduce op, reduceOp[%d]", static_cast<int>(param.reduceType)),
+            HcclResult::HCCL_E_INTERNAL);
     }
     // 3. count
     char countBuf[32];
@@ -2355,7 +2362,7 @@ HcclResult ReuseCachedDeviceCtx(HcclComm comm, const OpParam& param, void** resC
         ctxSize = size;
         return HCCL_SUCCESS;
     }
-    HCCL_ERROR("failed to get device ctx.");
+    HCCL_ERROR("failed to get device ctx, hcclRet[%d], algTag[%s].", static_cast<int>(ret), param.algTag);
     return ret;
 }
 
@@ -2364,7 +2371,11 @@ HcclResult IncrementalCreateChannel(
     const std::string& hostCacheTag, void** resCtxSequence, uint64_t& ctxSize)
 {
     HcclResult ret = HcclGetChannel(comm, param, resRequest, &hostCtxObj);
-    CHK_PRT_RET(ret != HCCL_SUCCESS, HCCL_ERROR("failed to incrementally create channel."), ret);
+    CHK_PRT_RET(
+        ret != HCCL_SUCCESS,
+        HCCL_ERROR(
+            "failed to incrementally create channel, hcclRet[%d], algTag[%s].", static_cast<int>(ret), param.algTag),
+        ret);
     if (param.engine == COMM_ENGINE_CPU) {
         ret = HcclEngineCtxDestroy(comm, param.algTag, COMM_ENGINE_AICPU_TS);
     } else {

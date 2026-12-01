@@ -304,14 +304,14 @@ static int build_safe_path(const char* base_path, const char* relative_path, cha
     rel_len = strlen(relative_path);
     /* 检查总长度是否溢出 */
     if (base_len + rel_len + 2 > output_size) {
-        HCCL_ERROR("Combined path too long");
+        HCCL_ERROR("Combined path too long, baseLen[%zu] relLen[%zu] maxLen[%zu]", base_len, rel_len, output_size);
         return -1;
     }
 
     /* 安全拼接路径 */
     int ret = snprintf_s(output, output_size, output_size - 1, "%s/%s", base_path, relative_path);
     if (ret < 0) {
-        HCCL_ERROR("snprintf_s failed");
+        HCCL_ERROR("snprintf_s failed, ret[%d]", ret);
         return -1;
     }
 

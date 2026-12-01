@@ -350,8 +350,9 @@ HcclResult ExecOp(HcclComm comm, OpParam& param)
             CHK_RET(static_cast<HcclResult>(
                 HcommThreadNotifyRecordOnThread(cpuTsThread, exportedCpuTsThread, topoInfo->notifyNumOnMainThread)));
         } else {
-            if (aclrtRecordNotify(g_notifiesMap[comm][0], param.stream) != ACL_SUCCESS) {
-                HCCL_ERROR("failed to record aicpu stream");
+            aclError recordRet = aclrtRecordNotify(g_notifiesMap[comm][0], param.stream);
+            if (recordRet != ACL_SUCCESS) {
+                HCCL_ERROR("failed to record aicpu stream, aclRet[%d]", recordRet);
                 return HCCL_E_INTERNAL;
             }
         }
@@ -424,8 +425,9 @@ HcclResult ExecOp(HcclComm comm, OpParam& param)
         if (HcommIsExportThreadSupported()) {
             CHK_RET(static_cast<HcclResult>(HcommThreadNotifyWaitOnThread(cpuTsThread, 0, NOTIFY_DEFAULT_WAIT_TIME)));
         } else {
-            if (aclrtWaitAndResetNotify(g_notifiesMap[comm][1], param.stream, CUSTOM_TIMEOUT) != ACL_SUCCESS) {
-                HCCL_ERROR("failed to wait from aicpu stream");
+            aclError waitRet = aclrtWaitAndResetNotify(g_notifiesMap[comm][1], param.stream, CUSTOM_TIMEOUT);
+            if (waitRet != ACL_SUCCESS) {
+                HCCL_ERROR("failed to wait from aicpu stream, aclRet[%d]", waitRet);
                 return HCCL_E_INTERNAL;
             }
         }
@@ -620,7 +622,7 @@ HcclResult GetAlgType(TopoInfo* topoInfo, HcclCMDType opType, AlgType& algType)
     std::vector<HcclAlgoType> ret;
     ret = GetExternalInputHcclAlgoConfig(opType);
     if (ret.size() != HCCL_ALGO_LEVEL_NUM) {
-        HCCL_ERROR("alg type size is invalid");
+        HCCL_ERROR("alg type size[%zu] is invalid, expect[%u]", ret.size(), HCCL_ALGO_LEVEL_NUM);
         return HCCL_E_PARA;
     }
 
@@ -680,7 +682,7 @@ HcclResult SelectAlg(HcclComm comm, OpParam& param, TopoInfo* topoInfo, AlgType&
     {
         int ret = sprintf_s(param.algTag, sizeof(param.algTag), "%s_%s_%u", param.tag, algName.c_str(), param.root);
         if (ret <= 0) {
-            HCCL_ERROR("failed to fill param.algTag");
+            HCCL_ERROR("failed to fill param.algTag, sprintf_s ret[%d]", ret);
             return HCCL_E_INTERNAL;
         }
     }
@@ -695,7 +697,7 @@ HcclResult SelectAlg(HcclComm comm, OpParam& param, TopoInfo* topoInfo, AlgType&
                    "_host");
         int ret = strcat_s(param.algTag, sizeof(param.algTag), launchMode);
         if (ret != 0) {
-            HCCL_ERROR("failed to fill param.algTag");
+            HCCL_ERROR("failed to fill param.algTag, strcat_s ret[%d]", ret);
             return HCCL_E_INTERNAL;
         }
 
@@ -762,7 +764,7 @@ HcclResult GetAlgRes(
     // 创建资源，并填充到Host内存上
     HcclResult ret = AllocAlgResource(comm, param, resRequest, resCtxHost);
     if (ret != HCCL_SUCCESS) {
-        HCCL_ERROR("failed to alloc alg resource.");
+        HCCL_ERROR("failed to alloc alg resource, hcclRet[%d]", static_cast<int>(ret));
         if (param.engine == COMM_ENGINE_AICPU_TS) {
             ACLCHECK(aclrtFreeHost(resCtxHost));
         }
@@ -810,24 +812,29 @@ AllocAlgResource(HcclComm comm, const OpParam& param, AlgResourceRequest& resReq
     if (!HcommIsExportThreadSupported()) {
 #define ACL_NOTIFY_DEFAULT 0x00000000U
         // 先使用acl接口来分配notify
-        if (g_notifiesMap[comm][0] == nullptr
-            && aclrtCreateNotify(&(g_notifiesMap[comm][0]), ACL_NOTIFY_DEFAULT) != ACL_SUCCESS) {
-            HCCL_ERROR("failed to alloc notify");
-            return HCCL_E_INTERNAL;
+        if (g_notifiesMap[comm][0] == nullptr) {
+            aclError notifyRet = aclrtCreateNotify(&(g_notifiesMap[comm][0]), ACL_NOTIFY_DEFAULT);
+            if (notifyRet != ACL_SUCCESS) {
+                HCCL_ERROR("failed to alloc notify, aclRet[%d]", notifyRet);
+                return HCCL_E_INTERNAL;
+            }
         }
 
-        if (g_notifiesMap[comm][1] == nullptr
-            && aclrtCreateNotify(&(g_notifiesMap[comm][1]), ACL_NOTIFY_DEFAULT) != ACL_SUCCESS) {
-            HCCL_ERROR("failed to alloc notify");
-            return HCCL_E_INTERNAL;
+        if (g_notifiesMap[comm][1] == nullptr) {
+            aclError notifyRet = aclrtCreateNotify(&(g_notifiesMap[comm][1]), ACL_NOTIFY_DEFAULT);
+            if (notifyRet != ACL_SUCCESS) {
+                HCCL_ERROR("failed to alloc notify, aclRet[%d]", notifyRet);
+                return HCCL_E_INTERNAL;
+            }
         }
 
         // 创建两个notify，放入Context结构体中
         for (u32 idx = 0; idx < AICPU_CONTROL_NOTIFY_NUM; idx++) {
             uint32_t notifyId;
             // 获取notify Id，放入Context中
-            if (aclrtGetNotifyId(g_notifiesMap[comm][idx], &notifyId) != ACL_SUCCESS) {
-                HCCL_ERROR("failed to get notify id");
+            aclError getIdRet = aclrtGetNotifyId(g_notifiesMap[comm][idx], &notifyId);
+            if (getIdRet != ACL_SUCCESS) {
+                HCCL_ERROR("failed to get notify id, aclRet[%d]", getIdRet);
                 return HCCL_E_INTERNAL;
             }
             resCtxHost->notifyIds[idx] = notifyId;
