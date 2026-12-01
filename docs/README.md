@@ -15,15 +15,13 @@
 - [集合通信库用户指南](./zh/user_guide/README.md)：介绍HCCL基本概念、如何使用HCCL API进行集合通信功能的开发，如何开发通信算子，以及故障处理与常见配置。
 - [通信算子开发指南](https://gitcode.com/cann/hcomm/blob/master/docs/zh/comm_op_dev_guide/README.md)：介绍如何基于HCOMM通信基础库提供的相关接口进行通信算子的开发。
 
-## 技术文章
+## 资料总览
 
-- [HCCL—昇腾高性能集合通信库简介](https://www.hiascend.com/zh/developer/techArticles/20240809-1)
-- [HCCL集合通信常见问题定位思路](https://www.hiascend.com/zh/developer/techArticles/20240930-1)
-- [深度学习的分布式训练与集合通信（一）](https://www.hiascend.com/zh/developer/techArticles/20241111-1)
-- [深度学习的分布式训练与集合通信（二）](https://www.hiascend.com/zh/developer/techArticles/20241122-1)
+本页汇总HCCL与HCOMM的可用资料，按来源分为6个分区，各分区的文档清单见独立子页，总览只保留分区入口与内容概要。仓内文档使用相对路径，其他代码仓与站外资料使用完整地址。
 
-## 培训视频
-
-- [昇腾集合通信系列教程——常见集合通信原语](https://www.bilibili.com/video/BV1YtUWYQEq2/?spm_id_from=333.999.0.0)
-- [昇腾集合通信系列教程——集合通信典型算法](https://www.bilibili.com/video/BV1XEz5YeE3A/?spm_id_from=333.999.0.0)
-- [昇腾集合通信系列教程——集合通信业务开发](https://www.bilibili.com/video/BV1rfzoYTE3W/?spm_id_from=333.999.0.0)
+- [cann/hccl：HCCL集合通信库](./index/zh/cann-hccl.md)：HCCL产品文档本体，主要包含API参考、架构说明、编译构建、设计提案与用户指南。
+- [cann/hcomm：HCOMM通信基础库](./index/zh/cann-hcomm.md)：HCOMM产品文档，主要包含ACL Graph集成、API参考、架构说明、编译构建、通信算子开发指南、错误码与设计提案。
+- [cann/cann-learning-hub：HCCL系列教程](./index/zh/cann-learning-hub.md)：HCCL入门教程，含三章Jupyter Notebook与配套课件PDF。
+- [视频与直播](./index/zh/videos.md)：HCCL相关课程、专题分享与会议回放的视频索引。
+- [昇腾官网](./index/zh/ascend.md)：昇腾官网发布的技术文章与产品文档，技术文章覆盖训练并行、算法原理、性能优化与故障排查。
+- [其他社区资源](./index/zh/community.md)：cann组织下与HCCL相关的评测仓、知识库与社区直播归档。

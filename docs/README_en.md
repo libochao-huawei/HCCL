@@ -1,4 +1,4 @@
-# HCCL Document Overview
+# HCCL Documentation Overview
 
 English | [简体中文](./README.md)
 
@@ -15,15 +15,13 @@ English | [简体中文](./README.md)
 - [Collective Communication Library User Guide](./en/user_guide/README.md): Introduces basic HCCL concepts, how to use HCCL APIs for collective communication development, how to develop communication operators, and fault handling with common configurations.
 - [Communication Operator Development Guide](https://gitcode.com/cann/hcomm/blob/master/docs/en/comm_op_dev_guide/README.md): Introduces how to develop communication operators based on the APIs provided by the HCOMM communication foundation library.
 
-## Technical Articles
+## Resource Overview
 
-- [HCCL—Introduction to the Ascend High-Performance Collective Communication Library (Chinese)](https://www.hiascend.com/zh/developer/techArticles/20240809-1)
-- [HCCL Collective Communication Troubleshooting (Chinese)](https://www.hiascend.com/zh/developer/techArticles/20240930-1)
-- [Deep Learning Distributed Training and Collective Communication (1) (Chinese)](https://www.hiascend.com/zh/developer/techArticles/20241111-1)
-- [Deep Learning Distributed Training and Collective Communication (2) (Chinese)](https://www.hiascend.com/zh/developer/techArticles/20241122-1)
+This page indexes the available HCCL and HCOMM materials. They are grouped into 6 sections by source below. The document lists for each section are maintained on a separate page; this page keeps only the section entry points and a summary of their contents. Documents in this repository use relative paths; documents in other repositories and external sites use full URLs.
 
-## Training Videos
-
-- [Ascend Collective Communication Tutorials — Common Collective Communication Primitives (Chinese)](https://www.bilibili.com/video/BV1YtUWYQEq2/?spm_id_from=333.999.0.0)
-- [Ascend Collective Communication Tutorials — Typical Collective Communication Algorithms (Chinese)](https://www.bilibili.com/video/BV1XEz5YeE3A/?spm_id_from=333.999.0.0)
-- [Ascend Collective Communication Tutorials — Collective Communication Service Development (Chinese)](https://www.bilibili.com/video/BV1rfzoYTE3W/?spm_id_from=333.999.0.0)
+- [cann/hccl: HCCL Collective Communication Library](./index/en/cann-hccl.md): HCCL product documentation, covering API reference, architecture, build instructions, design proposals, and the user guide.
+- [cann/hcomm: HCOMM Communication Foundation Library](./index/en/cann-hcomm.md): HCOMM product documentation, covering ACL Graph integration, API reference, architecture, build instructions, the operator development guide, error codes, and design proposals.
+- [cann/cann-learning-hub: HCCL Tutorial Series](./index/en/cann-learning-hub.md): HCCL tutorial series with three Jupyter Notebook chapters and the matching slide decks.
+- [Videos and Live Streams](./index/en/videos.md): Index of HCCL courses, topical sessions, and conference replays.
+- [Ascend Website](./index/en/ascend.md): Technical articles and product documentation published on the Ascend website. The articles cover training parallelism, algorithms, performance optimization, and troubleshooting.
+- [Other Community Resources](./index/en/community.md): Evaluation repositories, knowledge bases, and community live stream archives under the cann organization that relate to HCCL.
