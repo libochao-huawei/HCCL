@@ -25,7 +25,9 @@ HcclResult HcclAllReduce(
     aclrtStream stream)
 {
     HCCL_INFO("Start to run HcclAllReduce");
-    if (GetHcommVersion() < CANN_VERSION(9, 0, 0)) { // compat handle
+    int32_t hcommVersion = 0;
+    CHK_RET(GetHcommVersion(&hcommVersion));
+    if (hcommVersion < CANN_VERSION(9, 0, 0)) { // compat handle
         return HcclAllReduceInner(sendBuf, recvBuf, count, dataType, op, comm, stream);
     }
 
@@ -201,8 +203,10 @@ HcclResult AllReduceOutPlaceCommon(
 
     CHK_RET(HcclGetOpExpansionMode(comm, param));
 
+    int32_t hcommVersion = 0;
+    CHK_RET(GetHcommVersion(&hcommVersion));
     // 9.0.0 ccu模式走老流程
-    if (opMode == OpMode::OPBASE && GetHcommVersion() == CANN_VERSION(9, 0, 0)
+    if (opMode == OpMode::OPBASE && hcommVersion == CANN_VERSION(9, 0, 0)
         && param.engine == CommEngine::COMM_ENGINE_CCU) {
         return HcclAllReduceInner(sendBuf, recvBuf, count, dataType, op, comm, stream);
     }
@@ -230,7 +234,7 @@ HcclResult AllReduceOutPlaceCommon(
     }
 
     // 探测必须早于 Selector：UBX 大数据档选型依赖 supportSymmetricMemory，入口不探测则该值恒为 false。
-    if (GetHcommVersion() >= CANN_VERSION(9, 1, 0) && param.opMode == OpMode::OPBASE) {
+    if (hcommVersion >= CANN_VERSION(9, 1, 0) && param.opMode == OpMode::OPBASE) {
         CheckAndSetSymmetricMemory(param);
     }
 

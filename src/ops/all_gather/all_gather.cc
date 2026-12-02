@@ -25,7 +25,9 @@ HcclResult HcclAllGather(
 {
     HCCL_INFO("Start to run execute HcclAllGather");
 
-    if (GetHcommVersion() < CANN_VERSION(9, 0, 0)) { // compat handle
+    int32_t hcommVersion = 0;
+    CHK_RET(GetHcommVersion(&hcommVersion));
+    if (hcommVersion < CANN_VERSION(9, 0, 0)) { // compat handle
         return HcclAllGatherInner(sendBuf, recvBuf, sendCount, dataType, comm, stream);
     }
 
@@ -193,8 +195,10 @@ HcclResult AllGatherOutPlaceCommon(
 
     CHK_RET(HcclGetOpExpansionMode(comm, param));
 
+    int32_t hcommVersion = 0;
+    CHK_RET(GetHcommVersion(&hcommVersion));
     // 9.0.0 ccu模式走老流程
-    if (opMode == OpMode::OPBASE && GetHcommVersion() == CANN_VERSION(9, 0, 0)
+    if (opMode == OpMode::OPBASE && hcommVersion == CANN_VERSION(9, 0, 0)
         && param.engine == CommEngine::COMM_ENGINE_CCU) {
         return HcclAllGatherInner(sendBuf, recvBuf, sendCount, dataType, comm, stream);
     }
@@ -218,7 +222,7 @@ HcclResult AllGatherOutPlaceCommon(
         CHK_RET(SingleRankProc(comm, param));
         return HcclResult::HCCL_SUCCESS;
     }
-    if (GetHcommVersion() >= CANN_VERSION(9, 1, 0) && param.opMode == OpMode::OPBASE) {
+    if (hcommVersion >= CANN_VERSION(9, 1, 0) && param.opMode == OpMode::OPBASE) {
         CheckAndSetSymmetricMemory(param);
     }
     std::string algName;

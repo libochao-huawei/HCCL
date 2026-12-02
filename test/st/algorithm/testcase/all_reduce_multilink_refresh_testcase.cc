@@ -69,7 +69,13 @@ protected:
 };
 } // namespace
 
-extern "C" int GetHcommVersion() { return hcommVersion; }
+extern "C" HcclResult GetHcommVersion(int32_t* version)
+{
+    if (version != nullptr) {
+        *version = hcommVersion;
+    }
+    return HCCL_SUCCESS;
+}
 extern "C" aclError aclrtGetDevice(int32_t* device)
 {
     if (getDeviceResult == ACL_SUCCESS) {

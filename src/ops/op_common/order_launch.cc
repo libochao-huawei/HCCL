@@ -118,8 +118,8 @@ static bool OrderLaunchAdmissionCheck(HcclComm comm, ThreadHandle unfoldThread, 
 {
     const char* modeName = GetOrderLaunchModeName(mode);
     // 版本号单次取值，避免条件与日志间取值漂移
-    int hcommVersion = GetHcommVersion();
-    if (hcommVersion == 0) {
+    int32_t hcommVersion = 0;
+    if (GetHcommVersion(&hcommVersion) != HCCL_SUCCESS) {
         // 版本未知（查询失败）：无法判定枚举是否交付，保守跳过；去重WARNING供环境侧排查
         static std::atomic<bool> hasUnknownVersionLogged{false};
         if (!hasUnknownVersionLogged.exchange(true)) {

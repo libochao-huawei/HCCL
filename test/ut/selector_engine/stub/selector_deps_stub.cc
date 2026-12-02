@@ -391,7 +391,13 @@ SELECTOR_STUB_WEAK HcclResult HcclGetHcclBuffer(HcclComm comm, void** addr, uint
 
 extern "C" {
 // 返回低于 9.2.0.1 的版本: order-preserved 判定走环境变量分支(本 UT 桩为 0), 不影响 DPU/NDA 选路
-SELECTOR_STUB_WEAK int GetHcommVersion(void) { return 0; }
+SELECTOR_STUB_WEAK HcclResult GetHcommVersion(int32_t* version)
+{
+    if (version != nullptr) {
+        *version = 0;
+    }
+    return HCCL_SUCCESS;
+}
 
 // 恒未命中: 逼 Run 走 TunerInit 与 InitCostModel 的创建分支
 HcclResult HcclEngineCtxGet(HcclComm comm, const char* ctxTag, CommEngine engine, void** ctx, uint64_t* size)

@@ -283,7 +283,13 @@ const u8& GetExternalInputHcclDeterministic()
 
 extern "C" {
 // 返回低于 9.2.0.1 的版本: GetDeterministicLevel 走上面的环境变量分支
-int GetHcommVersion(void) { return 0; }
+HcclResult GetHcommVersion(int32_t* version)
+{
+    if (version != nullptr) {
+        *version = 0;
+    }
+    return HCCL_SUCCESS;
+}
 }
 
 // cost_table 的 IsHostNicToDeviceNicLink 引用图查询; 本 UT 不做真实图查询, 统一按不支持返回

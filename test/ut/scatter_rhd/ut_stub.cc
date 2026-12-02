@@ -166,7 +166,13 @@ HcclResult HcclGetDeviceType(HcclDevType& devType)
 }
 
 // dlsym 版本查询桩：低版本使 Drain compat 走 Fence 回退路径（UT 不执行数据面）
-int GetHcommVersion(void) { return 0; }
+extern "C" HcclResult GetHcommVersion(int32_t* version)
+{
+    if (version != nullptr) {
+        *version = 0;
+    }
+    return HCCL_SUCCESS;
+}
 
 // 失败回退桩（先例 selector_engine/securec 桩）：UT 不触达 engine ctx 创建路径
 HcclResult HcclEngineCtxCreate(HcclComm comm, const char* ctxTag, CommEngine engine, uint64_t size, void** ctx)

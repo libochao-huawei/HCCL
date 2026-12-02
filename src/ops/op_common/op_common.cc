@@ -90,7 +90,11 @@ constexpr u32 CPU_TS_NOTIFY_NUM = 3;           // CPU TS thread notify数量
 
 bool IsHostDpuThreadNewFlowEnabled(HcclComm comm)
 {
-    if (GetHcommVersion() < CANN_VERSION(9, 3, 0)) {
+    int32_t hcommVersion = 0;
+    if (GetHcommVersion(&hcommVersion) != HCCL_SUCCESS) {
+        return false;
+    }
+    if (hcommVersion < CANN_VERSION(9, 3, 0)) {
         return false;
     }
     std::string algoConfig;
@@ -1374,7 +1378,9 @@ HcclResult HcclExecOp(
     // 资源结构体
     std::unique_ptr<AlgResourceCtxSerializable> resCtxHost = std::make_unique<AlgResourceCtxSerializable>();
     resCtxHost->isHcommBatchTransferOnThreadSupported = HcommIsSupportHcommBatchTransferOnThread();
-    resCtxHost->isHcommChannelDrainSupported = (GetHcommVersion() >= HOST_CHANNEL_DRAIN_MIN_HCOMM_VERSION);
+    int32_t hcommVersion = 0;
+    CHK_RET(GetHcommVersion(&hcommVersion));
+    resCtxHost->isHcommChannelDrainSupported = (hcommVersion >= HOST_CHANNEL_DRAIN_MIN_HCOMM_VERSION);
     // 资源序列化结果
     void* resCtxSequence = nullptr;
     bool isResourceReused = false;
@@ -2402,7 +2408,9 @@ static HcclResult HcclGetThreadWithConfig(
     // 申请展开流对应的Thread，展开流需要一个Notify用于 AICPU按序下发
     if (!unfoldReady) {
         // hcomm>=9.2.0 且导出 HcclDedicatedThreadAcquire 时，展开线程改走专用线程接口（按useType在通信域内缓存复用）
-        if (GetHcommVersion() >= CANN_VERSION(9, 2, 0) && HcommIsSupportHcclDedicatedThreadAcquire()) {
+        int32_t hcommVersion = 0;
+        CHK_RET(GetHcommVersion(&hcommVersion));
+        if (hcommVersion >= CANN_VERSION(9, 2, 0) && HcommIsSupportHcclDedicatedThreadAcquire()) {
             CHK_RET(HcclDedicatedThreadAcquire(
                 comm, HCCL_DED_THREAD_TYPE_AICPU_LAUNCH, ORDER_UNFOLD_THREAD_NOTIFY_NUM, &resCtxHost->unfoldThread));
         } else {
@@ -2451,7 +2459,9 @@ static HcclResult HcclGetAicpuThread(
             // 展开流需要一个Notify用于 AICPU按序下发
             // hcomm>=9.2.0 且导出 HcclDedicatedThreadAcquire
             // 时，展开线程改走专用线程接口（按useType在通信域内缓存复用）
-            if (GetHcommVersion() >= CANN_VERSION(9, 2, 0) && HcommIsSupportHcclDedicatedThreadAcquire()) {
+            int32_t hcommVersion = 0;
+            CHK_RET(GetHcommVersion(&hcommVersion));
+            if (hcommVersion >= CANN_VERSION(9, 2, 0) && HcommIsSupportHcclDedicatedThreadAcquire()) {
                 CHK_RET(HcclDedicatedThreadAcquire(
                     comm, HCCL_DED_THREAD_TYPE_AICPU_LAUNCH, ORDER_UNFOLD_THREAD_NOTIFY_NUM,
                     &resCtxHost->unfoldThread));
@@ -4810,7 +4820,9 @@ HcclResult HcclGetOpExpansionMode(HcclComm comm, OpParam& param)
 
 HcclResult HcclGetHcclAlgo(HcclComm comm, std::string& hcclAlgo)
 {
-    if (GetHcommVersion() <= CANN_VERSION(9, 2, 0, 1)) {
+    int32_t hcommVersion = 0;
+    CHK_RET(GetHcommVersion(&hcommVersion));
+    if (hcommVersion <= CANN_VERSION(9, 2, 0, 1)) {
         HCCL_INFO("[HcclGetHcclAlgo] HcclConfigGetInfo not supported, skip.");
         return HcclResult::HCCL_SUCCESS;
     }
@@ -5623,7 +5635,9 @@ HcclResult RefreshSymmetricMemory(OpParam& param, const TopoInfoWithNetLayerDeta
     // 回退路径的补探测（入口条件不满足未探测、symMemChecked=false 时由本函数补测，若缺此检查
     // 会在 PCIe 组网下绕过入口排除而开启对称，模板侧 read 模式回退 CCL 后单轮全量有越界风险）
     const bool isUBX = topoInfo->level0Topo == Level0Shape::MESH_1D_CLOS && !topoInfo->level0PcieMix;
-    const bool isSupportVersionOpbase = GetHcommVersion() >= CANN_VERSION(9, 1, 0) && param.opMode == OpMode::OPBASE;
+    int32_t hcommVersion = 0;
+    CHK_RET(GetHcommVersion(&hcommVersion));
+    const bool isSupportVersionOpbase = hcommVersion >= CANN_VERSION(9, 1, 0) && param.opMode == OpMode::OPBASE;
     if (!isSupportVersionOpbase || (!isUBX && param.engine == CommEngine::COMM_ENGINE_AIV)) {
         // 9.1.0 以下版本或图模式不开启对称内存；AIV 对称内存暂时只支持UBX
         param.supportSymmetricMemory = false;
@@ -5640,7 +5654,7 @@ HcclResult RefreshSymmetricMemory(OpParam& param, const TopoInfoWithNetLayerDeta
     CHK_RET(CheckDayuMainboard(isDayu));
     const bool symMemAllowedDayu
         = isDayu && param.engine == CommEngine::COMM_ENGINE_AICPU_TS && topoInfo->topoLevelNums == TOPO_LEVEL_NUM_1;
-    bool symMemAllowed = GetHcommVersion() >= CANN_VERSION(9, 1, 0) && param.opMode == OpMode::OPBASE
+    bool symMemAllowed = hcommVersion >= CANN_VERSION(9, 1, 0) && param.opMode == OpMode::OPBASE
                          && (symMemAllowedUBX || symMemAllowedServer || symMemAllowedDayu);
     if (symMemAllowed) {
         switch (param.opType) {

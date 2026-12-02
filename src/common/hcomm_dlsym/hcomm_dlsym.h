@@ -22,7 +22,8 @@ extern "C" {
 void HcommDlInit(void);
 /* HcommDlInit 已持有的 libhcomm 句柄（未加载成功时为 nullptr），供同模块解析可选符号，避免重复 dlopen。 */
 void* HcommGetLibHandle(void);
-int GetHcommVersion(void);
+/* 查询HCOMM包版本号：成功返回HCCL_SUCCESS并写入version；查询失败返回错误码，由调用方降级或退出算子 */
+HcclResult GetHcommVersion(int32_t* version);
 
 // 功能支持情况查询
 bool HcommIsProfilingSupported();

@@ -16,7 +16,13 @@ namespace {
 int g_hcommVersion = CANN_VERSION(9, 3, 0);
 }
 
-extern "C" int GetHcommVersion(void) { return g_hcommVersion; }
+extern "C" HcclResult GetHcommVersion(int32_t* version)
+{
+    if (version != nullptr) {
+        *version = g_hcommVersion;
+    }
+    return HCCL_SUCCESS;
+}
 
 namespace ops_hccl {
 namespace {

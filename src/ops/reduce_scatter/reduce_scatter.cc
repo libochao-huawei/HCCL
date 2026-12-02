@@ -26,7 +26,9 @@ HcclResult HcclReduceScatter(
     aclrtStream stream)
 {
     HCCL_INFO("Start to run execute HcclReduceScatter");
-    if (GetHcommVersion() < CANN_VERSION(9, 0, 0)) { // compat handle
+    int32_t hcommVersion = 0;
+    CHK_RET(GetHcommVersion(&hcommVersion));
+    if (hcommVersion < CANN_VERSION(9, 0, 0)) { // compat handle
         return HcclReduceScatterInner(sendBuf, recvBuf, recvCount, dataType, op, comm, stream);
     }
     bool isOutPlace = false;
@@ -196,8 +198,10 @@ HcclResult ReduceScatterOutPlace(
 
     CHK_RET(HcclGetOpExpansionMode(comm, param));
 
+    int32_t hcommVersion = 0;
+    CHK_RET(GetHcommVersion(&hcommVersion));
     // 9.0.0 ccu模式走老流程
-    if (GetHcommVersion() == CANN_VERSION(9, 0, 0) && param.engine == CommEngine::COMM_ENGINE_CCU) {
+    if (hcommVersion == CANN_VERSION(9, 0, 0) && param.engine == CommEngine::COMM_ENGINE_CCU) {
         return HcclReduceScatterInner(sendBuf, recvBuf, recvCount, dataType, op, comm, stream);
     }
 
@@ -234,7 +238,7 @@ HcclResult ReduceScatterOutPlace(
 
     constexpr u64 UBX_REDUCE_SCATTER_SYM_DATA_SIZE = 4ULL * 1024 * 1024;
     // 输出数据量达到 4 MiB 时，在选路前查询对称窗口，供算法选择使用。
-    if (GetHcommVersion() >= CANN_VERSION(9, 1, 0) && param.opMode == OpMode::OPBASE
+    if (hcommVersion >= CANN_VERSION(9, 1, 0) && param.opMode == OpMode::OPBASE
         && param.outputSize >= UBX_REDUCE_SCATTER_SYM_DATA_SIZE) {
         CheckAndSetSymmetricMemory(param);
     }

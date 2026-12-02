@@ -299,7 +299,13 @@ bool HcommIsSupportHcclSymWinGetPeerDevicePointer(void) { return false; }
 bool HcommIsSupportHcommEndpointCheckFeature(void) { return false; }
 bool HcommIsSupportHcclThreadAcquireWithConfig(void) { return false; }
 bool HcommIsSupportHcclDedicatedThreadAcquire(void) { return false; }
-int GetHcommVersion(void) { return g_resources.hcommVersion; }
+HcclResult GetHcommVersion(int32_t* version)
+{
+    if (version != nullptr) {
+        *version = g_resources.hcommVersion;
+    }
+    return HCCL_SUCCESS;
+}
 bool HcommIsSupportHcclCommRegCommStateCallback(void) { return g_resources.callbackSupported; }
 bool IsHcommDefaultTimeoutSupported(void) { return false; }
 // stuck-detect helper 依赖（本 UT 不链接 hccl_res_dl.cc / hcomm_dlsym.cc），按“不支持”降级

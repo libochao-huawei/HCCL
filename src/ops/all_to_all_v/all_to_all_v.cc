@@ -26,7 +26,9 @@ HcclResult HcclAlltoAll(
     HcclDataType recvType, HcclComm comm, aclrtStream stream)
 {
     HCCL_INFO("Start to run HcclAlltoAll");
-    if (GetHcommVersion() < CANN_VERSION(9, 0, 0)) { // compat handle
+    int32_t hcommVersion = 0;
+    CHK_RET(GetHcommVersion(&hcommVersion));
+    if (hcommVersion < CANN_VERSION(9, 0, 0)) { // compat handle
         return HcclAlltoAllInner(sendBuf, sendCount, sendType, recvBuf, recvCount, recvType, comm, stream);
     }
 
@@ -87,7 +89,9 @@ HcclResult HcclAlltoAllV(
     const void* recvCounts, const void* rdispls, HcclDataType recvType, HcclComm comm, aclrtStream stream)
 {
     HCCL_INFO("Start to run HcclAlltoAllV");
-    if (GetHcommVersion() < CANN_VERSION(9, 0, 0)) { // compat handle
+    int32_t hcommVersion = 0;
+    CHK_RET(GetHcommVersion(&hcommVersion));
+    if (hcommVersion < CANN_VERSION(9, 0, 0)) { // compat handle
         return HcclAlltoAllVInner(
             sendBuf, sendCounts, sdispls, sendType, recvBuf, recvCounts, rdispls, recvType, comm, stream);
     }
@@ -765,7 +769,9 @@ HcclResult PreCheckSymmetricMemory(
     probeParam.inputSize = inputSize;
     probeParam.outputPtr = const_cast<void*>(recvBuf);
     probeParam.outputSize = outputSize;
-    if (opMode == OpMode::OPBASE && GetHcommVersion() >= CANN_VERSION(9, 1, 0)
+    int32_t hcommVersion = 0;
+    CHK_RET(GetHcommVersion(&hcommVersion));
+    if (opMode == OpMode::OPBASE && hcommVersion >= CANN_VERSION(9, 1, 0)
         && (opType == HcclCMDType::HCCL_CMD_ALLTOALL || opType == HcclCMDType::HCCL_CMD_ALLTOALLVC)) {
         CheckAndSetSymmetricMemory(probeParam);
     }
@@ -776,8 +782,10 @@ HcclResult AlltoAllVExecDispatch(
     HcclComm comm, OpParam& param, const OpParam& probeParam, OpMode opMode, u32 rankSize, bool& useInnerOp,
     const ResPackGraphMode& resPack)
 {
+    int32_t hcommVersion = 0;
+    CHK_RET(GetHcommVersion(&hcommVersion));
     // 9.0.0 ccu模式走老流程
-    if (opMode == OpMode::OPBASE && GetHcommVersion() == CANN_VERSION(9, 0, 0)
+    if (opMode == OpMode::OPBASE && hcommVersion == CANN_VERSION(9, 0, 0)
         && param.engine == CommEngine::COMM_ENGINE_CCU) {
         useInnerOp = true;
         return HCCL_SUCCESS;

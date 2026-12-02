@@ -69,7 +69,13 @@ void Reset()
 using namespace OrderLaunchUtStub;
 
 // GetHcommVersion桩（生产实现位于hcomm_dlsym.cc，UT未编译），值由旋钮控制
-extern "C" int GetHcommVersion(void) { return g_hcommVersion; }
+extern "C" HcclResult GetHcommVersion(int32_t* version)
+{
+    if (version != nullptr) {
+        *version = g_hcommVersion;
+    }
+    return HCCL_SUCCESS;
+}
 
 // 强符号覆写生产弱默认，返回值由桩旋钮控制
 extern "C" {

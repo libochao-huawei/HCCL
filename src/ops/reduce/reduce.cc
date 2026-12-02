@@ -25,7 +25,9 @@ HcclResult HcclReduce(
     aclrtStream stream)
 {
     HCCL_INFO("Start to run execute HcclReduce");
-    if (GetHcommVersion() < CANN_VERSION(9, 0, 0)) { // compat handle
+    int32_t hcommVersion = 0;
+    CHK_RET(GetHcommVersion(&hcommVersion));
+    if (hcommVersion < CANN_VERSION(9, 0, 0)) { // compat handle
         return HcclReduceInner(sendBuf, recvBuf, count, dataType, op, root, comm, stream);
     }
 
@@ -230,8 +232,10 @@ HcclResult ReduceOutPlaceCommon(
 
     CHK_RET(HcclGetOpExpansionMode(comm, param));
 
+    int32_t hcommVersion = 0;
+    CHK_RET(GetHcommVersion(&hcommVersion));
     // 9.0.0 ccu模式走老流程
-    if (opMode == OpMode::OPBASE && GetHcommVersion() == CANN_VERSION(9, 0, 0)
+    if (opMode == OpMode::OPBASE && hcommVersion == CANN_VERSION(9, 0, 0)
         && param.engine == CommEngine::COMM_ENGINE_CCU) {
         return HcclReduceInner(sendBuf, recvBuf, count, dataType, op, root, comm, stream);
     }
@@ -263,7 +267,7 @@ HcclResult ReduceOutPlaceCommon(
     // 显式校验64bit/PROD（IsReduceOpSymMemAllowed）与AllReduce入口及Refresh的Reduce分支同口径，
     // 避免依赖attrs隐式挡——强制选路/回退换算法时入口置true而Refresh判false不清标志的静默风险。
     // Reduce仅探测output侧。
-    if (GetHcommVersion() >= CANN_VERSION(9, 1, 0) && param.opMode == OpMode::OPBASE
+    if (hcommVersion >= CANN_VERSION(9, 1, 0) && param.opMode == OpMode::OPBASE
         && param.engine == CommEngine::COMM_ENGINE_AICPU_TS && topoInfo->level0Topo == Level0Shape::MESH_1D
         && !topoInfo->level0PcieMix && IsReduceOpSymMemAllowed(param)
         && IsReduceOpSymMemDeterministic(algName, topoInfo.get(), param.opType)) {

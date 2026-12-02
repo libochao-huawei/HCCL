@@ -58,7 +58,9 @@ HcclSend(void* sendBuf, uint64_t count, HcclDataType dataType, uint32_t destRank
         return HcclSendNext(sendBuf, count, dataType, destRank, comm, stream);
     }
 
-    if (GetHcommVersion() < CANN_VERSION(9, 0, 0)) {
+    int32_t hcommVersion = 0;
+    CHK_RET(GetHcommVersion(&hcommVersion));
+    if (hcommVersion < CANN_VERSION(9, 0, 0)) {
         return HcclSendInner(sendBuf, count, dataType, destRank, comm, stream);
     }
 

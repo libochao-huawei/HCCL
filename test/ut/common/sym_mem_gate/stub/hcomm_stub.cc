@@ -42,12 +42,12 @@ void UtSymWinStubReset()
 } // namespace ut_stub
 
 // GetHcommVersion：运行期版本门禁（RefreshSymmetricMemory 的基础门禁输入）
-extern "C" int GetHcommVersion(void)
+extern "C" HcclResult GetHcommVersion(int32_t* version)
 {
-    if (ut_stub::g_utHcommVersion > 0) {
-        return ut_stub::g_utHcommVersion;
+    if (version != nullptr) {
+        *version = (ut_stub::g_utHcommVersion > 0) ? ut_stub::g_utHcommVersion : CANN_VERSION(9, 1, 0);
     }
-    return CANN_VERSION(9, 1, 0);
+    return HCCL_SUCCESS;
 }
 
 // HcclCommSymWinGet：DECL_WEAK_FUNC 弱符号，此处强定义覆盖 dlsym 实现。

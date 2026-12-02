@@ -48,7 +48,9 @@ HcclResult HcclBarrier(HcclComm comm, aclrtStream stream)
 {
     HCCL_INFO("Start to run execute HcclBarrier");
 
-    if (GetHcommVersion() < 90000000) { // compat handle
+    int32_t hcommVersion = 0;
+    CHK_RET(GetHcommVersion(&hcommVersion));
+    if (hcommVersion < 90000000) { // compat handle
         return BarrierFallbackToOldFlow(comm, stream);
     }
 

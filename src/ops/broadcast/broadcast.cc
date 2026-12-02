@@ -24,7 +24,9 @@ HcclResult
 HcclBroadcast(void* buf, uint64_t count, HcclDataType dataType, uint32_t root, HcclComm comm, aclrtStream stream)
 {
     HCCL_INFO("Start to run execute HcclBroadcast");
-    if (GetHcommVersion() < CANN_VERSION(9, 0, 0)) { // compat handle
+    int32_t hcommVersion = 0;
+    CHK_RET(GetHcommVersion(&hcommVersion));
+    if (hcommVersion < CANN_VERSION(9, 0, 0)) { // compat handle
         return HcclBroadcastInner(buf, count, dataType, root, comm, stream);
     }
 
@@ -248,8 +250,10 @@ HcclResult BroadcastOutPlace(
 
     CHK_RET(HcclGetOpExpansionMode(comm, param));
 
+    int32_t hcommVersion = 0;
+    CHK_RET(GetHcommVersion(&hcommVersion));
     // 9.0.0 ccu模式走老流程
-    if (GetHcommVersion() == CANN_VERSION(9, 0, 0) && param.engine == CommEngine::COMM_ENGINE_CCU) {
+    if (hcommVersion == CANN_VERSION(9, 0, 0) && param.engine == CommEngine::COMM_ENGINE_CCU) {
         return HcclBroadcastInner(buf, count, dataType, root, comm, stream);
     }
 

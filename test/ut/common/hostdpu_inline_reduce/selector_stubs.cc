@@ -115,7 +115,13 @@ void* HcclDlsym(void*, const char* name)
                reinterpret_cast<void*>(&WriteReduceStub) :
                nullptr;
 }
-int GetHcommVersion() { return CANN_VERSION(9, 3, 0); }
+HcclResult GetHcommVersion(int32_t* version)
+{
+    if (version != nullptr) {
+        *version = CANN_VERSION(9, 3, 0);
+    }
+    return HCCL_SUCCESS;
+}
 HcclResult HcclGetHcclBuffer(HcclComm, void**, uint64_t*)
 {
     ADD_FAILURE() << "HostDPU selector UT unexpectedly entered AIV resource preparation";

@@ -25,7 +25,9 @@ HcclResult HcclAllGatherV(
     HcclDataType dataType, HcclComm comm, aclrtStream stream)
 {
     HCCL_INFO("Start to run execute HcclAllGatherV");
-    if (GetHcommVersion() < CANN_VERSION(9, 0, 0)) { // compat handle
+    int32_t hcommVersion = 0;
+    CHK_RET(GetHcommVersion(&hcommVersion));
+    if (hcommVersion < CANN_VERSION(9, 0, 0)) { // compat handle
         return HcclAllGatherVInner(sendBuf, sendCount, recvBuf, recvCounts, recvDispls, dataType, comm, stream);
     }
 
@@ -360,8 +362,10 @@ HcclResult AllGatherVOutPlace(
         return HcclResult::HCCL_SUCCESS;
     }
 
+    int32_t hcommVersion = 0;
+    CHK_RET(GetHcommVersion(&hcommVersion));
     // 9.0.0 ccu模式走老流程
-    if (GetHcommVersion() == CANN_VERSION(9, 0, 0) && param.engine == CommEngine::COMM_ENGINE_CCU) {
+    if (hcommVersion == CANN_VERSION(9, 0, 0) && param.engine == CommEngine::COMM_ENGINE_CCU) {
         return HcclAllGatherVInner(sendBuf, sendCount, recvBuf, recvCounts, recvDispls, dataType, comm, stream);
     }
 
@@ -371,7 +375,7 @@ HcclResult AllGatherVOutPlace(
 
     // 与RefreshSymmetricMemory的ALLGATHER_V白名单同条件：仅SoleMesh在单级MESH_1D上有对称收益，
     // 探测后symMemChecked置位，HcclExecOp内白名单兜底只按窗口有效性恢复，不重复探测。
-    if (GetHcommVersion() >= CANN_VERSION(9, 1, 0) && param.opMode == OpMode::OPBASE
+    if (hcommVersion >= CANN_VERSION(9, 1, 0) && param.opMode == OpMode::OPBASE
         && param.engine == CommEngine::COMM_ENGINE_AICPU_TS && topoInfo->level0Topo == Level0Shape::MESH_1D
         && !topoInfo->level0PcieMix && algName == "AicpuAllGatherVSoleMesh") {
         CheckAndSetSymmetricMemory(param);

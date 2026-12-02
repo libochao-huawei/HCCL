@@ -27,7 +27,9 @@ HcclResult HcommChannelDrainOnThreadWithCompat(ThreadHandle thread, ChannelHandl
     }
 
 #ifndef AICPU_COMPILE
-    isDrainSupported = (GetHcommVersion() >= HOST_CHANNEL_DRAIN_MIN_HCOMM_VERSION);
+    int32_t hcommVersion = 0;
+    CHK_RET(GetHcommVersion(&hcommVersion));
+    isDrainSupported = (hcommVersion >= HOST_CHANNEL_DRAIN_MIN_HCOMM_VERSION);
 #endif
 
     if (!isDrainSupported) {

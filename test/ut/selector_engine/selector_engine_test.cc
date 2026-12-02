@@ -364,7 +364,13 @@ DlHcommFunction& DlHcommFunction::GetInstance()
 } // namespace ops_hccl
 
 extern "C" {
-int GetHcommVersion(void) { return 0; }
+HcclResult GetHcommVersion(int32_t* version)
+{
+    if (version != nullptr) {
+        *version = 0;
+    }
+    return HCCL_SUCCESS;
+}
 
 HcclResult HcclGetHcclBuffer(HcclComm, void**, uint64_t*) { return HCCL_E_PARA; }
 }

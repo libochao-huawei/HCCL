@@ -319,7 +319,13 @@ DlHcommFunction& DlHcommFunction::GetInstance()
 } // namespace ops_hccl
 
 extern "C" {
-int GetHcommVersion(void) { return CANN_VERSION(9, 2, 0, 2); }
+HcclResult GetHcommVersion(int32_t* version)
+{
+    if (version != nullptr) {
+        *version = CANN_VERSION(9, 2, 0, 2);
+    }
+    return HCCL_SUCCESS;
+}
 
 HcclResult HcclGetHcclBuffer(HcclComm, void**, uint64_t*)
 {

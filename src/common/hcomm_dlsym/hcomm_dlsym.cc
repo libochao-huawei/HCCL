@@ -35,47 +35,52 @@ static std::mutex gHcommDlInitMutex;
 
 void* HcommGetLibHandle(void) { return gLibHandle; }
 
-int GetHcommVersion(void)
+HcclResult GetHcommVersion(int32_t* version)
 {
+    if (version == nullptr) {
+        return HCCL_E_PTR;
+    }
+
     // gHcommVersion 为自包含缓存值，无伴随数据发布，relaxed 序足够；查询失败不缓存，下次调用重试
-    int version = gHcommVersion.load(std::memory_order_relaxed);
-    if (version != 0) {
-        return version;
+    int32_t cachedVersion = gHcommVersion.load(std::memory_order_relaxed);
+    if (cachedVersion != 0) {
+        *version = cachedVersion;
+        return HCCL_SUCCESS;
     }
 
     char hcommPkgName[] = "hcomm";
     int tmpVersion = 0;
     aclError aclRet = aclsysGetVersionNum(hcommPkgName, &tmpVersion);
-    if (aclRet == ACL_SUCCESS) {
-        gHcommVersion.store(tmpVersion, std::memory_order_relaxed);
-        version = tmpVersion;
-    } else {
-        // 获取失败只报错一次, 避免刷屏; 失败不缓存, 环境修复后无需重启进程即可恢复
-        static std::once_flag versionFailLogOnce;
-        std::call_once(versionFailLogOnce, [aclRet]() {
+    if (aclRet != ACL_SUCCESS) {
+        // 失败不缓存、每次返回错误码由调用方处置；ERROR 进程级去重，避免持续失败环境下每算子刷屏
+        static std::atomic<bool> hasVersionFailLogged{false};
+        if (!hasVersionFailLogged.exchange(true)) {
             HCCL_COMPAT_ERROR("[GetHcommVersion]failed to get hcomm version, aclRet[%d].", aclRet);
-        });
+        }
+        return HCCL_E_RUNTIME;
     }
 
-    return version;
+    gHcommVersion.store(tmpVersion, std::memory_order_relaxed);
+    *version = tmpVersion;
+    return HCCL_SUCCESS;
 }
 
 bool HcommIsProfilingSupported()
 {
-    if (GetHcommVersion() >= CANN_VERSION(9, 0, 0)) {
-        return true;
-    } else {
+    int32_t hcommVersion = 0;
+    if (GetHcommVersion(&hcommVersion) != HCCL_SUCCESS) {
         return false;
     }
+    return hcommVersion >= CANN_VERSION(9, 0, 0);
 }
 
 bool HcommIsExportThreadSupported()
 {
-    if (GetHcommVersion() >= CANN_VERSION(9, 0, 0) && HcommIsSupportHcclThreadExportToCommEngine()) {
-        return true;
-    } else {
+    int32_t hcommVersion = 0;
+    if (GetHcommVersion(&hcommVersion) != HCCL_SUCCESS) {
         return false;
     }
+    return hcommVersion >= CANN_VERSION(9, 0, 0) && HcommIsSupportHcclThreadExportToCommEngine();
 }
 
 // 实际初始化逻辑，由 HcommDlInit 持锁调用；加载失败时 gLibHandle 保持为空，后续可重试

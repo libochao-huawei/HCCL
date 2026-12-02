@@ -56,7 +56,9 @@ HcclRecv(void* recvBuf, uint64_t count, HcclDataType dataType, uint32_t srcRank,
         return HcclRecvNext(recvBuf, count, dataType, srcRank, comm, stream);
     }
 
-    if (GetHcommVersion() < CANN_VERSION(9, 0, 0)) {
+    int32_t hcommVersion = 0;
+    CHK_RET(GetHcommVersion(&hcommVersion));
+    if (hcommVersion < CANN_VERSION(9, 0, 0)) {
         return HcclRecvInner(recvBuf, count, dataType, srcRank, comm, stream);
     }
 

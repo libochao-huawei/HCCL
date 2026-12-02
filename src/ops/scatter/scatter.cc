@@ -149,11 +149,13 @@ HcclResult ScatterExecOp(
     OpParam& param, void* sendBuf, void* recvBuf, uint64_t recvCount, HcclDataType dataType, uint32_t root,
     HcclComm comm, aclrtStream stream, u32 userRankSize, uint64_t beginTime)
 {
-    if (EqualToOrGreaterThan950(param.deviceType) && (GetHcommVersion() >= CANN_VERSION(9, 0, 0))) {
+    int32_t hcommVersion = 0;
+    CHK_RET(GetHcommVersion(&hcommVersion));
+    if (EqualToOrGreaterThan950(param.deviceType) && (hcommVersion >= CANN_VERSION(9, 0, 0))) {
         CHK_RET(HcclGetOpExpansionMode(comm, param));
 
         // 9.0.0 ccu模式走老流程
-        if (GetHcommVersion() == CANN_VERSION(9, 0, 0) && param.engine == CommEngine::COMM_ENGINE_CCU) {
+        if (hcommVersion == CANN_VERSION(9, 0, 0) && param.engine == CommEngine::COMM_ENGINE_CCU) {
             return HcclScatterInner(sendBuf, recvBuf, recvCount, dataType, root, comm, stream);
         }
 
@@ -179,7 +181,7 @@ HcclResult ScatterExecOp(
         std::unique_ptr<TopoInfoWithNetLayerDetails> topoInfo = std::make_unique<TopoInfoWithNetLayerDetails>();
         CHK_RET(Selector(comm, param, topoInfo, algName));
 
-        if (GetHcommVersion() >= CANN_VERSION(9, 1, 0) && param.opMode == OpMode::OPBASE
+        if (hcommVersion >= CANN_VERSION(9, 1, 0) && param.opMode == OpMode::OPBASE
             && param.engine == CommEngine::COMM_ENGINE_AICPU_TS && topoInfo->level0Topo == Level0Shape::MESH_1D
             && !topoInfo->level0PcieMix) {
             // PCIe 混合组网下各 rank read/write 谓词可能不一致，排除
