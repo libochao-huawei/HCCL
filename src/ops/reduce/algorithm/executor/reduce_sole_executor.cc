@@ -129,6 +129,9 @@ HcclResult ReduceSoleExecutor<AlgTopoMatch, AlgTemplate>::Orchestrate(
         outputOffset_ = param.outputOffset;
         inputSymWindow_ = param.inputSymWindow;
         outputSymWindow_ = param.outputSymWindow;
+        HCCL_INFO(
+            "[ReduceSoleExecutor][Orchestrate] %s: symmetric memory enabled, engine[%d]", param.algName,
+            static_cast<int32_t>(param.engine));
     }
     if (param.engine != CommEngine::COMM_ENGINE_AIV && param.engine != CommEngine::COMM_ENGINE_CCU) {
         CHK_RET(RestoreChannelMap(resCtx, remoteRankToChannelInfo_));

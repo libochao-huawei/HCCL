@@ -165,6 +165,9 @@ HcclResult InsV2AllGatherVSoleExecutor<AlgTopoMatch, InsAlgTemplate>::Orchestrat
     u64 loopTimes = (maxSendDataCount == 0) ? 0 : (1 + ((maxSendDataCount - 1) / maxCountPerLoop));
     if (param.supportSymmetricMemory) {
         loopTimes = (maxSendDataCount == 0) ? 0 : 1;
+        HCCL_INFO(
+            "[InsV2AllGatherVSoleExecutor][OrchestrateLoop] %s: symmetric memory enabled, engine[%d], loopTimes[%llu]",
+            param.algName, static_cast<int32_t>(param.engine), loopTimes);
     }
     // 带V算子统计所有Rank的processedDataCount
     std::vector<u64> allRankProcessedDataCount(rankSize_, 0);

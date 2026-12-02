@@ -407,6 +407,9 @@ HcclResult ReduceParallelExecutor<AlgTopoMatch, AlgTemplate0, AlgTemplate1, AlgT
         outputOffset_ = param.outputOffset;
         inputSymWindow_ = param.inputSymWindow;
         outputSymWindow_ = param.outputSymWindow;
+        HCCL_INFO(
+            "[ReduceParallelExecutor][Orchestrate] %s: symmetric memory enabled, engine[%d]", param.algName,
+            static_cast<int32_t>(param.engine));
     }
     if (param.engine != CommEngine::COMM_ENGINE_AIV && param.engine != CommEngine::COMM_ENGINE_CCU) {
         std::vector<std::map<u32, std::vector<ChannelInfo>>> remoteRankToChannelInfo;
