@@ -6,7 +6,7 @@
 
 该环境变量取值为string类型，长度不超过128字节，默认值为空字符串。
 
-若不配置此环境变量，会获取环境中“Super Pod ID”的值作为超节点ID，“Super Pod ID”的取值可通过`npu-smi info -t spod-info -i <id> -c <chip_id>`命令查看。
+若不配置此环境变量，会获取环境中“Super Pod ID”的值作为超节点ID。Atlas A3系列产品可通过`npu-smi info -t spod-info -i <id> -c <chip_id>`命令查看该值，Ascend 950PR&950DT系列产品可通过`npu-smi info -t spod-info -i <id>`命令查看该值。
 
 ## 配置示例
 
