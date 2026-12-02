@@ -185,11 +185,11 @@ HcclResult InsV2AlltoAllVSequenceExecutor<AlgTopoMatch>::Orchestrate(
 
     // V/VC统一：alltoallvc在host侧已转为4数组，sendType == recvType
     dataType_ = param.all2AllVDataDes.sendType;
-    // 防御性校验：入口层已校验sendType，此处避免非法值越界查表/后续除零
+    // 防御性校验: 非法枚举统一 E_NOT_SUPPORT, 与 AlltoAll 系入口口径一致
     CHK_PRT_RET(
         dataType_ >= HCCL_DATA_TYPE_RESERVED || HCCL_SIZE_TABLE[dataType_] == 0,
         HCCL_ERROR("[InsV2AlltoAllVSequenceExecutor][Orchestrate] invalid dataType[%u]", static_cast<u32>(dataType_)),
-        HCCL_E_PARA);
+        HCCL_E_NOT_SUPPORT);
     dataTypeSize_ = HCCL_SIZE_TABLE[dataType_];
 
     CHK_RET(BuildStageTemplates(param));

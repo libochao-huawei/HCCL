@@ -232,7 +232,18 @@ HcclResult CheckDataTypeRSV(const HcclDataType dataType)
         = {HCCL_DATA_TYPE_UINT8,  HCCL_DATA_TYPE_UINT16,  HCCL_DATA_TYPE_UINT32,  HCCL_DATA_TYPE_INT128,
            HCCL_DATA_TYPE_HIF8,   HCCL_DATA_TYPE_FP8E4M3, HCCL_DATA_TYPE_FP8E5M2, HCCL_DATA_TYPE_FP8E8M0,
            HCCL_DATA_TYPE_UINT64, HCCL_DATA_TYPE_FP64};
-    if (notValid || REDUCE_SCATTER_V_UNSUPPORTED.find(dataType) != REDUCE_SCATTER_V_UNSUPPORTED.end()) {
+    if (notValid) {
+        // 非法枚举与合法但不支持的类型统一 E_NOT_SUPPORT, 与公共 CheckDataType 口径一致
+        RPT_INPUT_ERR(
+            true, "EI0003", infoTitle,
+            std::vector<std::string>(
+                {"CheckDataType", GetDataTypeEnumStr(dataType), "dataType", GetSupportDataTypeRSV()}));
+        HCCL_ERROR(
+            "[Check][DataType]errNo[0x%016llx] data type[%s] is invalid", HCCL_ERROR_CODE(HCCL_E_NOT_SUPPORT),
+            GetDataTypeEnumStr(dataType).c_str());
+        return HCCL_E_NOT_SUPPORT;
+    }
+    if (REDUCE_SCATTER_V_UNSUPPORTED.find(dataType) != REDUCE_SCATTER_V_UNSUPPORTED.end()) {
         RPT_INPUT_ERR(
             true, "EI0003", infoTitle,
             std::vector<std::string>(

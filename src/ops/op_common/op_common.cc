@@ -4589,6 +4589,22 @@ HcclResult CheckCount(const u64 count)
     return HCCL_SUCCESS;
 }
 
+namespace {
+    // 非法枚举与"合法但不支持"统一 E_NOT_SUPPORT, reduce/非reduce分支共用
+    HcclResult ReportInvalidDataType(const HcclDataType dataType, bool needReduce)
+    {
+        const std::vector<std::string> infoTitle({"ccl_op", "value", "parameter", "expect"});
+        RPT_INPUT_ERR(
+            true, "EI0003", infoTitle,
+            std::vector<std::string>(
+                {"CheckDataType", GetDataTypeEnumStr(dataType), "dataType", GetSupportDataType(needReduce)}));
+        HCCL_ERROR(
+            "[TaskExecStage][InvalidArgument][Check][DataType]errNo[0x%016llx] data type[%s] is invalid",
+            HCCL_ERROR_CODE(HCCL_E_NOT_SUPPORT), GetDataTypeEnumStr(dataType).c_str());
+        return HCCL_E_NOT_SUPPORT;
+    }
+} // namespace
+
 HcclResult CheckDataType(const HcclDataType dataType, bool needReduce, bool isReduceScatter)
 {
     const std::vector<std::string> infoTitle({"ccl_op", "value", "parameter", "expect"});
@@ -4602,28 +4618,37 @@ HcclResult CheckDataType(const HcclDataType dataType, bool needReduce, bool isRe
         if (isReduceScatter && dataType == HCCL_DATA_TYPE_HIF8) {
             return HCCL_SUCCESS;
         }
-        if (notValid || REDUCE_UNSUPPORTED.find(dataType) != REDUCE_UNSUPPORTED.end()) {
+        // 非法枚举值按 E_NOT_SUPPORT 拦截（与 AlltoAll 系列入口语义对齐）
+        if (notValid) {
+            return ReportInvalidDataType(dataType, needReduce);
+        }
+        // 合法但 reduce 场景不支持的类型返回 E_NOT_SUPPORT
+        if (REDUCE_UNSUPPORTED.find(dataType) != REDUCE_UNSUPPORTED.end()) {
             RPT_INPUT_ERR(
                 true, "EI0003", infoTitle,
                 std::vector<std::string>(
                     {"CheckDataType", GetDataTypeEnumStr(dataType), "dataType", GetSupportDataType(needReduce)}));
             HCCL_ERROR(
-                "[TaskExecStage][InvalidArgument][Check][DataType]errNo[0x%016llx] "
+                "[TaskExecStage][NotSupport][Check][DataType]errNo[0x%016llx] "
                 "data type[%s] not supported, support range=[%s]",
                 HCCL_ERROR_CODE(HCCL_E_NOT_SUPPORT), GetDataTypeEnumStr(dataType).c_str(),
                 GetSupportDataType(needReduce).c_str());
             return HCCL_E_NOT_SUPPORT;
         }
     } else {
-        // 非reduce场景不支持INT128
-        if (notValid || dataType == HCCL_DATA_TYPE_INT128) {
+        // 非法枚举值按 E_NOT_SUPPORT 拦截（与 AlltoAll 系列入口语义对齐）
+        if (notValid) {
+            return ReportInvalidDataType(dataType, needReduce);
+        }
+        // 非reduce场景不支持INT128：合法但不支持的类型返回 E_NOT_SUPPORT
+        if (dataType == HCCL_DATA_TYPE_INT128) {
             RPT_INPUT_ERR(
                 true, "EI0003", infoTitle,
                 std::vector<std::string>(
                     {"CheckDataType", GetDataTypeEnumStr(dataType), "dataType",
                      GetSupportDataType(needReduce).c_str()}));
             HCCL_ERROR(
-                "[TaskExecStage][InvalidArgument][Check][DataType]errNo[0x%016llx] "
+                "[TaskExecStage][NotSupport][Check][DataType]errNo[0x%016llx] "
                 "data type[%s] not supported, support range=[%s]",
                 HCCL_ERROR_CODE(HCCL_E_NOT_SUPPORT), GetDataTypeEnumStr(dataType).c_str(),
                 GetSupportDataType(needReduce).c_str());
@@ -4664,6 +4689,14 @@ HcclResult CheckReduceOp(const HcclDataType dataType, const HcclReduceOp op)
         = {HCCL_DATA_TYPE_INT8, HCCL_DATA_TYPE_INT32, HCCL_DATA_TYPE_INT64, HCCL_DATA_TYPE_UINT64,
            HCCL_DATA_TYPE_FP16, HCCL_DATA_TYPE_FP32,  HCCL_DATA_TYPE_FP64};
     const std::vector<std::string> infoTitle({"ccl_op", "value", "parameter", "expect"});
+    // 非法op(含RESERVED)须集合判定拦截, 否则会被当作SUM执行; 统一E_NOT_SUPPORT与dataType口径一致
+    CHK_PRT_RET(
+        op < HCCL_REDUCE_SUM || op > HCCL_REDUCE_MIN || op == HCCL_REDUCE_RESERVED,
+        HCCL_ERROR(
+            "[TaskExecStage][NotSupport][Check][ReduceOp]errNo[0x%016llx] reduce op[%s] is invalid, "
+            "valid range=[sum, prod, max, min]",
+            HCOM_ERROR_CODE(HCCL_E_NOT_SUPPORT), GetReduceOpEnumStr(op).c_str()),
+        HCCL_E_NOT_SUPPORT);
     if (op == HcclReduceOp::HCCL_REDUCE_PROD) {
         if (std::find(prodSupportList.begin(), prodSupportList.end(), dataType) == prodSupportList.end()) {
             RPT_INPUT_ERR(
@@ -4671,7 +4704,7 @@ HcclResult CheckReduceOp(const HcclDataType dataType, const HcclReduceOp op)
                 std::vector<std::string>(
                     {"CheckReduceDataType", GetDataTypeEnumStr(dataType), "dataType", GetReduceProdSupportDataType()}));
             HCCL_ERROR(
-                "[TaskExecStage][InvalidArgument][Check][ReduceOp][DataType]errNo[0x%016llx] "
+                "[TaskExecStage][NotSupport][Check][ReduceOp][DataType]errNo[0x%016llx] "
                 "reduceop is [%s] data type[%s] not supported, support range=[%s]",
                 HCCL_ERROR_CODE(HCCL_E_NOT_SUPPORT), GetReduceOpEnumStr(op).c_str(),
                 GetDataTypeEnumStr(dataType).c_str(), GetReduceProdSupportDataType().c_str());

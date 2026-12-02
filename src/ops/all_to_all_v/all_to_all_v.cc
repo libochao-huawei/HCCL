@@ -296,6 +296,11 @@ HcclResult HcclAlltoAllVGraphMode(
     const string opTag = "AlltoAllV_" + string(commName);
     CHK_RET(HcclCheckTag(opTag.c_str()));
     CHK_RET(HcclCheckTag(tag));
+    // counts 非零时 buffer 不允许为空（与 HcclAlltoAllV 的 CheckBufNullptr 语义对齐）
+    CHK_RET(
+        CheckBufNullptr(reinterpret_cast<const u64*>(sendCounts), rankSize, sendBuf, std::string(__func__), "sendBuf"));
+    CHK_RET(
+        CheckBufNullptr(reinterpret_cast<const u64*>(recvCounts), rankSize, recvBuf, std::string(__func__), "recvBuf"));
 
     u64 maxSendRecvCount = 0;
     for (u64 i = 0; i < rankSize; i++) {
@@ -361,6 +366,9 @@ HcclResult HcclAlltoAllVCGraphMode(
     std::vector<u64> sdispls(rankSize, 0);
     std::vector<u64> rdispls(rankSize, 0);
     CHK_RET(ConvertAlltoAllVCParam(rankSize, userRank, sendCountMatrix, sendCounts, recvCounts, sdispls, rdispls));
+    // counts 非零时 buffer 不允许为空（与 HcclAlltoAllVC 的 CheckBufNullptr 语义对齐）
+    CHK_RET(CheckBufNullptr(sendCounts.data(), rankSize, sendBuf, std::string(__func__), "sendBuf"));
+    CHK_RET(CheckBufNullptr(recvCounts.data(), rankSize, recvBuf, std::string(__func__), "recvBuf"));
 
     CHK_RET_AND_PRINT_IDE(HcomCheckUserRank(rankSize, userRank), opTag.c_str());
     CHK_RET(CheckDataType(recvType, false));
@@ -490,6 +498,13 @@ HcclResult CheckAlltoAllInputPara(
         recvBuf == nullptr, "EI0003", std::vector<std::string>({"ccl_op", "value", "parameter", "expect"}),
         std::vector<std::string>({"HcclAlltoAll", "nullptr", "recvBuf", "non-null pointer"}));
     CHK_PTR_NULL(recvBuf);
+    // 非法枚举校验须先于语义性E_PARA检查, 否则异常dataType会被sendType!=recvType拦截; 同时拦截gap(13)/负值防越界
+    CHK_PRT_RET(
+        !IsValidHcclDataType(sendType) || !IsValidHcclDataType(recvType),
+        HCCL_ERROR(
+            "[HcclAlltoAll][Check][DataType]errNo[0x%016llx] sendType[%d] or recvType[%d] is invalid.",
+            HCOM_ERROR_CODE(HCCL_E_NOT_SUPPORT), static_cast<int>(sendType), static_cast<int>(recvType)),
+        HCCL_E_NOT_SUPPORT);
     CHK_PRT_RET(
         sendCount != recvCount,
         HCCL_ERROR("sendCount[%lu] and recvCount[%lu] are not equal, please check params", sendCount, recvCount),
@@ -510,12 +525,30 @@ HcclResult CheckAlltoAllInputPara(
             "[HcclAlltoAll] sendBuf and recvBuf cannot be the same, AlltoAll does not support in-place operation."),
         HCCL_E_PARA);
     CHK_PRT_RET(
-        sendType >= HCCL_DATA_TYPE_RESERVED || DATATYPE_SIZE_TABLE[sendType] == 0,
-        HCCL_ERROR("[HcclAlltoAll] sendType[%u] is not supported.", sendType), HCCL_E_PARA);
-    CHK_PRT_RET(
         sendCount > UINT64_MAX / DATATYPE_SIZE_TABLE[sendType],
         HCCL_ERROR("[HcclAlltoAll] sendSize overflow UINT64_MAX."), HCCL_E_PARA);
 
+    return HCCL_SUCCESS;
+}
+
+// AlltoAllV/VC 入口 dataType 校验: sendType/recvType 均须合法且被支持, 非法/不支持统一 E_NOT_SUPPORT
+HcclResult CheckAlltoAllVDataType(const HcclDataType sendType, const HcclDataType recvType, const char* opName)
+{
+    CHK_PRT_RET(
+        !IsValidHcclDataType(sendType) || !IsValidHcclDataType(recvType),
+        HCCL_ERROR(
+            "[%s][Check][DataType]errNo[0x%016llx] sendType[%d] or recvType[%d] is invalid.", opName,
+            HCOM_ERROR_CODE(HCCL_E_NOT_SUPPORT), static_cast<int>(sendType), static_cast<int>(recvType)),
+        HCCL_E_NOT_SUPPORT);
+    CHK_RET(CheckDataType(sendType, false));
+    CHK_RET(CheckDataType(recvType, false));
+    // 收发类型须一致(底层按单一类型解释收发 buffer), 与 AlltoAll 入口拦 E_PARA 语义对齐
+    CHK_PRT_RET(
+        sendType != recvType,
+        HCCL_ERROR(
+            "[%s] sendType[%s] and recvType[%s] are not equal, please check params", opName,
+            GetDataTypeEnumStr(sendType).c_str(), GetDataTypeEnumStr(recvType).c_str()),
+        HCCL_E_PARA);
     return HCCL_SUCCESS;
 }
 
@@ -553,6 +586,7 @@ HcclResult CheckAlltoAllVInputPara(
         HCCL_ERROR(
             "[HcclAlltoAllV] sendBuf and recvBuf cannot be the same, AlltoAllV does not support in-place operation."),
         HCCL_E_PARA);
+    CHK_RET(CheckAlltoAllVDataType(sendType, recvType, "HcclAlltoAllV"));
 
     return HCCL_SUCCESS;
 }
@@ -578,6 +612,7 @@ HcclResult CheckAlltoAllVCInputPara(
         HCCL_ERROR(
             "[HcclAlltoAllVC] sendBuf and recvBuf cannot be the same, AlltoAllVC does not support in-place operation."),
         HCCL_E_PARA);
+    CHK_RET(CheckAlltoAllVDataType(sendType, recvType, "HcclAlltoAllVC"));
 
     return HCCL_SUCCESS;
 }
