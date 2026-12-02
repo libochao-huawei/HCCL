@@ -685,8 +685,13 @@ REGISTER_EXEC_V2_MULTI(
     HcclCMDType::HCCL_CMD_SCATTER, AicpuScatterSequenceMeshConcurRHD, ScatterSequenceAicpu3LevelExecutor,
     TopoMatchTwoLevel, AicpuTempScatterMesh1DZAxisDetour, InsTempScatterRHD, InsTempScatterRHD);
 REGISTER_ALG_ATTRS(
-    AicpuScatterSequenceMeshConcurRHD, topo.minTopoLevelNum = 2; topo.maxTopoLevelNum = 2;
-    topo.supportLevel0Topos = LEVEL0_TOPO_MESH_1D;
+    AicpuScatterSequenceMeshConcurRHD, topo.supportLevel0Topos = LEVEL0_TOPO_MESH_1D;
+    // Level1Nhr flag 放行（attrs 层不走一刀切，移交 matcher 裁决）：Level0 GCD=1（对称
+    // 每 server 单卡，或非对称混合尺寸如 [1,2]）均置位；两条 GCD=1 路径对非 HOSTCPU 引擎
+    // 均被 TopoMatchTwoLevel 拒（对称 d0=1 走引擎门、非对称走 CalcLevel0Dim GCD 打平门）——
+    // 本变体实际兑现范围=Level1Nhr=false（GCD>=2）拓扑，Level1Nhr=true 拓扑的净效果仅是
+    // 出局位置后移至 CalcCostCoeff skip（软回退不挂作业）
+    topo.isSupportLevel1Nhr = true;
     topo.topoCustomCheck = [](const TopoInfoWithNetLayerDetails*) -> bool {
         return false;
     };);
@@ -695,8 +700,7 @@ REGISTER_EXEC_V2_MULTI(
     HcclCMDType::HCCL_CMD_SCATTER, AicpuScatterSequenceMeshConcurRHDRHD, ScatterSequenceAicpu3LevelExecutor,
     TopoMatchThreeLevel, AicpuTempScatterMesh1DZAxisDetour, InsTempScatterRHD, InsTempScatterRHD);
 REGISTER_ALG_ATTRS(
-    AicpuScatterSequenceMeshConcurRHDRHD, topo.minTopoLevelNum = 3; topo.maxTopoLevelNum = 3;
-    topo.supportLevel0Topos = LEVEL0_TOPO_MESH_1D;
+    AicpuScatterSequenceMeshConcurRHDRHD, topo.supportLevel0Topos = LEVEL0_TOPO_MESH_1D;
     topo.topoCustomCheck = [](const TopoInfoWithNetLayerDetails*) -> bool {
         return false;
     };);

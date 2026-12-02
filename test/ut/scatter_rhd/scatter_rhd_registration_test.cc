@@ -12,7 +12,9 @@
 // 链接 scatter_sequence_aicpu_executor_3level.cc，其静态注册把四条注册（NHR 二/三级 + RHD 二/三级）
 // 写入运行期单例（AlgAttrsRegistry / CollAlgExecRegistryV2），本文件按生产名查询真 attrs；
 // CheckAlgoMatchTopoWithReason（cost_model.cc）为选路过滤的真实缝隙：软策略（topoCustomCheck，
-// preferred-only 的默认排除机制）与硬 attrs（min/maxTopoLevelNum，层级不符的排除机制）均在此裁决。
+// preferred-only 的默认排除机制）与硬 attrs（supportLevel0Topos/isHostDpuOnly 形态引擎门）均在此
+// 裁决；RHD 四条注册的 min/maxTopoLevelNum 层级硬门已移除（真机 d0=1 层级塌缩适配），层级不符
+// 不再被 attrs 一刀切、移交 matcher（CalcCostCoeff/MatchTopo）裁决——NHR 注册仍保留层级硬门。
 // 配置→候选过滤层（UpdateCostModelWithAlgo）的 RHD 用例在 test/ut/common/alg_parse。
 #include <gtest/gtest.h>
 #include "alg_attrs_registry.h"
@@ -41,9 +43,11 @@ TEST(ScatterRhdRegistrationTest, AicpuRhdAttrsRegisteredFromProduction)
     ASSERT_NE(a2, nullptr);
     EXPECT_EQ(a2->opType, HcclCMDType::HCCL_CMD_SCATTER);
     EXPECT_EQ(a2->engine, OpExecuteConfig::AICPU_TS);
-    EXPECT_EQ(a2->topo.minTopoLevelNum, 2u);
-    EXPECT_EQ(a2->topo.maxTopoLevelNum, 2u);
+    // 层级硬门已移除（塌层适配），走默认 1/3——层级不符交 matcher 裁决
+    EXPECT_EQ(a2->topo.minTopoLevelNum, 1u);
+    EXPECT_EQ(a2->topo.maxTopoLevelNum, 3u);
     EXPECT_EQ(a2->topo.supportLevel0Topos, LEVEL0_TOPO_MESH_1D);
+    EXPECT_TRUE(a2->topo.isSupportLevel1Nhr); // Level1Nhr（GCD=1）拓扑准入开关（本PR核心位）
     ASSERT_NE(a2->topo.topoCustomCheck, nullptr);
     EXPECT_FALSE(a2->topo.topoCustomCheck(nullptr)); // preferred-only：软策略恒过滤
     EXPECT_EQ(a2->op.opCustomCheck, nullptr);        // 二级形态无 4GB 数据量门槛
@@ -52,7 +56,8 @@ TEST(ScatterRhdRegistrationTest, AicpuRhdAttrsRegisteredFromProduction)
     ASSERT_NE(a3, nullptr);
     EXPECT_EQ(a3->opType, HcclCMDType::HCCL_CMD_SCATTER);
     EXPECT_EQ(a3->engine, OpExecuteConfig::AICPU_TS);
-    EXPECT_EQ(a3->topo.minTopoLevelNum, 3u);
+    // 层级硬门已移除（塌层适配），走默认 1/3
+    EXPECT_EQ(a3->topo.minTopoLevelNum, 1u);
     EXPECT_EQ(a3->topo.maxTopoLevelNum, 3u);
     EXPECT_EQ(a3->topo.supportLevel0Topos, LEVEL0_TOPO_MESH_1D);
     ASSERT_NE(a3->topo.topoCustomCheck, nullptr);
@@ -90,21 +95,21 @@ TEST(ScatterRhdSelectionTest, ExplicitConfigSelectsRhdOnTwoLevelTopo)
     EXPECT_TRUE(CheckAlgoMatchTopoWithReason("AicpuScatterSequenceMeshConcurNHRNHR", &topo3, true).matched);
 }
 
-// 选路方向三：形态与拓扑层级不符被硬 attrs 排除（选路唯一候选被排除 →
-// SelectMinCost 空表 → HCCL_E_NOT_SUPPORT；本缝隙断言其过滤半边）；单级与 L0 形态不符同理
-TEST(ScatterRhdSelectionTest, LevelAndShapeMismatchRejected)
+// 选路方向三（层级硬门移除后）：层级不符不再被 attrs 一刀切（移交 matcher：
+// CalcCostCoeff/MatchTopo 按 d0/d1/physicalLevels 裁决），L0 形态不符仍被 supportLevel0Topos 排除
+TEST(ScatterRhdSelectionTest, LevelGateRemovedWhileShapeGateKept)
 {
     auto topo3 = MakeTopo(3, Level0Shape::MESH_1D);
     auto topo2 = MakeTopo(2, Level0Shape::MESH_1D);
     auto topo1 = MakeTopo(1, Level0Shape::MESH_1D);
-    // 三级拓扑配二级形态 → maxTopoLevelNum 过滤
-    EXPECT_FALSE(CheckAlgoMatchTopoWithReason("AicpuScatterSequenceMeshConcurRHD", &topo3, false).matched);
-    // 二级拓扑配三级形态 → minTopoLevelNum 过滤
-    EXPECT_FALSE(CheckAlgoMatchTopoWithReason("AicpuScatterSequenceMeshConcurRHDRHD", &topo2, false).matched);
+    // 三级拓扑配二级形态 → 放行（塌层：d0=1 三层拓扑二级形态可进，2x4x1 跨 pod ST 实证）
+    EXPECT_TRUE(CheckAlgoMatchTopoWithReason("AicpuScatterSequenceMeshConcurRHD", &topo3, false).matched);
+    // 二级拓扑配三级形态 → 放行（运行期 TopoMatchThreeLevel 裁决）
+    EXPECT_TRUE(CheckAlgoMatchTopoWithReason("AicpuScatterSequenceMeshConcurRHDRHD", &topo2, false).matched);
     // 三级注册在三级拓扑命中
     EXPECT_TRUE(CheckAlgoMatchTopoWithReason("AicpuScatterSequenceMeshConcurRHDRHD", &topo3, false).matched);
-    // 单级拓扑 → minTopoLevelNum=2 过滤（单级无 RHD）
-    EXPECT_FALSE(CheckAlgoMatchTopoWithReason("AicpuScatterSequenceMeshConcurRHD", &topo1, false).matched);
+    // 单级拓扑 → attrs 层放行（matcher 按 d1=1/层级不足裁决拒）
+    EXPECT_TRUE(CheckAlgoMatchTopoWithReason("AicpuScatterSequenceMeshConcurRHD", &topo1, false).matched);
     // L0 形态不符（MESH_1D_CLOS 不在 supportLevel0Topos=MESH_1D 内）→ 过滤（硬 attrs 形态门槛）
     auto topo2Clos = MakeTopo(2, Level0Shape::MESH_1D_CLOS);
     EXPECT_FALSE(CheckAlgoMatchTopoWithReason("AicpuScatterSequenceMeshConcurRHD", &topo2Clos, false).matched);
@@ -137,10 +142,12 @@ TEST(ScatterRhdRegistrationTest, DpuRhdAttrsRegisteredFromProduction)
     ASSERT_NE(d2, nullptr);
     EXPECT_EQ(d2->opType, HcclCMDType::HCCL_CMD_SCATTER);
     EXPECT_EQ(d2->engine, OpExecuteConfig::HOSTCPU);
-    EXPECT_EQ(d2->topo.minTopoLevelNum, 2u);
-    EXPECT_EQ(d2->topo.maxTopoLevelNum, 2u);
+    // 层级硬门已移除（塌层适配），走默认 1/3——d0=1 三层拓扑二级形态可进（2x4x1 ST 实证）
+    EXPECT_EQ(d2->topo.minTopoLevelNum, 1u);
+    EXPECT_EQ(d2->topo.maxTopoLevelNum, 3u);
     EXPECT_EQ(d2->topo.supportLevel0Topos, LEVEL0_TOPO_MESH_1D);
     EXPECT_TRUE(d2->topo.isHostDpuOnly);
+    EXPECT_TRUE(d2->topo.isSupportLevel1Nhr); // Level1Nhr（GCD=1）拓扑准入开关（本PR核心位）
     ASSERT_NE(d2->topo.topoCustomCheck, nullptr);
     EXPECT_FALSE(d2->topo.topoCustomCheck(nullptr)); // preferred-only
     EXPECT_EQ(d2->algoTypes.size(), 2u);
@@ -174,7 +181,8 @@ TEST(ScatterRhdRegistrationTest, DpuRhd3LevelAttrsRegisteredFromProduction)
     ASSERT_NE(d3, nullptr);
     EXPECT_EQ(d3->opType, HcclCMDType::HCCL_CMD_SCATTER);
     EXPECT_EQ(d3->engine, OpExecuteConfig::HOSTCPU);
-    EXPECT_EQ(d3->topo.minTopoLevelNum, 3u);
+    // 层级硬门已移除（塌层适配），走默认 1/3
+    EXPECT_EQ(d3->topo.minTopoLevelNum, 1u);
     EXPECT_EQ(d3->topo.maxTopoLevelNum, 3u);
     EXPECT_EQ(d3->topo.supportLevel0Topos, LEVEL0_TOPO_MESH_1D);
     EXPECT_TRUE(d3->topo.isHostDpuOnly);
@@ -187,7 +195,8 @@ TEST(ScatterRhdRegistrationTest, DpuRhd3LevelAttrsRegisteredFromProduction)
     EXPECT_EQ(d3->algoTypes[2], AlgoType::RHD);
 }
 
-// DPU 三级选路（真缝隙）：三级 host-DPU 形态命中；层级不符/形态不符/默认三方向被拒
+// DPU 三级选路（真缝隙）：三级 host-DPU 形态命中；层级门已移除（移交 matcher），
+// 形态不符/非 host-DPU/默认三方向仍被拒
 TEST(ScatterRhdSelectionTest, DpuRhd3LevelSelection)
 {
     auto topo3Dpu = MakeTopo(3, Level0Shape::MESH_1D, 8, true);
@@ -197,8 +206,8 @@ TEST(ScatterRhdSelectionTest, DpuRhd3LevelSelection)
     EXPECT_TRUE(CheckAlgoMatchTopoWithReason("DpuScatterSequenceMeshConcurRHDRHD", &topo3Dpu, false).matched);
     // 非 host-DPU 形态 → isHostDpuOnly 过滤
     EXPECT_FALSE(CheckAlgoMatchTopoWithReason("DpuScatterSequenceMeshConcurRHDRHD", &topo3NonDpu, false).matched);
-    // 二级拓扑配三级形态 → minTopoLevelNum 过滤（选路唯一候选被排除 → E_NOT_SUPPORT）
-    EXPECT_FALSE(CheckAlgoMatchTopoWithReason("DpuScatterSequenceMeshConcurRHDRHD", &topo2Dpu, false).matched);
+    // 二级拓扑配三级形态 → 层级硬门已移除放行（移交 matcher 裁决），isHostDpuOnly/形态门仍放行
+    EXPECT_TRUE(CheckAlgoMatchTopoWithReason("DpuScatterSequenceMeshConcurRHDRHD", &topo2Dpu, false).matched);
     // 未配置（默认选路软策略）→ topoCustomCheck 恒 false 被过滤
     EXPECT_FALSE(CheckAlgoMatchTopoWithReason("DpuScatterSequenceMeshConcurRHDRHD", &topo3Dpu, true).matched);
     // L0 形态不符（CLOS）→ supportLevel0Topos 过滤

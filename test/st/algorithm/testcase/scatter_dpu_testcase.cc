@@ -9,6 +9,7 @@
  */
 
 #include "scatter_testcase_common.h"
+#include "selected_algo_log_stub.h"
 
 class ST_SCATTER_DPU_TEST : public ::testing::Test {
 protected:
@@ -75,6 +76,8 @@ protected:
     void SetUp() override
     {
         ResetAlgEnvConfigInitState();
+        // 清空选路命中记录（防上一用例残留，见 ExpectAlgoHit）
+        ResetSelectedAlgoLog();
         setenv("HCCL_OP_EXPANSION_MODE", "AI_CPU", 1);
         setenv("ENABLE_HOSTDPU_FOR_LLT", "1", 1);
         setenv("HCCL_INDEPENDENT_OP", "1", 1);
@@ -135,6 +138,93 @@ TEST_F(ST_SCATTER_RHD_DPU_TEST, st_scatter_rhd_dpu_3level_2x6x2_root3_int32_smal
     RunScatterTest(3, topoMeta, 100, HcclDataType::HCCL_DATA_TYPE_INT32);
 }
 
+// DPU 三级 d1=1 退化拓扑 2x1x8（root=11 在 pod1）：中间层单实例（infos[1][0].size()==1）触发 skipLevel1_——
+// resReq1 跳过、channels[1] 留空、L1 模板不建、L1 scratch 乘子取 1，L0 直出 HCCL_BUFFER 交 L2 跨 pod；
+// 删 skipLevel2_ 后为仅存的层级退化路径，本轮重构后首个 ST 覆盖（对齐 all_gather DPU 三级 2x1x8）。
+// root 取非 0 pod，同时覆盖 L2 层内 root 换算与 root 在对端 pod 时的 L0 绕路
+TEST_F(ST_SCATTER_RHD_DPU_TEST, st_scatter_rhd_dpu_3level_2x1x8_root11_int32_small_data)
+{
+    TopoMeta topoMeta;
+    GenTopoMeta(topoMeta, 2, 1, 8);
+    setenv("HCCL_ALGO", "scatter:sequence{level0=meshconcur,level1=rhd,level2=rhd}", 1);
+    RunScatterTest(11, topoMeta, 100, HcclDataType::HCCL_DATA_TYPE_INT32);
+    ExpectAlgoHit("DpuScatterSequenceMeshConcurRHDRHD");
+}
+
+// DPU 二级 d0=1 2^N 主路径：4x1（每 server 单卡，框内无对端）——L0 绕路退化 root 本机
+// staging（PreCopy），全量经 L1 host DPU RHD（HOSTCPU 引擎，不受 matcher d0=1 门限限制）
+TEST_F(ST_SCATTER_RHD_DPU_TEST, st_scatter_rhd_dpu_2level_4x1_root0_int32_small_data)
+{
+    TopoMeta topoMeta;
+    GenTopoMeta(topoMeta, 1, 4, 1);
+    setenv("HCCL_ALGO", "scatter:sequence{level0=meshconcur,level1=rhd}", 1);
+    RunScatterTest(0, topoMeta, 100, HcclDataType::HCCL_DATA_TYPE_INT32);
+    ExpectAlgoHit("DpuScatterSequenceMeshConcurRHD");
+}
+
+// DPU 二级 d0=1 + root 非 0 槽位：4x1 root2——层内 root 换算（root/d0*d0 + myRank%d0）
+// 退化为恒等的口径验证
+TEST_F(ST_SCATTER_RHD_DPU_TEST, st_scatter_rhd_dpu_2level_4x1_root2_int32_small_data)
+{
+    TopoMeta topoMeta;
+    GenTopoMeta(topoMeta, 1, 4, 1);
+    setenv("HCCL_ALGO", "scatter:sequence{level0=meshconcur,level1=rhd}", 1);
+    RunScatterTest(2, topoMeta, 100, HcclDataType::HCCL_DATA_TYPE_INT32);
+    ExpectAlgoHit("DpuScatterSequenceMeshConcurRHD");
+}
+
+// DPU 二级 d0=1 d1=9（r=1）：9x1 root0——镜像 9x2 的非 2^N 建链回归（RHD ±2^k 外的
+// ±3 距离连接集，d1 同为 9）
+TEST_F(ST_SCATTER_RHD_DPU_TEST, st_scatter_rhd_dpu_2level_9x1_root0_int32_small_data)
+{
+    TopoMeta topoMeta;
+    GenTopoMeta(topoMeta, 1, 9, 1);
+    setenv("HCCL_ALGO", "scatter:sequence{level0=meshconcur,level1=rhd}", 1);
+    RunScatterTest(0, topoMeta, 100, HcclDataType::HCCL_DATA_TYPE_INT32);
+    ExpectAlgoHit("DpuScatterSequenceMeshConcurRHD");
+}
+
+// DPU 二级 d0=1 d1=5（r=1）+ root 非 0：5x1 root2 FP32——R=5（d1=5 同 5x2，仅 L0 塌缩）
+TEST_F(ST_SCATTER_RHD_DPU_TEST, st_scatter_rhd_dpu_2level_5x1_root2_fp32_small_data)
+{
+    TopoMeta topoMeta;
+    GenTopoMeta(topoMeta, 1, 5, 1);
+    setenv("HCCL_ALGO", "scatter:sequence{level0=meshconcur,level1=rhd}", 1);
+    RunScatterTest(2, topoMeta, 100, HcclDataType::HCCL_DATA_TYPE_FP32);
+    ExpectAlgoHit("DpuScatterSequenceMeshConcurRHD");
+}
+
+// DPU 二级 d0=1 d1=6（r=2）：6x1 root0 FP16——镜像 6x2 的配对式非 2^N
+TEST_F(ST_SCATTER_RHD_DPU_TEST, st_scatter_rhd_dpu_2level_6x1_root0_fp16_small_data)
+{
+    TopoMeta topoMeta;
+    GenTopoMeta(topoMeta, 1, 6, 1);
+    setenv("HCCL_ALGO", "scatter:sequence{level0=meshconcur,level1=rhd}", 1);
+    RunScatterTest(0, topoMeta, 100, HcclDataType::HCCL_DATA_TYPE_FP16);
+    ExpectAlgoHit("DpuScatterSequenceMeshConcurRHD");
+}
+
+// DPU 二级 d0=1 input immutable：6x1 root0 FP16——退化 L0 staging 不得改写用户 sendbuf
+TEST_F(ST_SCATTER_RHD_DPU_TEST, st_scatter_rhd_dpu_2level_6x1_root0_fp16_small_data_input_immutable)
+{
+    TopoMeta topoMeta;
+    GenTopoMeta(topoMeta, 1, 6, 1);
+    setenv("HCCL_ALGO", "scatter:sequence{level0=meshconcur,level1=rhd}", 1);
+    RunScatterTestInputImmutable(0, topoMeta, 100, HcclDataType::HCCL_DATA_TYPE_FP16);
+    ExpectAlgoHit("DpuScatterSequenceMeshConcurRHD");
+}
+
+// DPU 二级 d0=1 大数据多 loop：8x1 root6 INT8 400MB——R=8（d1=8 同 2x8 的 L1 域口径），loop 尾段 +
+// d0=1 下容量公式（除 d1、root staging=全量）
+TEST_F(ST_SCATTER_RHD_DPU_TEST, st_scatter_rhd_dpu_2level_8x1_root6_int8_big_data)
+{
+    TopoMeta topoMeta;
+    GenTopoMeta(topoMeta, 1, 8, 1);
+    setenv("HCCL_ALGO", "scatter:sequence{level0=meshconcur,level1=rhd}", 1);
+    RunScatterTest(6, topoMeta, 400 * 1024 * 1024, HcclDataType::HCCL_DATA_TYPE_INT8);
+    ExpectAlgoHit("DpuScatterSequenceMeshConcurRHD");
+}
+
 // DPU 二级大 p 多 loop：2x8，root6（大数据，loop 尾段）
 TEST_F(ST_SCATTER_RHD_DPU_TEST, st_scatter_rhd_dpu_2level_2x8_root6_int8_big_data)
 {
@@ -150,4 +240,28 @@ TEST_F(ST_SCATTER_RHD_DPU_TEST, st_scatter_rhd_dpu_2level_9x2_root0_int32_small_
     TopoMeta topoMeta{{{0, 1}, {0, 1}, {0, 1}, {0, 1}, {0, 1}, {0, 1}, {0, 1}, {0, 1}, {0, 1}}};
     setenv("HCCL_ALGO", "scatter:sequence{level0=meshconcur,level1=rhd}", 1);
     RunScatterTest(0, topoMeta, 100, HcclDataType::HCCL_DATA_TYPE_INT32);
+}
+
+// DPU 二级 d0=1 跨 pod：2x4x1（2 超节点 × 4 server × 1 rank，topoLevelNums=3）——二级层级
+// 硬门删除（max=2）后此拓扑首次可进二级匹配；二级分解 d0=1 → d1=8 横跨两 pod，L1 RHD ±2^k
+// 代表组 ±4 须直接为跨 pod 对端建 host 链（不经 L2）——单 pod 4x1~9x1 系列零覆盖的跨 pod
+// 路径首个 ST；选路命中经 ExpectAlgoHit 自证（防静默回退三级/默认算法）
+TEST_F(ST_SCATTER_RHD_DPU_TEST, st_scatter_rhd_dpu_2level_2x4x1_root0_int32_small_data)
+{
+    TopoMeta topoMeta;
+    GenTopoMeta(topoMeta, 2, 4, 1);
+    setenv("HCCL_ALGO", "scatter:sequence{level0=meshconcur,level1=rhd}", 1);
+    RunScatterTest(0, topoMeta, 100, HcclDataType::HCCL_DATA_TYPE_INT32);
+    ExpectAlgoHit("DpuScatterSequenceMeshConcurRHD");
+}
+
+// DPU 二级 d0=1 跨 pod + root 在对端 pod：2x4x1 root5（pod1）——L0 绕路退化 root 跨 pod
+// 读取与层内 root 换算恒等口径（镜像单 pod 4x1 root2）
+TEST_F(ST_SCATTER_RHD_DPU_TEST, st_scatter_rhd_dpu_2level_2x4x1_root5_int32_small_data)
+{
+    TopoMeta topoMeta;
+    GenTopoMeta(topoMeta, 2, 4, 1);
+    setenv("HCCL_ALGO", "scatter:sequence{level0=meshconcur,level1=rhd}", 1);
+    RunScatterTest(5, topoMeta, 100, HcclDataType::HCCL_DATA_TYPE_INT32);
+    ExpectAlgoHit("DpuScatterSequenceMeshConcurRHD");
 }

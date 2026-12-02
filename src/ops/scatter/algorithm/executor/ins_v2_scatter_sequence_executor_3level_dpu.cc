@@ -45,27 +45,21 @@ InsV2ScatterSequenceExecutor3LevelDpu<AlgTopoMatch, InsAlgTemplate0, InsAlgTempl
     dataCount_ = param.DataDes.count;
     dataSize_ = dataCount_ * dataTypeSize_;
 
-    if (algHierarchyInfo.infos.empty() || algHierarchyInfo.infos.size() < TOPO_LEVEL_NUM_2
-        || algHierarchyInfo.infos[0].empty() || algHierarchyInfo.infos[1].empty()
-        || algHierarchyInfo.infos[0][0].empty() || algHierarchyInfo.infos[1][0].empty()) {
+    // 本 executor 仅有三级注册（TopoMatchThreeLevel 恒填 3 级 infos），层级数不足直接报错
+    if (algHierarchyInfo.infos.empty() || algHierarchyInfo.infos.size() < TOPO_LEVEL_NUM_3
+        || algHierarchyInfo.infos[0].empty() || algHierarchyInfo.infos[1].empty() || algHierarchyInfo.infos[2].empty()
+        || algHierarchyInfo.infos[0][0].empty() || algHierarchyInfo.infos[1][0].empty()
+        || algHierarchyInfo.infos[2][0].empty()) {
         HCCL_ERROR("[InsV2ScatterSequenceExecutor3LevelDpu][CalcRes] algHierarchyInfo.infos is invalid.");
         return HCCL_E_PARA;
     }
     skipLevel1_ = (algHierarchyInfo.infos[1][0].size() == 1);
-    skipLevel2_ = (algHierarchyInfo.infos.size() == TOPO_LEVEL_NUM_2);
-    // 三级形态下 infos[2] 同样防御（对齐 Orchestrate 侧与 aicpu 兄弟对 infos[0]/[1] 的口径）
-    if (!skipLevel2_ && (algHierarchyInfo.infos[2].empty() || algHierarchyInfo.infos[2][0].empty())) {
-        HCCL_ERROR("[InsV2ScatterSequenceExecutor3LevelDpu][CalcRes] algHierarchyInfo.infos[2] is invalid.");
-        return HCCL_E_PARA;
-    }
     std::shared_ptr<InsAlgTemplate0> tempAlgLevel0
         = std::make_shared<InsAlgTemplate0>(param, myRank_, algHierarchyInfo.infos[0]);
     std::shared_ptr<InsAlgTemplate1> tempAlgLevel1
         = std::make_shared<InsAlgTemplate1>(param, myRank_, algHierarchyInfo.infos[1]);
-    std::shared_ptr<InsAlgTemplate2> tempAlgLevel2;
-    if (!skipLevel2_) {
-        tempAlgLevel2 = std::make_shared<InsAlgTemplate2>(param, myRank_, algHierarchyInfo.infos[2]);
-    }
+    std::shared_ptr<InsAlgTemplate2> tempAlgLevel2
+        = std::make_shared<InsAlgTemplate2>(param, myRank_, algHierarchyInfo.infos[2]);
 
     AlgResourceRequest resReq0;
     AlgResourceRequest resReq1;
@@ -78,21 +72,13 @@ InsV2ScatterSequenceExecutor3LevelDpu<AlgTopoMatch, InsAlgTemplate0, InsAlgTempl
     } else {
         CHK_RET(tempAlgLevel1->CalcRes(comm, param, topoInfo, resReq1));
     }
-    if (skipLevel2_) {
-        HCCL_INFO(
-            "[InsV2ScatterSequenceExecutor3LevelDpu][CalcRes] myRank[%u] level2 rankSize is 1, skip level2 CalcRes",
-            myRank_);
-    } else {
-        CHK_RET(tempAlgLevel2->CalcRes(comm, param, topoInfo, resReq2));
-    }
+    CHK_RET(tempAlgLevel2->CalcRes(comm, param, topoInfo, resReq2));
 
     auto maxThreadNum = resReq0.slaveThreadNum;
     if (!skipLevel1_) {
         maxThreadNum = std::max(maxThreadNum, resReq1.slaveThreadNum);
     }
-    if (!skipLevel2_) {
-        maxThreadNum = std::max(maxThreadNum, resReq2.slaveThreadNum);
-    }
+    maxThreadNum = std::max(maxThreadNum, resReq2.slaveThreadNum);
     resourceRequest.slaveThreadNum = maxThreadNum;
     resourceRequest.notifyNumPerThread.clear();
     resourceRequest.notifyNumPerThread.resize(resourceRequest.slaveThreadNum);
@@ -105,7 +91,7 @@ InsV2ScatterSequenceExecutor3LevelDpu<AlgTopoMatch, InsAlgTemplate0, InsAlgTempl
             resourceRequest.notifyNumPerThread[i]
                 = std::max(resourceRequest.notifyNumPerThread[i], resReq1.notifyNumPerThread[i]);
         }
-        if (!skipLevel2_ && i < resReq2.notifyNumPerThread.size()) {
+        if (i < resReq2.notifyNumPerThread.size()) {
             resourceRequest.notifyNumPerThread[i]
                 = std::max(resourceRequest.notifyNumPerThread[i], resReq2.notifyNumPerThread[i]);
         }
@@ -114,13 +100,10 @@ InsV2ScatterSequenceExecutor3LevelDpu<AlgTopoMatch, InsAlgTemplate0, InsAlgTempl
     if (!skipLevel1_) {
         maxNotifyNum = std::max(maxNotifyNum, resReq1.notifyNumOnMainThread);
     }
-    if (!skipLevel2_) {
-        maxNotifyNum = std::max(maxNotifyNum, resReq2.notifyNumOnMainThread);
-    }
+    maxNotifyNum = std::max(maxNotifyNum, resReq2.notifyNumOnMainThread);
     resourceRequest.notifyNumOnMainThread = maxNotifyNum;
     resourceRequest.channels.resize(TOPO_LEVEL_NUM_3);
-    if (resReq0.channels.empty() || (!skipLevel1_ && resReq1.channels.empty())
-        || (!skipLevel2_ && resReq2.channels.empty())) {
+    if (resReq0.channels.empty() || (!skipLevel1_ && resReq1.channels.empty()) || resReq2.channels.empty()) {
         HCCL_ERROR(
             "[InsV2ScatterSequenceExecutor3LevelDpu][CalcRes] myRank[%u] channels empty, level0[%zu] level1[%zu] "
             "level2[%zu]",
@@ -131,9 +114,7 @@ InsV2ScatterSequenceExecutor3LevelDpu<AlgTopoMatch, InsAlgTemplate0, InsAlgTempl
     if (!skipLevel1_) {
         resourceRequest.channels[1] = resReq1.channels[0];
     }
-    if (!skipLevel2_) {
-        resourceRequest.channels[2] = resReq2.channels[0];
-    }
+    resourceRequest.channels[2] = resReq2.channels[0];
     return HCCL_SUCCESS;
 }
 
@@ -151,9 +132,11 @@ InsV2ScatterSequenceExecutor3LevelDpu<AlgTopoMatch, InsAlgTemplate0, InsAlgTempl
     algHierarchyInfo_ = resCtx.algHierarchyInfo;
     threads_ = resCtx.threads;
 
-    if (algHierarchyInfo_.infos.size() < TOPO_LEVEL_NUM_2 || algHierarchyInfo_.infos[0].empty()
-        || algHierarchyInfo_.infos[1].empty() || algHierarchyInfo_.infos[0][0].empty()
-        || algHierarchyInfo_.infos[1][0].empty()) {
+    // 本 executor 仅有三级注册（TopoMatchThreeLevel 恒填 3 级 infos），层级数不足直接报错
+    if (algHierarchyInfo_.infos.size() < TOPO_LEVEL_NUM_3 || algHierarchyInfo_.infos[0].empty()
+        || algHierarchyInfo_.infos[1].empty() || algHierarchyInfo_.infos[2].empty()
+        || algHierarchyInfo_.infos[0][0].empty() || algHierarchyInfo_.infos[1][0].empty()
+        || algHierarchyInfo_.infos[2][0].empty()) {
         HCCL_ERROR("[InsV2ScatterSequenceExecutor3LevelDpu][Orchestrate] invalid algHierarchyInfo infos.");
         return HCCL_E_PARA;
     }
@@ -161,12 +144,7 @@ InsV2ScatterSequenceExecutor3LevelDpu<AlgTopoMatch, InsAlgTemplate0, InsAlgTempl
     rankSizeLevel1_ = algHierarchyInfo_.infos[1][0].size();
 
     skipLevel1_ = (rankSizeLevel1_ == 1);
-    skipLevel2_ = (algHierarchyInfo_.infos.size() == TOPO_LEVEL_NUM_2);
-    if (skipLevel2_) {
-        rankSizeLevel2_ = 1;
-    } else {
-        rankSizeLevel2_ = algHierarchyInfo_.infos[2][0].size();
-    }
+    rankSizeLevel2_ = algHierarchyInfo_.infos[2][0].size();
     CHK_RET(RestoreChannelMap(resCtx, remoteRankToChannelInfo_));
     HcclResult ret = OrchestrateLoop(param, resCtx);
     CHK_PRT_RET(
@@ -217,7 +195,7 @@ void InsV2ScatterSequenceExecutor3LevelDpu<AlgTopoMatch, InsAlgTemplate0, InsAlg
 {
     tempAlgParamsInter.count = currDataCount;
     tempAlgParamsInter.buffInfo.inBuffBaseOff = 0;
-    tempAlgParamsInter.buffInfo.outBuffBaseOff = skipLevel2_ ? processedDataCount * dataTypeSize_ : 0;
+    tempAlgParamsInter.buffInfo.outBuffBaseOff = 0;
     tempAlgParamsInter.buffInfo.hcclBuffBaseOff = 0;
 
     tempAlgParamsInter.sliceSize = currDataCount * dataTypeSize_;
@@ -324,10 +302,6 @@ InsV2ScatterSequenceExecutor3LevelDpu<AlgTopoMatch, InsAlgTemplate0, InsAlgTempl
     tempAlgParamsLevel0.buffInfo.inputPtr = param.inputPtr;
     tempAlgParamsLevel0.buffInfo.outputPtr = resCtx.cclMem.addr;
     tempAlgParamsLevel0.buffInfo.hcclBuff = resCtx.cclMem;
-    if (skipLevel1_ && skipLevel2_) {
-        tempAlgParamsLevel0.buffInfo.outBuffType = BufferType::OUTPUT;
-        tempAlgParamsLevel0.buffInfo.outputPtr = param.outputPtr;
-    }
 
     std::shared_ptr<InsAlgTemplate0> algTemplateLevel0
         = std::make_shared<InsAlgTemplate0>(param, myRank_, algHierarchyInfo_.infos[0]);
@@ -340,13 +314,8 @@ InsV2ScatterSequenceExecutor3LevelDpu<AlgTopoMatch, InsAlgTemplate0, InsAlgTempl
     tempAlgParamsLevel1.buffInfo.hcclBuffType = BufferType::HCCL_BUFFER;
     tempAlgParamsLevel1.buffInfo.inputPtr = resCtx.cclMem.addr;
     tempAlgParamsLevel1.buffInfo.hcclBuff = resCtx.cclMem;
-    if (skipLevel2_) {
-        tempAlgParamsLevel1.buffInfo.outBuffType = BufferType::OUTPUT;
-        tempAlgParamsLevel1.buffInfo.outputPtr = param.outputPtr;
-    } else {
-        tempAlgParamsLevel1.buffInfo.outBuffType = BufferType::HCCL_BUFFER;
-        tempAlgParamsLevel1.buffInfo.outputPtr = resCtx.cclMem.addr;
-    }
+    tempAlgParamsLevel1.buffInfo.outBuffType = BufferType::HCCL_BUFFER;
+    tempAlgParamsLevel1.buffInfo.outputPtr = resCtx.cclMem.addr;
 
     std::shared_ptr<InsAlgTemplate1> algTemplateLevel1 = nullptr;
     if (!skipLevel1_) {
@@ -364,19 +333,17 @@ InsV2ScatterSequenceExecutor3LevelDpu<AlgTopoMatch, InsAlgTemplate0, InsAlgTempl
     tempAlgParamsLevel2.buffInfo.outputPtr = param.outputPtr;
     tempAlgParamsLevel2.buffInfo.hcclBuff = resCtx.cclMem;
 
-    std::shared_ptr<InsAlgTemplate2> algTemplateLevel2 = nullptr;
-    if (!skipLevel2_) {
-        algTemplateLevel2 = std::make_shared<InsAlgTemplate2>(param, myRank_, algHierarchyInfo_.infos[2]);
-        // 层内 root：root 所在 pod 的同位卡（发起跨超节点 scatter）
-        algTemplateLevel2->SetRoot(param.root / podSize * podSize + myRank_ % podSize);
-        CHK_RET(algTemplateLevel2->SetchannelsPerRank(remoteRankToChannelInfo_[2]));
-    }
+    std::shared_ptr<InsAlgTemplate2> algTemplateLevel2
+        = std::make_shared<InsAlgTemplate2>(param, myRank_, algHierarchyInfo_.infos[2]);
+    // 层内 root：root 所在 pod 的同位卡（发起跨超节点 scatter）
+    algTemplateLevel2->SetRoot(param.root / podSize * podSize + myRank_ % podSize);
+    CHK_RET(algTemplateLevel2->SetchannelsPerRank(remoteRankToChannelInfo_[2]));
 
     u32 templateScratchMultiplier0 = algTemplateLevel0->CalcScratchMultiple(BufferType::INPUT, BufferType::HCCL_BUFFER);
     u32 templateScratchMultiplier1
         = skipLevel1_ ? 1 : algTemplateLevel1->CalcScratchMultiple(BufferType::HCCL_BUFFER, BufferType::HCCL_BUFFER);
     u32 templateScratchMultiplier2
-        = skipLevel2_ ? 1 : algTemplateLevel2->CalcScratchMultiple(BufferType::HCCL_BUFFER, BufferType::OUTPUT);
+        = algTemplateLevel2->CalcScratchMultiple(BufferType::HCCL_BUFFER, BufferType::OUTPUT);
     u32 templateScratchMultiplier
         = templateScratchMultiplier0 * templateScratchMultiplier1 * templateScratchMultiplier2;
 
@@ -387,9 +354,7 @@ InsV2ScatterSequenceExecutor3LevelDpu<AlgTopoMatch, InsAlgTemplate0, InsAlgTempl
         CHK_RET(GenTempResource(resCtx, 1, algTemplateLevel1, templateResource1));
     }
     TemplateResource templateResource2;
-    if (!skipLevel2_) {
-        CHK_RET(GenTempResource(resCtx, 2, algTemplateLevel2, templateResource2));
-    }
+    CHK_RET(GenTempResource(resCtx, 2, algTemplateLevel2, templateResource2));
 
     if (templateScratchMultiplier == 0) {
         HCCL_ERROR(
@@ -422,14 +387,12 @@ InsV2ScatterSequenceExecutor3LevelDpu<AlgTopoMatch, InsAlgTemplate0, InsAlgTempl
             // 不经 DPURunInfo 序列化——无需 tempAlgParams.root
             CHK_RET(algTemplateLevel1->KernelRun(param, tempAlgParamsLevel1, templateResource1));
         }
-        if (!skipLevel2_) {
-            GenInterTemplateParams2(tempAlgParamsLevel2, processedDataCount, currDataCount, loop);
-            // 仅 L2 DPU 模板经 DPURunInfo 序列化需要 tempAlgParams.root（device 侧 KernelRun 内
-            // SetRoot(tempAlgParams.root) 消费；漏填时 device 侧恒用默认 0，跨 pod 的 rootAlgRank
-            // 与 σ 置换全部错位）：L2 = root 所在 pod 的同位卡
-            tempAlgParamsLevel2.root = param.root / podSize * podSize + myRank_ % podSize;
-            CHK_RET(algTemplateLevel2->KernelRun(param, tempAlgParamsLevel2, templateResource2));
-        }
+        GenInterTemplateParams2(tempAlgParamsLevel2, processedDataCount, currDataCount, loop);
+        // 仅 L2 DPU 模板经 DPURunInfo 序列化需要 tempAlgParams.root（device 侧 KernelRun 内
+        // SetRoot(tempAlgParams.root) 消费；漏填时 device 侧恒用默认 0，跨 pod 的 rootAlgRank
+        // 与 σ 置换全部错位）：L2 = root 所在 pod 的同位卡
+        tempAlgParamsLevel2.root = param.root / podSize * podSize + myRank_ % podSize;
+        CHK_RET(algTemplateLevel2->KernelRun(param, tempAlgParamsLevel2, templateResource2));
         processedDataCount += currDataCount;
     }
     return HCCL_SUCCESS;
@@ -492,8 +455,7 @@ REGISTER_EXEC_V2_MULTI(
     HcclCMDType::HCCL_CMD_SCATTER, DpuScatterSequenceMeshConcurRHDRHD, InsV2ScatterSequenceExecutor3LevelDpu,
     TopoMatchThreeLevel, AicpuTempScatterMesh1DZAxisDetour, InsTempScatterRHD, InsTempScatterRhdDpuInterNode);
 REGISTER_ALG_ATTRS(
-    DpuScatterSequenceMeshConcurRHDRHD, topo.minTopoLevelNum = TOPO_LEVEL_NUM_3;
-    topo.maxTopoLevelNum = TOPO_LEVEL_NUM_3; topo.isHostDpuOnly = true; topo.supportLevel0Topos = LEVEL0_TOPO_MESH_1D;
+    DpuScatterSequenceMeshConcurRHDRHD, topo.isHostDpuOnly = true; topo.supportLevel0Topos = LEVEL0_TOPO_MESH_1D;
     topo.topoCustomCheck = [](const TopoInfoWithNetLayerDetails*) -> bool {
         return false;
     };);

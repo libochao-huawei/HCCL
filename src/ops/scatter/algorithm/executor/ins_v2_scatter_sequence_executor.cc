@@ -364,7 +364,10 @@ REGISTER_EXECUTOR_BY_TWO_TEMPS(
     HcclCMDType::HCCL_CMD_SCATTER, DpuScatterSequenceMeshConcurRHD, InsV2ScatterSequenceExecutor, TopoMatchTwoLevel,
     AicpuTempScatterMesh1DZAxisDetour, InsTempScatterRhdDpuInterNode);
 REGISTER_ALG_ATTRS(
-    DpuScatterSequenceMeshConcurRHD, topo.minTopoLevelNum = 2; topo.maxTopoLevelNum = 2; topo.isHostDpuOnly = true;
+    DpuScatterSequenceMeshConcurRHD, topo.isHostDpuOnly = true;
+    // d0=1（Level0 GCD=1 → topo.Level1Nhr=true）放行：L0 绕路退化 root 本机 staging，
+    // L1 RHD 自建 ±2^k 对端连接集、不假设 L1 mesh 形态
+    topo.isSupportLevel1Nhr = true;
     topo.supportLevel0Topos = LEVEL0_TOPO_MESH_1D;
     topo.topoCustomCheck = [](const TopoInfoWithNetLayerDetails*) -> bool {
         return false;

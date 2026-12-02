@@ -67,7 +67,6 @@ protected:
     uint32_t rankSizeLevel1_{0};
     uint32_t rankSizeLevel2_{0};
     bool skipLevel1_{false};
-    bool skipLevel2_{false};
 
     AlgHierarchyInfoForAllLevel algHierarchyInfo_;
     std::vector<ThreadHandle> threads_;
