@@ -157,10 +157,10 @@ SelectorStatus AlltoAllVAutoSelector::SelectAivAlgo(
     HCCL_DEBUG("[AlltoAllVAutoSelector][%s] start, topoInfo levelNum[%u]", __func__, topoInfo->topoLevelNums);
     (void)configAlgMap;
 
-    if (topoInfo->userRankSize > MAX_RANK_SIZE_V_LARGE) {
+    if (topoInfo->userRankSize > AIV_ALLTOALLV_MAX_RANK_SIZE) {
         HCCL_AIV_NOT_MATCH_LOG(
             opParam, HCCL_DEBUG, "[AlltoAllVAutoSelector][%s] rankSize[%u] larger than [%u]", __func__,
-            topoInfo->userRankSize, MAX_RANK_SIZE_V_LARGE);
+            topoInfo->userRankSize, AIV_ALLTOALLV_MAX_RANK_SIZE);
         return SelectorStatus::NOT_MATCH;
     }
 

@@ -14,10 +14,10 @@
 #include "aiv_urma_comm_base.h"
 #if (ASC_DEVKIT_VERSION_NUM >= 90200000) && (HCOMM_VERSION_NUM >= 90200000)
 
-template <typename T>
+template <typename T, typename ExtraArgsT = ExtraArgs>
 class AivUrmaAllToAllVMesh1D : public AivUrmaCommBase {
 public:
-    __aicore__ inline void Process(ExtraArgs& extraArgs)
+    __aicore__ inline void Process(ExtraArgsT& extraArgs)
     {
         dataTypeSize_ = sizeof(T);
         extraArgs_ = &extraArgs;
@@ -46,7 +46,7 @@ public:
 
 private:
     uint64_t dataTypeSize_{0};
-    ExtraArgs* extraArgs_{nullptr};
+    ExtraArgsT* extraArgs_{nullptr};
     // 本轮对端(global rank), 数量上限为 GROUP_SIZE
     uint32_t roundPeers_[AIV_URMA_ALLTOALLV_GROUP_SIZE];
     uint32_t roundPeerCount_{0};
@@ -267,10 +267,10 @@ private:
     }
 };
 
-template <typename T>
-__aicore__ inline void AivUrmaAllToAllVV2Mesh1D(KERNEL_ARGS_DEF, ExtraArgs& extraArgs)
+template <typename T, typename ExtraArgsT = ExtraArgs>
+__aicore__ inline void AivUrmaAllToAllVV2Mesh1D(KERNEL_ARGS_DEF, ExtraArgsT& extraArgs)
 {
-    AivUrmaAllToAllVMesh1D<T> kernel;
+    AivUrmaAllToAllVMesh1D<T, ExtraArgsT> kernel;
     kernel.Init(KERNEL_CLASS_INIT, subCommRankLevel, level0ChannelNumPerRank);
     kernel.Process(extraArgs);
 }

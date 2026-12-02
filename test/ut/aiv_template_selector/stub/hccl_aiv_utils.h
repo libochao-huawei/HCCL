@@ -17,6 +17,9 @@ namespace ops_hccl {
 constexpr u32 MAX_RANK_SIZE_V = 256;
 constexpr u32 MAX_RANK_SIZE_V_LARGE = 768;
 constexpr u32 AIV_URMA_ALLTOALLV_GROUP_SIZE = 16U;
+constexpr u32 AIV_URMA_ALLTOALLV_LARGE_BY_PTR_THRESHOLD = 128U;
+constexpr u32 AIV_ALLTOALLV_MAX_RANK_SIZE = 1024;
+constexpr u32 AIV_ALLTOALLV_LARGE_BY_PTR_THRESHOLD = MAX_RANK_SIZE_V_LARGE;
 
 enum class KernelArgsType { ARGS_TYPE_SERVER, ARGS_TYPE_TWO_SHOT, ARGS_TYPE_URMA, ARGS_TYPE_LARGE_RANK };
 
@@ -51,6 +54,11 @@ struct AivOpArgs {
     void* stream = nullptr;
     HcclComm hcclComm = nullptr;
     bool isOpBase = false;
+    bool isGeGraphMode = false;
+    const u64* sendCountsPtr = nullptr;
+    const u64* sendDisplsPtr = nullptr;
+    const u64* recvCountsPtr = nullptr;
+    const u64* recvDisplsPtr = nullptr;
     u32 numBlocks = 0;
     u64 inputSliceStride = 0;
     u64 outputSliceStride = 0;

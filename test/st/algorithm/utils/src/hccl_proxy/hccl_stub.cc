@@ -1096,6 +1096,8 @@ bool HcommIsSupportHcommChannelNotifyWaitOnThreadWithDefaultTimeout() { return f
 
 bool HcommIsSupportHcommChannelNotifyWaitWithDefaultTimeout() { return false; }
 
+bool HcommIsSupportHcclStuckDetectGetCounterAddr() { return false; }
+
 #ifdef __cplusplus
 }
 #endif // __cplusplus

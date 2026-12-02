@@ -20,6 +20,9 @@
 #include <deque>
 #include <sstream>
 #include <algorithm>
+#include <map>
+#include <memory>
+#include <cstdlib>
 #include "rt_external.h"
 #include "adapter_acl.h"
 #include "hccl_aiv_utils.h"
@@ -28,6 +31,7 @@
 #include "config_log.h"
 #include "dlsym_common.h"
 #include "dlhcomm_function.h"
+#include "hccl/hccl_res.h"
 #include "adapter_error_manager_pub.h"
 #include "stuck_detect_counter_helper.h"
 #include "aiv_stuck_counter_util.h"
@@ -670,6 +674,43 @@ struct AivExtraKernelArgsDef {
 using AivExtraKernelArgs = AivExtraKernelArgsDef<ExtraArgs>;
 using AivExtraKernelArgsLarge = AivExtraKernelArgsDef<ExtraArgsLarge>;
 
+// AllToAllV混合传参launch包: 公共标量段与KERNEL_ARGS_DEF逐字段一致, 尾部以表指针替代内嵌数组
+// (不走Def模板: 其ctor会值拷整表, 与单指针签名不符)。表布局见AivArgsSlot处注释。
+struct AivExtraKernelArgsLargeByPtr {
+    const void* buffersIn; // 注册的CCLIN地址，所有卡可访问
+    u64 input;
+    u64 output;
+    u32 rank;
+    u32 sendRecvRemoteRank;
+    u32 rankSize;
+    u64 len;
+    u32 dataType;
+    u32 reduceOp;
+    u32 root;
+    u32 tag; // 第几次调用，定时重置成1
+    u64 inputSliceStride;
+    u64 outputSliceStride;
+    u64 repeatNum;
+    u64 inputRepeatStride;
+    u64 outputRepeatStride;
+    u32 numBlocks;
+    bool isOpBase;
+    // 跨层同义：OpParam counter*Addr（AICPU）、CCU stuck*Addr
+    const void* headCountMem;
+    const void* tailCountMem;
+    const void* addOneMem;
+    u32 counterMemSize;
+    alignas(sizeof(u32)) bool isEnableCounter;
+    alignas(sizeof(u32)) bool isWrite;
+    u32 subCommRankLevel;
+    u32 level0ChannelNumPerRank;
+    const void* tablesAddr; // devBuf 槽视图：[sendCounts][sendDispls][recvCounts][recvDispls] 四段连续
+};
+// 标量段与AivExtraKernelArgsLarge逐字段同构（尾字段偏移一致），防两包漂移
+static_assert(
+    offsetof(AivExtraKernelArgsLargeByPtr, tablesAddr) == offsetof(AivExtraKernelArgsLarge, extraArgs),
+    "AivExtraKernelArgsLargeByPtr scalar section must match AivExtraKernelArgsLarge layout");
+
 // BatchSendRecv 专用 kernel 入参：在公共入参尾部追加一次性下发的任务描述
 using AivBsrKernelArgs = struct AivBsrKernelArgsDef {
     const void* buffersIn; // 注册的CCLIN地址，所有卡可访问
@@ -1192,6 +1233,8 @@ HcclResult ReplayAivInstructions(const AivInstruction* instructions, u32 insCoun
     for (uint32_t i = 0; i < insCount; ++i) {
         AivOpArgs newArgs = instructions[i].opArgs;
         newArgs.stream = param.stream;
+        // 回放流的执行模式可能与录制时不同, 当次现算覆盖(判据与下发侧同式), 混合链按当次模式选环
+        newArgs.isGeGraphMode = (!param.isCapture && param.opMode == OpMode::OFFLOAD);
         // 地址按录制期归属类型还原：多级算法中间级可能以 output/cclBuffer 为输入/输出，
         // 不能一律以 param.inputPtr/outputPtr 为基址
         CHK_RET(ResolveAivReplayAddr(
@@ -1222,15 +1265,12 @@ HcclResult ReplayAivInstructionsV(const AivInstruction* instructions, u32 insCou
     CHK_PTR_NULL(recvCounts);
     CHK_PTR_NULL(rdispls);
     u32 rankSize = instructions[0].opArgs.rankSize;
-    CHK_PRT_RET(
-        rankSize > MAX_RANK_SIZE_V_LARGE,
-        HCCL_ERROR(
-            "[ReplayAivInstructionsV] rankSize[%u] exceeds large rank limit[%u]", rankSize, MAX_RANK_SIZE_V_LARGE),
-        HcclResult::HCCL_E_NOT_SUPPORT);
 
     for (uint32_t i = 0; i < insCount; ++i) {
         AivOpArgs newArgs = instructions[i].opArgs;
         newArgs.stream = param.stream;
+        // 回放流的执行模式可能与录制时不同, 当次现算覆盖(判据与下发侧同式), 混合链按当次模式选环
+        newArgs.isGeGraphMode = (!param.isCapture && param.opMode == OpMode::OFFLOAD);
         CHK_RET(ResolveAivReplayAddr(
             instructions[i].opArgs.inBuffType, reinterpret_cast<u64>(param.inputPtr),
             reinterpret_cast<u64>(param.outputPtr), instructions[i].inputOffset, instructions[i].opArgs.input,
@@ -1241,7 +1281,23 @@ HcclResult ReplayAivInstructionsV(const AivInstruction* instructions, u32 insCou
             newArgs.output));
 
         u64 copySize = static_cast<u64>(rankSize) * sizeof(u64);
-        if (rankSize > MAX_RANK_SIZE_V) {
+        // 混合传参判据: URMA按其专属阈值, 其余按常规阈值
+        bool byPtrArgs = (newArgs.argsType == KernelArgsType::ARGS_TYPE_URMA) ?
+                             (rankSize > AIV_URMA_ALLTOALLV_LARGE_BY_PTR_THRESHOLD) :
+                             (rankSize > AIV_ALLTOALLV_LARGE_BY_PTR_THRESHOLD);
+        if (byPtrArgs) {
+            // 混合链: 只存表指针; 回放与API同栈(param生命周期覆盖全程), 四表从param现读
+            CHK_PRT_RET(
+                rankSize > AIV_ALLTOALLV_MAX_RANK_SIZE,
+                HCCL_ERROR(
+                    "[ReplayAivInstructionsV] rankSize[%u] exceeds max support rank size[%u]", rankSize,
+                    AIV_ALLTOALLV_MAX_RANK_SIZE),
+                HcclResult::HCCL_E_NOT_SUPPORT);
+            newArgs.sendCountsPtr = sendCounts;
+            newArgs.sendDisplsPtr = sdispls;
+            newArgs.recvCountsPtr = recvCounts;
+            newArgs.recvDisplsPtr = rdispls;
+        } else if (rankSize > MAX_RANK_SIZE_V) {
             newArgs.extraArgsLarge = ExtraArgsLarge{};
             CHK_SAFETY_FUNC_RET(memcpy_s(
                 newArgs.extraArgsLarge.sendCounts, sizeof(newArgs.extraArgsLarge.sendCounts), sendCounts, copySize));
@@ -1419,6 +1475,333 @@ HcclResult ExecuteKernelLaunchInner(const AivOpArgs& opArgs, void* args, u32 arg
     return HCCL_SUCCESS;
 }
 
+// ================== AIV 混合传参表槽环(AllToAllV >阈值时单指针下发的表通路) ==================
+constexpr u32 AIV_ARGS_RING_SIZE = 1024; // host槽深, 即异步下发可超前入队的深度上界
+
+// 表布局(与kernel入口宏约定, 无编译期保障): [sendCounts(rankSize×8)][sendDispls][recvCounts][recvDispls]
+struct AivArgsSlot {
+    void* hostPinned = nullptr; // 异步拷贝的host侧pinned源(整环大块中本槽切片)
+    aclrtEvent ev = nullptr;    // 拷贝完成事件, 完成即可复用本槽
+    bool everUsed = false;      // record成功后置true, 此前无在飞引用
+    bool broken = false;        // record失败标记, 本槽停用
+};
+
+// 池中每(comm, stream)一环懒创建, 含mutex不可移动; tableSize/ctxTag按当次rankSize定(同comm恒定)
+struct AivArgsRing {
+    u64 tableSize = 0;                           // 单槽表字节数 4×rankSize×8
+    char ctxTag[HCCL_RES_TAG_MAX_LEN + 1] = {0}; // ctx tag: aiv_args_ring_<comm>_<stream>
+    void* devBuf = nullptr;                      // device侧单表(ctx创建)
+    void* hostPinnedBase = nullptr;              // 整环一块pinned源(ctx是device内存, host源不适用)
+    AivArgsSlot slots[AIV_ARGS_RING_SIZE];
+    u32 cursor = 0;          // 下一个待分配槽, ring锁内推进
+    bool useExEvents = true; // 事件建法随环定: GE图模式用非Ex, 其余用Ex
+    mutex ringMutex;         // 覆盖取槽到launch的下发整段
+};
+
+// 环内设备任务全落同一条流, 同流串行保证devBuf与槽复用安全
+static mutex g_aivArgsPoolMutex; // 池锁, 仅map查找/创建/销毁
+static map<pair<HcclComm, aclrtStream>, unique_ptr<AivArgsRing>> g_aivArgsPool;
+
+// 释放整环: 逐槽事件→hostPinned; 须持ring锁(销毁)或ring未发布(创建回滚)。
+// devBuf的ctx随通信域销毁自动回收, 不手动Destroy; 创建回滚路径例外见RollbackAivArgsRing。
+static void ReleaseAivArgsRing(AivArgsRing& ring, HcclComm comm)
+{
+    for (u32 i = 0; i < AIV_ARGS_RING_SIZE; i++) {
+        AivArgsSlot& slot = ring.slots[i];
+        if (slot.ev != nullptr) {
+            aclError aclRet = aclrtDestroyEvent(slot.ev);
+            if (aclRet != ACL_SUCCESS) {
+                HCCL_ERROR("[ReleaseAivArgsRing] comm[%p] slot[%u] destroy event failed, ret[%d].", comm, i, aclRet);
+            }
+            slot.ev = nullptr;
+        }
+    }
+    if (ring.hostPinnedBase != nullptr) {
+        aclError aclRet = aclrtFreeHost(ring.hostPinnedBase);
+        if (aclRet != ACL_SUCCESS) {
+            HCCL_ERROR(
+                "[ReleaseAivArgsRing] comm[%p] free hostPinnedBase[%p] failed, ret[%d].", comm, ring.hostPinnedBase,
+                aclRet);
+        }
+        ring.hostPinnedBase = nullptr;
+    }
+}
+
+// 创建失败回滚专用: Release后补CtxDestroy。创建期残留tag会使后续懒创建被"already exist"(HCCL_E_PARA)
+// 永久卡死, 故回滚须显式Destroy(销毁路径免, 见上)。
+static void RollbackAivArgsRing(AivArgsRing& ring, HcclComm comm)
+{
+    ReleaseAivArgsRing(ring, comm);
+    HcclResult ctxRet = HcclEngineCtxDestroy(comm, ring.ctxTag, COMM_ENGINE_AIV);
+    if (ctxRet != HCCL_SUCCESS) {
+        HCCL_ERROR(
+            "[RollbackAivArgsRing] comm[%p] destroy engine ctx tag[%s] failed, ret[%d].", comm, ring.ctxTag, ctxRet);
+    }
+}
+
+// 懒创建并入池, 须持池锁, 失败回滚且池不变(回滚含CtxDestroy防tag残留, 见RollbackAivArgsRing)。
+static HcclResult
+CreateAivArgsRingLocked(HcclComm comm, aclrtStream stream, u32 rankSize, bool isGeGraphMode, AivArgsRing*& ringOut)
+{
+    ringOut = nullptr;
+    unique_ptr<AivArgsRing> ring = make_unique<AivArgsRing>();
+    ring->tableSize = static_cast<u64>(rankSize) * 4 * sizeof(u64);
+    // 事件建法随环定: GE图模式(model-bound流)上Ex建法事件不支持record须用非Ex, 捕获态流/普通流两建法皆可取Ex
+    ring->useExEvents = !isGeGraphMode;
+    int tagRet = snprintf(
+        ring->ctxTag, sizeof(ring->ctxTag), "aiv_args_ring_%p_%p", static_cast<void*>(comm),
+        static_cast<void*>(stream));
+    CHK_PRT_RET(
+        tagRet <= 0 || static_cast<size_t>(tagRet) >= sizeof(ring->ctxTag),
+        HCCL_ERROR("[CreateAivArgsRingLocked] comm[%p] stream[%p] format ctxTag failed.", comm, stream),
+        HCCL_E_INTERNAL);
+    void* devBufBase = nullptr;
+    HcclResult ctxRet = HcclEngineCtxCreate(comm, ring->ctxTag, COMM_ENGINE_AIV, ring->tableSize, &devBufBase);
+    CHK_PRT_RET(
+        ctxRet != HCCL_SUCCESS,
+        HCCL_ERROR(
+            "[CreateAivArgsRingLocked] comm[%p] HcclEngineCtxCreate tag[%s] size[%llu] failed, ret[%d].", comm,
+            ring->ctxTag, ring->tableSize, ctxRet),
+        HCCL_E_RUNTIME);
+    ring->devBuf = devBufBase; // device 单表
+    aclError aclRet = aclrtMallocHost(&ring->hostPinnedBase, AIV_ARGS_RING_SIZE * ring->tableSize);
+    if (aclRet != ACL_SUCCESS) {
+        HCCL_ERROR(
+            "[CreateAivArgsRingLocked] comm[%p] aclrtMallocHost size[%llu] failed, ret[%d].", comm,
+            AIV_ARGS_RING_SIZE * ring->tableSize, aclRet);
+        RollbackAivArgsRing(*ring, comm);
+        return HCCL_E_RUNTIME;
+    }
+    for (u32 i = 0; i < AIV_ARGS_RING_SIZE; i++) {
+        AivArgsSlot& slot = ring->slots[i];
+        slot.hostPinned = static_cast<u8*>(ring->hostPinnedBase) + ring->tableSize * i;
+        if (ring->useExEvents) {
+            aclRet = aclrtCreateEventExWithFlag(&slot.ev, ACL_EVENT_SYNC);
+        } else {
+            aclRet = aclrtCreateEventWithFlag(&slot.ev, ACL_EVENT_SYNC);
+        }
+        if (aclRet != ACL_SUCCESS) {
+            HCCL_ERROR("[CreateAivArgsRingLocked] comm[%p] slot[%u] create event failed, ret[%d].", comm, i, aclRet);
+            RollbackAivArgsRing(*ring, comm);
+            return HCCL_E_RUNTIME;
+        }
+    }
+    // 入池先插空位再move填入: 失败分支ring所有权未交出、可正常回滚(理论不可达, 池锁内find miss才建)
+    auto insertRet = g_aivArgsPool.insert(make_pair(make_pair(comm, stream), unique_ptr<AivArgsRing>()));
+    if (!insertRet.second) { // 防御：重复entry回滚防 ctx 残留
+        HCCL_ERROR("[CreateAivArgsRingLocked] comm[%p] stream[%p] duplicate ring entry.", comm, stream);
+        RollbackAivArgsRing(*ring, comm);
+        return HCCL_E_INTERNAL;
+    }
+    insertRet.first->second = move(ring);
+    ringOut = insertRet.first->second.get();
+    HCCL_INFO(
+        "[CreateAivArgsRingLocked] comm[%p] stream[%p] ring created, slots[%u] tableSize[%llu] ctxTag[%s] "
+        "devBuf[%p] hostPinnedBase[%p] useExEvents[%u].",
+        comm, stream, AIV_ARGS_RING_SIZE, ringOut->tableSize, ringOut->ctxTag, ringOut->devBuf, ringOut->hostPinnedBase,
+        static_cast<u32>(ringOut->useExEvents));
+    return HCCL_SUCCESS;
+}
+
+// 执行路径入口: 查/建ring并取ring锁。持池锁期间先取ring锁再放池锁, 消除被销毁回调erase的悬垂窗口。
+static HcclResult AcquireAivArgsRing(
+    HcclComm comm, aclrtStream stream, u32 rankSize, bool isGeGraphMode, AivArgsRing*& ringOut,
+    unique_lock<mutex>& ringLockOut)
+{
+    ringOut = nullptr;
+    lock_guard<mutex> poolLock(g_aivArgsPoolMutex);
+    auto it = g_aivArgsPool.find(make_pair(comm, stream));
+    if (it == g_aivArgsPool.end()) {
+        CHK_RET(CreateAivArgsRingLocked(comm, stream, rankSize, isGeGraphMode, ringOut));
+    } else {
+        ringOut = it->second.get();
+    }
+    ringLockOut = unique_lock<mutex>(ringOut->ringMutex); // 持池锁取 ring 锁
+    return HCCL_SUCCESS;
+}
+
+// 复用协调(ring锁内取槽后调用): 等本槽上轮拷贝事件(拷贝入队后record), 逐槽正确不依赖流序(同comm跨流亦然)。
+// devBuf复用不依赖此等待(同流串行保护)。
+// broken先于everUsed检查(置broken当轮everUsed必未置, 反了会误放行首用即broken的槽)。
+static HcclResult EnsureAivArgsSlotReusable(AivArgsSlot& slot, HcclComm comm, u32 slotIdx)
+{
+    if (slot.broken) {
+        HCCL_ERROR(
+            "[EnsureAivArgsSlotReusable] comm[%p] slot[%u] broken (record failed before), unusable.", comm, slotIdx);
+        return HCCL_E_INTERNAL;
+    }
+    if (!slot.everUsed) {
+        return HCCL_SUCCESS; // 首圈：从未下发过拷贝，无在飞引用
+    }
+    aclrtEventRecordedStatus status = ACL_EVENT_RECORDED_STATUS_NOT_READY;
+    aclError aclRet = aclrtQueryEventStatus(slot.ev, &status);
+    CHK_PRT_RET(
+        aclRet != ACL_SUCCESS,
+        HCCL_ERROR("[EnsureAivArgsSlotReusable] comm[%p] slot[%u] query event failed, ret[%d].", comm, slotIdx, aclRet),
+        HCCL_E_RUNTIME);
+    if (status == ACL_EVENT_RECORDED_STATUS_COMPLETE) {
+        return HCCL_SUCCESS; // 快路径：上轮拷贝已完成，零等待复用
+    }
+    // 慢路径（背压）：等本槽事件即最老在飞拷贝，正常微秒级返回；卡死属设备故障域（同 SynchronizeEvent 语义）。
+    // 等待失败不覆盖不摘除槽状态，后续调用沿错误路径继续失败。
+    aclRet = aclrtSynchronizeEvent(slot.ev);
+    CHK_PRT_RET(
+        aclRet != ACL_SUCCESS,
+        HCCL_ERROR("[EnsureAivArgsSlotReusable] comm[%p] slot[%u] sync event failed, ret[%d].", comm, slotIdx, aclRet),
+        HCCL_E_RUNTIME);
+    return HCCL_SUCCESS;
+}
+
+// 销毁前清理回调: 只响应DESTROY_PRE, 遍历该comm全部(每流一环)条目, 持ring锁释放后erase, 单项失败不阻断
+static HcclResult AivArgsSlotCleanupCb(HcclComm comm, HcclCommStatePhase state, void* args)
+{
+    (void)args;
+    if (state != HcclCommStatePhase::HCCL_COMM_STATE_PHASE_DESTROY_PRE) {
+        return HCCL_SUCCESS;
+    }
+    HCCL_INFO("[AivArgsSlotCleanupCb] enter, comm[%p] state[%d].", comm, static_cast<int>(state));
+    u32 releasedEntry = 0;
+    lock_guard<mutex> poolLock(g_aivArgsPoolMutex);
+    for (auto it = g_aivArgsPool.begin(); it != g_aivArgsPool.end();) {
+        if (it->first.first != comm) {
+            ++it;
+            continue;
+        }
+        {
+            lock_guard<mutex> ringLock(it->second->ringMutex); // 锁序：池锁→ring 锁
+            ReleaseAivArgsRing(*it->second, comm);
+        } // 先放 ring 锁再 erase：erase 析构 ring，持锁析构未定义
+        HCCL_INFO("[AivArgsSlotCleanupCb] released entry, comm[%p] stream[%p].", comm, it->first.second);
+        it = g_aivArgsPool.erase(it);
+        releasedEntry++;
+    }
+    HCCL_INFO("[AivArgsSlotCleanupCb] done, releasedEntry[%u].", releasedEntry);
+    return HCCL_SUCCESS;
+}
+
+// so 加载时注册销毁回调; 不支持注册时退化为进程退出兜底（记告警）
+__attribute__((constructor)) void RegisterAivArgsSlotCleanupCallback()
+{
+    HcommDlInit(); // 幂等，IsSupport 依赖其解析的符号
+    const char REG_NAME[] = "aiv_args_slot_cleanup_callback";
+    static u32 args = 0; // 兼容性占位，回调内不使用
+    if (HcommIsSupportHcclCommRegCommStateCallback()) {
+        CHK_PRT(HcclCommRegCommStateCallback(REG_NAME, AivArgsSlotCleanupCb, &args));
+        HCCL_INFO("[RegisterAivArgsSlotCleanupCallback] register aiv args slot cleanup callback success.");
+    } else {
+        HCCL_WARNING("[RegisterAivArgsSlotCleanupCallback] HcclCommRegCommStateCallback unsupported, aiv args slot "
+                     "resources fall back to process-exit reclaim.");
+    }
+}
+
+// AllToAllV混合链下发(rankSize>阈值), 步骤序不可颠倒:
+//   取槽 → 复用协调 → 四段表拷入槽hostPinned → 同流异步H2D并record完成事件 → launch
+// 不变量: 先协调后拷贝(hostPinned覆写前必等其上轮拷贝事件); 拷贝在launch前(同流序保证表就绪);
+//         record紧随拷贝入队(失败=拷贝在飞无完成信号, 置broken, 唯一不可判定态);
+//         devBuf单表安全=同流串行(每流一环, 池定义处注释)。
+static HcclResult LaunchAivAlltoAllVMixed(const AivOpArgs& opArgs, const OpCounterInfo& stuckCounter)
+{
+    AivArgsRing* ring = nullptr;
+    unique_lock<mutex> ringLock;
+    CHK_RET(AcquireAivArgsRing(opArgs.hcclComm, opArgs.stream, opArgs.rankSize, opArgs.isGeGraphMode, ring, ringLock));
+    // 取槽推进(ring锁内): 分配序==任务入队序
+    u32 slotIdx = ring->cursor;
+    AivArgsSlot& slot = ring->slots[slotIdx];
+    ring->cursor = (ring->cursor + 1) % AIV_ARGS_RING_SIZE;
+    // 复用协调(先协调后拷贝: 绝不写in-use buffer)
+    CHK_RET(EnsureAivArgsSlotReusable(slot, opArgs.hcclComm, slotIdx));
+    // 四段memcpy_s: 用户表→槽hostPinned(同步读, 返回前完成, 用户随后改表无影响)。失败: everUsed不置, 槽下轮直接复用
+    u64 segBytes = ring->tableSize / 4; // == rankSize×8(同comm恒定)
+    u8* dstBase = static_cast<u8*>(slot.hostPinned);
+    errno_t memRet = memcpy_s(dstBase, ring->tableSize, opArgs.sendCountsPtr, segBytes);
+    CHK_PRT_RET(
+        memRet != EOK,
+        HCCL_ERROR(
+            "[LaunchAivAlltoAllVMixed] comm[%p] stream[%p] slot[%u] copy sendCounts failed, ret[%d].", opArgs.hcclComm,
+            opArgs.stream, slotIdx, memRet),
+        HCCL_E_RUNTIME);
+    memRet = memcpy_s(dstBase + segBytes, ring->tableSize - segBytes, opArgs.sendDisplsPtr, segBytes);
+    CHK_PRT_RET(
+        memRet != EOK,
+        HCCL_ERROR(
+            "[LaunchAivAlltoAllVMixed] comm[%p] stream[%p] slot[%u] copy sendDispls failed, ret[%d].", opArgs.hcclComm,
+            opArgs.stream, slotIdx, memRet),
+        HCCL_E_RUNTIME);
+    memRet = memcpy_s(dstBase + 2 * segBytes, ring->tableSize - 2 * segBytes, opArgs.recvCountsPtr, segBytes);
+    CHK_PRT_RET(
+        memRet != EOK,
+        HCCL_ERROR(
+            "[LaunchAivAlltoAllVMixed] comm[%p] stream[%p] slot[%u] copy recvCounts failed, ret[%d].", opArgs.hcclComm,
+            opArgs.stream, slotIdx, memRet),
+        HCCL_E_RUNTIME);
+    memRet = memcpy_s(dstBase + 3 * segBytes, ring->tableSize - 3 * segBytes, opArgs.recvDisplsPtr, segBytes);
+    CHK_PRT_RET(
+        memRet != EOK,
+        HCCL_ERROR(
+            "[LaunchAivAlltoAllVMixed] comm[%p] stream[%p] slot[%u] copy recvDispls failed, ret[%d].", opArgs.hcclComm,
+            opArgs.stream, slotIdx, memRet),
+        HCCL_E_RUNTIME);
+    // 同流异步H2D到devBuf单表(在launch前, 流内序保证表就绪)。失败=任务未入队, 槽可复用
+    aclError aclRet = aclrtMemcpyAsync(
+        ring->devBuf, ring->tableSize, slot.hostPinned, ring->tableSize, ACL_MEMCPY_HOST_TO_DEVICE, opArgs.stream);
+    CHK_PRT_RET(
+        aclRet != ACL_SUCCESS,
+        HCCL_ERROR(
+            "[LaunchAivAlltoAllVMixed] comm[%p] stream[%p] slot[%u] memcpy async H2D failed, ret[%d].", opArgs.hcclComm,
+            opArgs.stream, slotIdx, aclRet),
+        HCCL_E_RUNTIME);
+    // record紧随拷贝入队: 拷贝完成本槽hostPinned即可复用(devBuf单表同流串行保护, 无须等kernel)。
+    // 失败=拷贝在飞无完成信号(唯一不可判定态), 置broken永不复用, 本轮不下发
+    aclRet = aclrtRecordEvent(slot.ev, opArgs.stream);
+    if (aclRet != ACL_SUCCESS) {
+        HCCL_ERROR(
+            "[LaunchAivAlltoAllVMixed] comm[%p] stream[%p] slot[%u] record event failed, ret[%d], "
+            "copy in-flight completion unknown, mark slot broken.",
+            opArgs.hcclComm, opArgs.stream, slotIdx, aclRet);
+        slot.broken = true;
+        return HCCL_E_RUNTIME;
+    }
+    slot.everUsed = true;
+    // launch: 公共标量+表指针(FillAivStuckCounter为纯字段赋值模板, 直接适配)。
+    // 失败: everUsed已置, 槽下轮复用前等拷贝事件; 已入队拷贝照常执行(devBuf无kernel读, 无害)
+    AivExtraKernelArgsLargeByPtr aivExtraKernelArgsLargeByPtr{
+        opArgs.buffersIn,
+        opArgs.input,
+        opArgs.output,
+        opArgs.rank,
+        opArgs.sendRecvRemoteRank,
+        opArgs.rankSize,
+        opArgs.count,
+        opArgs.dataType,
+        opArgs.op,
+        opArgs.root,
+        opArgs.sliceId,
+        opArgs.inputSliceStride,
+        opArgs.outputSliceStride,
+        opArgs.repeatNum,
+        opArgs.inputRepeatStride,
+        opArgs.outputRepeatStride,
+        opArgs.numBlocks,
+        opArgs.isOpBase,
+        nullptr,
+        nullptr,
+        nullptr,
+        0U,
+        false,
+        opArgs.isWrite,
+        opArgs.subCommRankLevel,
+        opArgs.level0ChannelNumPerRank,
+        ring->devBuf};
+    FillAivStuckCounter(aivExtraKernelArgsLargeByPtr, stuckCounter);
+    // 下发argsType随链路推导: URMA走其by-ptr入口, 其余走常规by-ptr入口(两入口同.o, funcKey区分)
+    KernelArgsType byPtrArgsType = (opArgs.argsType == KernelArgsType::ARGS_TYPE_URMA) ?
+                                       KernelArgsType::ARGS_TYPE_URMA_LARGE_RANK_BY_PTR :
+                                       KernelArgsType::ARGS_TYPE_LARGE_RANK_BY_PTR;
+    CHK_RET(ExecuteKernelLaunchInner(
+        opArgs, &aivExtraKernelArgsLargeByPtr, sizeof(aivExtraKernelArgsLargeByPtr), byPtrArgsType));
+    return HCCL_SUCCESS;
+}
+
 // Kernel单次调用Launch外部接口
 HcclResult ExecuteKernelLaunch(const AivOpArgs& opArgs)
 {
@@ -1457,7 +1840,13 @@ HcclResult ExecuteKernelLaunch(const AivOpArgs& opArgs)
     (void)GetStuckDetectCounterInfo(opArgs.hcclComm, stuckCounter);
 
     if (opArgs.cmdType == HcclCMDType::HCCL_CMD_ALLTOALLV) {
-        if (opArgs.rankSize <= MAX_RANK_SIZE_V) {
+        // 混合传参判据(与构参/回放处同式): URMA按其专属阈值, 其余按常规阈值
+        bool byPtrArgs = (opArgs.argsType == KernelArgsType::ARGS_TYPE_URMA) ?
+                             (opArgs.rankSize > AIV_URMA_ALLTOALLV_LARGE_BY_PTR_THRESHOLD) :
+                             (opArgs.rankSize > AIV_ALLTOALLV_LARGE_BY_PTR_THRESHOLD);
+        if (byPtrArgs) {
+            CHK_RET(LaunchAivAlltoAllVMixed(opArgs, stuckCounter));
+        } else if (opArgs.rankSize <= MAX_RANK_SIZE_V) {
             AivExtraKernelArgs aivExtraKernelArgs{
                 opArgs.buffersIn,
                 opArgs.input,

@@ -62,6 +62,7 @@ struct DataDescription {
 
 struct OpParam {
     OpMode opMode = OpMode::OPBASE;
+    bool isCapture = false;
     CommEngine engine = CommEngine::COMM_ENGINE_AIV;
     OpExecuteConfig opExecuteConfig = OpExecuteConfig::DEFAULT;
     HcclCMDType opType = HcclCMDType::HCCL_CMD_ALLREDUCE;

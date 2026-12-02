@@ -19,7 +19,7 @@ namespace aiv_selector_test {
     namespace {
 
         // 覆盖alltoallv AIV模板的256/768双分支: 分支选择、ExtraArgs/ExtraArgsLarge四数组打包、
-        // rankSize上界防御(HCCL_E_PARA)与URMA执行档的argsType标记
+        // 超过768的混合传参(表指针直传)、rankSize上界防御(HCCL_E_PARA)与URMA执行档的argsType标记
         class AllToAllVLargeRankTest : public AivTemplateSelectorTest {
         protected:
             void SetUp() override
@@ -113,16 +113,30 @@ namespace aiv_selector_test {
             ExpectArrayZero(launchedArgs.extraArgs.sendCounts, MAX_RANK_SIZE_V);
         }
 
-        TEST_F(AllToAllVLargeRankTest, Rank769RejectedBeforeLaunch)
+        TEST_F(AllToAllVLargeRankTest, Rank769UsesByPtrArgs)
         {
-            const u32 rankSize = 769u;
+            // 769超过按值大分支上界: 走混合传参, 四表以指针直传, 不拷贝进ExtraArgsLarge
+            RunKernel(769u);
+            EXPECT_EQ(launchedArgs.argsType, KernelArgsType::ARGS_TYPE_SERVER);
+            EXPECT_NE(launchedArgs.sendCountsPtr, nullptr);
+            EXPECT_NE(launchedArgs.sendDisplsPtr, nullptr);
+            EXPECT_NE(launchedArgs.recvCountsPtr, nullptr);
+            EXPECT_NE(launchedArgs.recvDisplsPtr, nullptr);
+            ExpectArrayZero(launchedArgs.extraArgsLarge.sendCounts, MAX_RANK_SIZE_V_LARGE);
+            ExpectArrayZero(launchedArgs.extraArgsLarge.recvDispls, MAX_RANK_SIZE_V_LARGE);
+            ExpectArrayZero(launchedArgs.extraArgs.sendCounts, MAX_RANK_SIZE_V);
+        }
+
+        TEST_F(AllToAllVLargeRankTest, Rank1025RejectedBeforeLaunch)
+        {
+            const u32 rankSize = 1025u;
             std::vector<std::vector<u32>> ranks(1, std::vector<u32>(rankSize));
             std::iota(ranks.front().begin(), ranks.front().end(), 0);
             topo_.userRankSize = rankSize;
             kernelLaunches = 0;
             launchedArgs = AivOpArgs{};
             AivTempAlltoAllVMesh1D algorithm(param_, 0, ranks);
-            // 超过MAX_RANK_SIZE_V_LARGE直接拒绝, 不进入拷贝与launch
+            // 超过AIV_ALLTOALLV_MAX_RANK_SIZE直接拒绝, 不进入拷贝与launch
             EXPECT_EQ(algorithm.KernelRun(param_, MakeParams(rankSize), TemplateResource{}), HCCL_E_PARA);
             EXPECT_EQ(kernelLaunches, 0u);
         }

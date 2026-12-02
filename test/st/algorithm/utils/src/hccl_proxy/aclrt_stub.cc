@@ -39,6 +39,8 @@ namespace {
 std::mutex g_stubMallocMutex;
 std::set<void*> g_stubMallocPtrs;
 char g_aicpuKernelHandle;
+// 仿真事件无状态, 桩句柄统一指向该哨兵
+char g_stubEventToken;
 
 // rtStreamAddToModel 桩调用计数（各 rank 并发调用需原子）
 std::atomic<uint32_t> g_rtStreamAddToModelCalls{0};
@@ -155,6 +157,58 @@ aclError aclrtMemset(void* devPtr, size_t maxCount, int32_t value, size_t count)
     }
 
     memset(devPtr, value, count);
+    return ACL_SUCCESS;
+}
+
+// 仿真按同步语义执行, 异步拷贝即时完成
+aclError
+aclrtMemcpyAsync(void* dst, size_t destMax, const void* src, size_t count, aclrtMemcpyKind kind, aclrtStream stream)
+{
+    (void)stream;
+    return aclrtMemcpy(dst, destMax, src, count, kind);
+}
+
+// 仿真事件无状态: 句柄指向哨兵, record/sync恒成功, query恒报完成(仿真核按下发即执行、无在飞任务)
+aclError aclrtCreateEventWithFlag(aclrtEvent* event, uint32_t flag)
+{
+    (void)flag;
+    if (event == nullptr) {
+        HCCL_ERROR("[aclrtCreateEventWithFlag] invalid input event.");
+        return ACL_ERROR_INVALID_PARAM;
+    }
+    *event = &g_stubEventToken;
+    return ACL_SUCCESS;
+}
+
+aclError aclrtCreateEventExWithFlag(aclrtEvent* event, uint32_t flag) { return aclrtCreateEventWithFlag(event, flag); }
+
+aclError aclrtRecordEvent(aclrtEvent event, aclrtStream stream)
+{
+    (void)event;
+    (void)stream;
+    return ACL_SUCCESS;
+}
+
+aclError aclrtQueryEventStatus(aclrtEvent event, aclrtEventRecordedStatus* status)
+{
+    (void)event;
+    if (status == nullptr) {
+        HCCL_ERROR("[aclrtQueryEventStatus] invalid input status.");
+        return ACL_ERROR_INVALID_PARAM;
+    }
+    *status = ACL_EVENT_RECORDED_STATUS_COMPLETE;
+    return ACL_SUCCESS;
+}
+
+aclError aclrtSynchronizeEvent(aclrtEvent event)
+{
+    (void)event;
+    return ACL_SUCCESS;
+}
+
+aclError aclrtDestroyEvent(aclrtEvent event)
+{
+    (void)event;
     return ACL_SUCCESS;
 }
 

@@ -27,6 +27,15 @@ constexpr u32 MAX_RANK_SIZE_V = 256;               // 注意要和device侧的�
 constexpr u32 MAX_RANK_SIZE = 1024;                // 对端对称 VA 数组容量，注意要和device侧的一致
 constexpr u32 MAX_RANK_SIZE_V_LARGE = 768;         // 注意要和device侧的一致
 constexpr u32 AIV_URMA_ALLTOALLV_GROUP_SIZE = 16U; // 注意要和device侧的一致
+// AllToAllV家族selector准入上限: >768全依赖混合链(表变长无硬上限), 1024=当前支持上限
+constexpr u32 AIV_ALLTOALLV_MAX_RANK_SIZE = 1024;
+
+// AllToAllV混合传参阈值: rankSize超过此值走混合链(构参/回放/分流三处统一使用),
+// 取按值通路(Large)的容量上限
+constexpr u32 AIV_ALLTOALLV_LARGE_BY_PTR_THRESHOLD = MAX_RANK_SIZE_V_LARGE;
+
+// URMA AllToAllV混合传参阈值: rankSize超过此值走混合链
+constexpr u32 AIV_URMA_ALLTOALLV_LARGE_BY_PTR_THRESHOLD = 128U;
 
 constexpr u32 AIV_TAG_ADDR_OFFSET = 16 * 1024;
 constexpr u64 AIV_SYM_PEER_OUT_ADDR_OFFSET = 8 * 1024; // 注意要和device侧的一致
@@ -68,7 +77,9 @@ enum class KernelArgsType {
     ARGS_TYPE_SERVER = 0, // kernel参数为单机内
     ARGS_TYPE_TWO_SHOT = 1,
     ARGS_TYPE_URMA = 2,
-    ARGS_TYPE_LARGE_RANK = 3, // kernel参数为大规格(768 rank)ExtraArgs
+    ARGS_TYPE_LARGE_RANK = 3,             // kernel参数为大规格(768 rank)ExtraArgs
+    ARGS_TYPE_LARGE_RANK_BY_PTR = 4,      // kernel参数为大规格(>768 rank)混合传参：公共标量+表单指针
+    ARGS_TYPE_URMA_LARGE_RANK_BY_PTR = 5, // URMA混合传参：公共标量+表单指针
     ARGS_TYPE_DEFAULT
 };
 
@@ -202,10 +213,16 @@ struct AivOpArgs {
     u64 inputRepeatStride = 0;
     u64 outputRepeatStride = 0;
     bool isOpBase = false;
+    bool isGeGraphMode = false; // GE图模式执行(非捕获且OFFLOAD): ring事件建法随首用执行模式定
     ExtraArgs extraArgs = {};
     // 仅alltoallv大规格分支(rankSize>256)使用且该分支写入前先整体赋值ExtraArgsLarge{};
     // 不带默认初始化, 避免所有算子的AivOpArgs构造与指令录制/回放额外清零24KB
     ExtraArgsLarge extraArgsLarge;
+    // 仅alltoallv混合链分支(rankSize>阈值)使用: 只存表指针不拷贝, 构造/消费条件同源(同一阈值函数)
+    const u64* sendCountsPtr = nullptr;
+    const u64* sendDisplsPtr = nullptr;
+    const u64* recvCountsPtr = nullptr;
+    const u64* recvDisplsPtr = nullptr;
     bool isWrite = false;            // 写语义(write)标记，核函数内部据此走不同分支
     u32 subCommRankLevel = 0;        // 0=框内, 1=跨框
     u32 level0ChannelNumPerRank = 0; // Z轴绕路: 框内level0链路数(0或1)

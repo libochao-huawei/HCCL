@@ -118,6 +118,15 @@ struct ExtraArgsLarge {
     uint64_t recvDispls[MAX_RANK_SIZE_V_LARGE] = {};
 };
 
+// 混合传参（rankSize > 768）的表指针结构：四段 __gm__ 指针，成员名与 ExtraArgs/ExtraArgsLarge 严格一致，
+// 供共享模板按下标访问（extraArgs.xxx[i] 即 GM 直读）；所指表布局契约见 op.h 的 by-ptr 入口宏
+struct ExtraArgsPtr {
+    __gm__ uint64_t* sendCounts;
+    __gm__ uint64_t* sendDispls;
+    __gm__ uint64_t* recvCounts;
+    __gm__ uint64_t* recvDispls;
+};
+
 using AivSuperKernelArgs = struct AivSuperKernelArgsDef {
     GM_ADDR buffersIn = nullptr; // 注册的CCLIN地址，所有卡可访问
     uint64_t rank;

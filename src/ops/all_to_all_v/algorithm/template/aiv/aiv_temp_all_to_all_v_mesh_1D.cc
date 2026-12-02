@@ -102,14 +102,26 @@ HcclResult AivTempAlltoAllVMesh1D::KernelRun(
     aivAlltoAllVArgs.stream = param.stream;
     aivAlltoAllVArgs.hcclComm = static_cast<HcclComm>(param.hcclComm);
     aivAlltoAllVArgs.isOpBase = (param.opMode == OpMode::OPBASE);
+    aivAlltoAllVArgs.isGeGraphMode = (!param.isCapture && param.opMode == OpMode::OFFLOAD);
 
     size_t count = tempRankSize_;
-    CHK_PRT_RET(
-        tempRankSize_ > MAX_RANK_SIZE_V_LARGE,
-        HCCL_ERROR(
-            "[AivTempAlltoAllVMesh1D] rankSize[%u] exceeds large rank limit[%u]", tempRankSize_, MAX_RANK_SIZE_V_LARGE),
-        HcclResult::HCCL_E_PARA);
-    if (tempRankSize_ > MAX_RANK_SIZE_V) {
+    // 混合传参判据: URMA按其专属阈值, 其余按常规阈值
+    bool byPtrArgs = (opExecuteConfig_ == OpExecuteConfig::AIV_URMA) ?
+                         (tempRankSize_ > AIV_URMA_ALLTOALLV_LARGE_BY_PTR_THRESHOLD) :
+                         (tempRankSize_ > AIV_ALLTOALLV_LARGE_BY_PTR_THRESHOLD);
+    if (byPtrArgs) {
+        // 混合链: 只存表指针不拷贝, 表经下发侧槽位hostPinned中转(表过大不入launch参数包)
+        CHK_PRT_RET(
+            tempRankSize_ > AIV_ALLTOALLV_MAX_RANK_SIZE,
+            HCCL_ERROR(
+                "[AivTempAlltoAllVMesh1D] rankSize[%u] exceeds max support rank size[%u]", tempRankSize_,
+                AIV_ALLTOALLV_MAX_RANK_SIZE),
+            HcclResult::HCCL_E_PARA);
+        aivAlltoAllVArgs.sendCountsPtr = tempAlgParams.sendCounts.data();
+        aivAlltoAllVArgs.sendDisplsPtr = tempAlgParams.sdispls.data();
+        aivAlltoAllVArgs.recvCountsPtr = tempAlgParams.recvCounts.data();
+        aivAlltoAllVArgs.recvDisplsPtr = tempAlgParams.rdispls.data();
+    } else if (tempRankSize_ > MAX_RANK_SIZE_V) {
         aivAlltoAllVArgs.extraArgsLarge = ExtraArgsLarge{};
         std::copy(
             tempAlgParams.sendCounts.data(), tempAlgParams.sendCounts.data() + count,
