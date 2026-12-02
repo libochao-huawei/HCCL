@@ -536,18 +536,6 @@ get_version_host_only_in_runpkg() {
     echo "$host_only"
 }
 
-# 更新基础版本号
-update_version_info_version() {
-    if [ -f "$default_dir/version.info" ]; then
-        rm -f "$default_dir/version.info"
-        cp -f "$pkg_version_path" "$default_dir"
-        log "INFO" "Upgrade base version successfully!"
-    else
-        cp -f "$pkg_version_path" "$default_dir"
-        log "INFO" "Base version set successfully!"
-    fi
-}
-
 log_base_version() {
     if [ -f "$install_info" ]; then
         local installed_version="$(get_version_installed)"
@@ -706,8 +694,6 @@ install_run() {
         bash "${curpath}/run_hccl_install.sh" "install" "${hccl_input_install_path}" "${hccl_install_type}" \
             "${is_quiet}" "${pylocal}" "${input_setenv}" "${docker_root}" "${in_install_for_all}" "$pkg_version_dir" "$pkg_version_dir"
         if [ $? -eq 0 ]; then
-            update_version_info_version
-
             log "INFO" "Hccl package installed successfully! The new version takes effect immediately."
             log_operation "${operation}" "succeeded"
             chmod_end
@@ -749,8 +735,6 @@ upgrade_run() {
         bash "${curpath}/run_hccl_upgrade.sh" "upgrade" "${hccl_input_install_path}" "${hccl_install_type}" \
             "${is_quiet}" "${pylocal}" "${input_setenv}" "${docker_root}" "${in_install_for_all}" "$pkg_version_dir"
         if [ $? -eq 0 ]; then
-            update_version_info_version
-
             log "INFO" "Hccl package upgraded successfully! The new version takes effect immediately."
             log_operation "${operation}" "succeeded"
             chmod_end

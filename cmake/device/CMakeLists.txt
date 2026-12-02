@@ -32,7 +32,6 @@ message(STATUS "CANN_3RD_LIB_PATH=${CANN_3RD_LIB_PATH}")
 
 # cmake 配置
 include(${HCCL_DIR}/cmake/config.cmake)
-include(${HCCL_DIR}/cmake/func.cmake)
 include(${HCCL_DIR}/version.cmake)
 
 find_cann_package(msprof MODULE REQUIRED)

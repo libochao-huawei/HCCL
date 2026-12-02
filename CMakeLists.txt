@@ -152,7 +152,6 @@ elseif(ENABLE_CUSTOM)
 elseif(BUILD_OPEN_PROJECT)
     include(cmake/config.cmake)
     include(cmake/package.cmake)
-    include(cmake/func.cmake)
     include(version.cmake)
 
     find_cann_package(acl_rt MODULE REQUIRED)
@@ -168,8 +167,14 @@ elseif(BUILD_OPEN_PROJECT)
     find_cann_package(hcomm MODULE REQUIRED)
 
     # 检查构建依赖
-    check_pkg_build_deps("hccl")
-    add_version_info_targets()
+    check_cann_pkg_build_deps("hccl")
+    # host_only 供 install.sh 判断 host/device 包升级关系
+    if(ENABLE_DEVICE)
+        set(HOST_ONLY "false")
+    else()
+        set(HOST_ONLY "true")
+    endif()
+    add_cann_version_info_targets(EXTRA_FIELDS "host_only=${HOST_ONLY}")
     # 配置打包
     pack_built_in()
     # 添加子目录
