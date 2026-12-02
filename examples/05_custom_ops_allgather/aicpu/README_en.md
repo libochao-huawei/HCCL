@@ -207,3 +207,31 @@ rankId: 0, output: [ 0 0 1 1 ]
 rankId: 1, output: [ 0 0 1 1 ]
 AllGatherCustom test completed successfully
 ```
+
+## 5. Simulation Run on the Polaris Tool Platform
+
+Prerequisites: the Polaris platform is installed (see the [User Guide](https://gitcode.com/cann/hcomm/blob/master/test/hccl_vm/README_en.md)), and the "Compile the Custom Operator Package / Install the Custom Operator Package" and "Compile the Sample" steps above are completed. The paths below follow the examples in the [User Guide](https://gitcode.com/cann/hcomm/blob/master/test/hccl_vm/README_en.md) (CANN: `/home/workspace/Ascend`; Polaris platform: `/home/workspace/hcomm/test/hccl_vm/hccl_vm_install`). Replace them if your installation paths differ.
+
+```bash
+cd /home/workspace/hcomm/test/hccl_vm/hccl_vm_install/bin          # Polaris platform installation directory
+source /home/workspace/Ascend/cann/set_env.sh   # Set CANN environment variables
+export LD_LIBRARY_PATH=${ASCEND_HOME_PATH}/opp/vendors/cust/lib64:${LD_LIBRARY_PATH}   # Custom operator library
+export HCCL_OP_EXPANSION_MODE="AI_CPU"
+
+# Deploy the custom AICPU kernel to the Polaris device library directory (the sample fails with a dlopen error without it)
+cp /home/workspace/hccl/build_device/examples/05_custom_ops_allgather/aicpu/libcustom_allgather_aicpu_kernel.so \
+   /home/workspace/hcomm/test/hccl_vm/hccl_vm_install/lib/aarch64/
+
+./hccl-vm start ascend950_cluster_32_server_normal.yaml --level 1
+# Run the following commands in the (hvm)$> terminal:
+hccl-vm plugin install @runner
+hccl-vm mock-comm 112                                  # 2-device domain, matching the sample output (use 118 for 8 devices)
+/home/workspace/hccl/examples/05_custom_ops_allgather/aicpu/testcase/custom_allgather_aicpu
+exit
+```
+
+Success criteria: each rank prints the concatenation of all ranks' data and `AllGatherCustom test completed successfully`.
+
+> Note: The Checker plugin does not yet recognize custom operators. Running `hccl-vm plugin run @checker` is not required for this sample; rely on the sample's own output.
+
+> Note: AICPU mode requires QEMU on x86_64 hosts. See the [User Guide](https://gitcode.com/cann/hcomm/blob/master/test/hccl_vm/README_en.md) for installation and configuration.

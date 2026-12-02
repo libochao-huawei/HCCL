@@ -129,3 +129,9 @@ rank1 dataLen=1024 time=835 ms
 rank0 dataLen=1024 time=873 ms
 [1786071484.095200] [Rank 0] VerifyResult Passed!
 ```
+
+## 3. Simulation Run on the Polaris Tool Platform
+
+Not supported yet. AIV custom operators have no x86 simulation kernel, so the platform cannot generate the AIV task snapshots required by the runner plugin, and the numerical verification (VerifyResult) cannot pass.
+
+To verify this sample on the Polaris platform, use the CCU variant (see `../ccu/README_en.md`). AIV custom operators will be supported in a future release via the simulation integration framework.

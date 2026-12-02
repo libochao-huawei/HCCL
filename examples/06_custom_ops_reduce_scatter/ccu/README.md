@@ -170,3 +170,25 @@ rank0 dataLen=1024 time=528 ms
 [1786069893.648044] [Rank 1] VerifyResult Passed!
 [1786069893.648062] [Rank 0] VerifyResult Passed!
 ```
+
+## 五、北极星工具平台模拟运行
+
+前提：已安装北极星平台（见[指导手册](https://gitcode.com/cann/hcomm/blob/master/test/hccl_vm/README.md)），并已完成上文“编译自定义算子包 / 安装自定义算子包”。下文路径沿用[指导手册](https://gitcode.com/cann/hcomm/blob/master/test/hccl_vm/README.md)中的示例（CANN：`/home/workspace/Ascend`；北极星平台：`/home/workspace/hcomm/test/hccl_vm/hccl_vm_install`），实际安装路径不同时请替换。
+
+```bash
+cd /home/workspace/hcomm/test/hccl_vm/hccl_vm_install/bin          # 北极星平台安装目录
+source /home/workspace/Ascend/cann/set_env.sh   # 设置CANN环境变量
+export LD_LIBRARY_PATH=${ASCEND_HOME_PATH}/opp/vendors/cust/lib64:${LD_LIBRARY_PATH}   # 自定义算子库
+export HCCL_OP_EXPANSION_MODE="CCU_SCHED"
+
+./hccl-vm start ascend950_cluster_32_server_normal.yaml --level 1
+# 进入 (hvm)$> 终端后依次执行：
+hccl-vm plugin install @runner
+hccl-vm mock-comm 118                                  # 8 卡通信域，与 rank_size 对应
+/home/workspace/hccl/build/examples/06_custom_ops_reduce_scatter/testcase/custom_reduce_scatter_test 8 1024
+exit
+```
+
+成功标志：各 rank 打印 `VerifyResult Passed!`。
+
+> 说明：Checker 插件暂不识别自定义算子，本用例无需执行 `hccl-vm plugin run @checker`，结果以用例自身的输出为准。

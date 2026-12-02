@@ -138,3 +138,9 @@ rank1 dataLen=32 time=439 ms
 rank0 dataLen=32 time=465 ms
 [1787902523.447966] [Rank 0] VerifyResult Passed!
 ```
+
+## 三、北极星工具平台模拟运行
+
+暂不支持。AIV 自定义算子缺少 x86 仿真 kernel，模拟器无法生成 runner 插件执行所需的 AIV 任务快照，数值验证（VerifyResult）无法通过。
+
+可在北极星平台验证本样例的 CCU 变体（见 `../ccu/README.md`；另有 AICPU 变体，见 `../aicpu/README.md`）；AIV 自定义算子将在后续版本通过仿真接入框架支持。

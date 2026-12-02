@@ -170,3 +170,25 @@ rank0 dataLen=1024 time=528 ms
 [1786069893.648044] [Rank 1] VerifyResult Passed!
 [1786069893.648062] [Rank 0] VerifyResult Passed!
 ```
+
+## 5. Simulation Run on the Polaris Tool Platform
+
+Prerequisites: the Polaris platform is installed (see the [User Guide](https://gitcode.com/cann/hcomm/blob/master/test/hccl_vm/README_en.md)), and the "Compile the Custom Operator Package / Install the Custom Operator Package" steps above are completed. The paths below follow the examples in the [User Guide](https://gitcode.com/cann/hcomm/blob/master/test/hccl_vm/README_en.md) (CANN: `/home/workspace/Ascend`; Polaris platform: `/home/workspace/hcomm/test/hccl_vm/hccl_vm_install`). Replace them if your installation paths differ.
+
+```bash
+cd /home/workspace/hcomm/test/hccl_vm/hccl_vm_install/bin          # Polaris platform installation directory
+source /home/workspace/Ascend/cann/set_env.sh   # Set CANN environment variables
+export LD_LIBRARY_PATH=${ASCEND_HOME_PATH}/opp/vendors/cust/lib64:${LD_LIBRARY_PATH}   # Custom operator library
+export HCCL_OP_EXPANSION_MODE="CCU_SCHED"
+
+./hccl-vm start ascend950_cluster_32_server_normal.yaml --level 1
+# Run the following commands in the (hvm)$> terminal:
+hccl-vm plugin install @runner
+hccl-vm mock-comm 118                                  # 8-device domain, matching rank_size
+/home/workspace/hccl/build/examples/06_custom_ops_reduce_scatter/testcase/custom_reduce_scatter_test 8 1024
+exit
+```
+
+Success criteria: each rank prints `VerifyResult Passed!`.
+
+> Note: The Checker plugin does not yet recognize custom operators. Running `hccl-vm plugin run @checker` is not required for this sample; rely on the sample's own output.

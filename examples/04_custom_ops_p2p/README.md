@@ -207,3 +207,31 @@ rankId: 5, output: [ 4 4 4 4 4 4 4 4 ]
 rankId: 7, output: [ 6 6 6 6 6 6 6 6 ]
 P2PCustom test completed successfully
 ```
+
+## 五、北极星工具平台模拟运行
+
+前提：已安装北极星平台（见[指导手册](https://gitcode.com/cann/hcomm/blob/master/test/hccl_vm/README.md)），并已完成上文“编译自定义算子包 / 安装自定义算子包”及“编译样例”。下文路径沿用[指导手册](https://gitcode.com/cann/hcomm/blob/master/test/hccl_vm/README.md)中的示例（CANN：`/home/workspace/Ascend`；北极星平台：`/home/workspace/hcomm/test/hccl_vm/hccl_vm_install`），实际安装路径不同时请替换。
+
+```bash
+cd /home/workspace/hcomm/test/hccl_vm/hccl_vm_install/bin          # 北极星平台安装目录
+source /home/workspace/Ascend/cann/set_env.sh   # 设置CANN环境变量
+export LD_LIBRARY_PATH=${ASCEND_HOME_PATH}/opp/vendors/cust/lib64:${LD_LIBRARY_PATH}   # 自定义算子库
+export HCCL_OP_EXPANSION_MODE="AI_CPU"
+
+# 部署自定义 AICPU Kernel 到北极星设备库目录（缺少时用例执行报 dlopen failed）
+cp /home/workspace/hccl/build_device/examples/04_custom_ops_p2p/libp2p_aicpu_kernel.so \
+   /home/workspace/hcomm/test/hccl_vm/hccl_vm_install/lib/aarch64/
+
+./hccl-vm start ascend950_cluster_32_server_normal.yaml --level 1
+# 进入 (hvm)$> 终端后依次执行：
+hccl-vm plugin install @runner
+hccl-vm mock-comm 118                                  # 8 卡通信域，与用例 8 rank 对应
+/home/workspace/hccl/examples/04_custom_ops_p2p/testcase/send_recv
+exit
+```
+
+成功标志：各奇数 rank 收到上一偶数 rank 的 Device Id，打印 `P2PCustom test completed successfully`。
+
+> 说明：Checker 插件暂不识别自定义算子，本用例无需执行 `hccl-vm plugin run @checker`，结果以用例自身的输出为准。
+
+> 注意：AICPU 模式在x86_64宿主上需要 QEMU，安装与配置见[指导手册](https://gitcode.com/cann/hcomm/blob/master/test/hccl_vm/README.md)。

@@ -70,3 +70,38 @@ rankId: 5, output: [ 0 1 2 3 4 5 6 7 ]
 rankId: 6, output: [ 0 1 2 3 4 5 6 7 ]
 rankId: 7, output: [ 0 1 2 3 4 5 6 7 ]
 ```
+
+## Simulation Run on the Polaris Tool Platform
+
+This sample can run on the Polaris platform (simulator) without real hardware. Prerequisites: the Polaris platform is installed (see the [User Guide](https://gitcode.com/cann/hcomm/blob/master/test/hccl_vm/README_en.md) for installation), and the sample has been compiled with `make`.
+
+The installation paths follow the examples in the [User Guide](https://gitcode.com/cann/hcomm/blob/master/test/hccl_vm/README_en.md) (CANN: `/home/workspace/Ascend`; Polaris platform: `/home/workspace/hcomm/test/hccl_vm/hccl_vm_install`). Replace them if your installation paths differ.
+
+```bash
+# 1. Configure environment variables before starting the Polaris platform
+cd /home/workspace/hcomm/test/hccl_vm/hccl_vm_install/bin          # Polaris platform installation directory
+source /home/workspace/Ascend/cann/set_env.sh   # Set CANN environment variables
+export HCCL_OP_EXPANSION_MODE="CCU_SCHED"
+# Or CCU_MS mode: export HCCL_OP_EXPANSION_MODE="CCU_MS"
+# Or AI CPU communication engine mode: export HCCL_OP_EXPANSION_MODE="AI_CPU"
+# Or AIV mode: export HCCL_OP_EXPANSION_MODE="AIV"
+export HCCLVM_ENABLE_DUMP_DATA=1   # Optional: dump operator input/output data; must be set before start
+
+# 2. Start the Polaris platform and enter the (hvm)$> terminal
+./hccl-vm start ascend950_cluster_32_server_normal.yaml --level 1
+
+# 3. Run the following commands in the (hvm)$> terminal
+hccl-vm plugin install @runner     # Install the simulation runner plugin
+hccl-vm mock-comm 118              # Configure an 8-device communication domain (8 ranks)
+/home/workspace/hccl/examples/02_collectives/07_alltoallv/alltoallv   # Run the sample
+hccl-vm plugin run @checker        # Task semantics check
+exit
+```
+
+Success criteria:
+
+- The sample output matches the "Sample Output" section above;
+- The checker reports `All Success`;
+- With dump enabled, `all_rank_input_output.txt` is generated in the installation root directory, containing the input/output data of each rank.
+
+> Note: AICPU mode requires QEMU on x86_64 hosts. See the [User Guide](https://gitcode.com/cann/hcomm/blob/master/test/hccl_vm/README_en.md) for installation and configuration.
