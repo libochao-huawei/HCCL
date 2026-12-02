@@ -95,6 +95,19 @@ void TopoModel::InitL1L2TopoInsts(uint32_t podNum)
 
 void TopoModel::InitTopoInstsMap(uint32_t serverId, uint32_t rankId, const std::vector<uint32_t>& phyIds)
 {
+    // CLOS-only L0场景: POD内全部rank属于同一个CLOS实例, 不注册行/列1DMESH实例
+    // 区别于物理组网模式(行/列1DMESH+CLOS), 通过环境变量ENABLE_CLOS_L0_L2区分
+    char* closL0L2Env = getenv("ENABLE_CLOS_L0_L2");
+    if (closL0L2Env != nullptr && std::string(closL0L2Env) == "1") {
+        auto allRanks = GetAllRanks(phyIds, rankId);
+        instId2RankIds_[serverId][SERVER_CLOS_INSTID] = allRanks;
+        for (auto phyId : phyIds) {
+            dev2TopoInsts_[serverId][phyId].push_back(SERVER_CLOS_INSTID);
+        }
+        is2D = true;
+        return;
+    }
+
     for (auto phyId : phyIds) {
         auto rowId = phyId / GRID_SIZE;
         auto rowInstId = rowId;

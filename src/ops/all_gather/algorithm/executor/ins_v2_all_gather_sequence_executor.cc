@@ -391,4 +391,11 @@ REGISTER_ALG_ATTRS(
     topo.topoCustomCheck = [](const TopoInfoWithNetLayerDetails*) -> bool {
         return false;
     };);
+
+REGISTER_EXECUTOR_BY_TWO_TEMPS(
+    HcclCMDType::HCCL_CMD_ALLGATHER, DpuAllGatherSequenceNHRNHR, InsV2AllGatherSequenceExecutor, TopoMatchTwoLevel,
+    InsTempAllGatherNHR, InsTempAllGatherNHRDPU);
+REGISTER_ALG_ATTRS(DpuAllGatherSequenceNHRNHR, topo.supportLevel0Topos = LEVEL0_TOPO_CLOS;
+                   topo.minTopoLevelNum = TOPO_LEVEL_NUM_2; topo.maxTopoLevelNum = TOPO_LEVEL_NUM_3;
+                   topo.isHostDpuOnly = true;);
 } // namespace ops_hccl

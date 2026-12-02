@@ -37,6 +37,7 @@ constexpr u32 AG_CCU_MAX_RANK_SIZE = 64;
 constexpr u32 AG_CCU_RANK_SIZE = 32;
 constexpr u32 AG_UBX_AIV_BIGDATA_RANK_UPPER = 8;
 constexpr u32 AG_UBX_AIV_BIGDATA_RANK_LOWER = 4;
+constexpr u32 AG_DPU_CLOS_SMALL_RANK_SIZE = 64;
 
 SelectorStatus AllGatherAutoSelector::SelectCcuMsAlgo(
     const TopoInfoWithNetLayerDetails* topoInfo, const OpParam& opParam,
@@ -516,6 +517,16 @@ SelectorStatus AllGatherAutoSelector::SelectDPUAlgo(
                 HCCL_DEBUG("[AllGatherAutoSelector][%s] Algo match [%s]", __func__, selectAlgName.c_str());
                 return SelectorStatus::MATCH;
             }
+        } else if (topoInfo->level0Topo == Level0Shape::CLOS) {
+            if (topoInfo->userRankSize >= AG_DPU_CLOS_SMALL_RANK_SIZE) {
+                // L0走NHR模式
+                selectAlgName = "DpuAllGatherSequenceNHRNHR";
+            } else {
+                // L0走Mesh模式
+                selectAlgName = "DpuAllGatherSequenceMeshNHR";
+            }
+            HCCL_DEBUG("[AllGatherAutoSelector][%s] Algo match [%s]", __func__, selectAlgName.c_str());
+            return SelectorStatus::MATCH;
         } else {
             selectAlgName = "DpuAllGatherSequenceMeshNHR";
             HCCL_DEBUG("[AllGatherAutoSelector][%s] Algo match [%s]", __func__, selectAlgName.c_str());

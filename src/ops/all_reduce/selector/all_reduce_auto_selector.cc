@@ -57,6 +57,8 @@ constexpr u64 AR_2P_DETOUR_DATA_SIZE = 8 * 1024 * 1024;
 constexpr u32 AR_MORE_64P_SEQ_MAX_DATA_SIZE = 32 * 1024 * 1024;
 constexpr u32 AR_CCU_MAX_RANK_SIZE = 64;
 constexpr u64 AR_CCU_SEQ_MAX_DATA_SIZE = 64 * 1024 * 1024;
+constexpr u64 AR_DPU_CLOS_SMALL_DATA_SIZE = 32 * 1024 * 1024;
+constexpr u32 AR_DPU_CLOS_SMALL_RANK_SIZE = 64;
 SelectorStatus AllReduceAutoSelector::SelectCcuMsAlgo(
     const TopoInfoWithNetLayerDetails* topoInfo, const OpParam& opParam,
     const std::map<HcclCMDType, std::vector<HcclAlgoType>>& configAlgMap, std::string& selectAlgName) const
@@ -711,6 +713,8 @@ SelectorStatus AllReduceAutoSelector::SelectDPUAlgo(
     const std::map<HcclCMDType, std::vector<HcclAlgoType>>& configAlgMap, std::string& selectAlgName) const
 {
     std::vector<HcclAlgoType> algos = GetConfiguredAlgorithms(opParam.opType, configAlgMap);
+    u64 perDataSize = DATATYPE_SIZE_TABLE[opParam.DataDes.dataType];
+    u64 dataSize = opParam.DataDes.count * perDataSize;
 
     HCCL_INFO(
         "[AllReduceAutoSelector] hccl algo op config: config opType:%d, level0:%u, level1:%u, level2:%u, level3:%u",
@@ -728,6 +732,15 @@ SelectorStatus AllReduceAutoSelector::SelectDPUAlgo(
                 SelectDpuAllReduceSequenceAlgo(opParam, topoInfo, selectAlgName);
                 return SelectorStatus::MATCH;
             }
+        } else if (topoInfo->level0Topo == Level0Shape::CLOS) {
+            if (topoInfo->userRankSize >= AR_DPU_CLOS_SMALL_RANK_SIZE || dataSize >= AR_DPU_CLOS_SMALL_DATA_SIZE) {
+                selectAlgName = "DpuAllReduceSequenceNHRMesh";
+                HCCL_INFO("[AllReduceAutoSelector] Using algo %s", selectAlgName.c_str());
+                return SelectorStatus::MATCH;
+            }
+            SelectDpuAllReduceSequenceAlgo(opParam, topoInfo, selectAlgName);
+            HCCL_INFO("[AllReduceAutoSelector] Using algo %s", selectAlgName.c_str());
+            return SelectorStatus::MATCH;
         } else {
             SelectDpuAllReduceSequenceAlgo(opParam, topoInfo, selectAlgName);
             return SelectorStatus::MATCH;
