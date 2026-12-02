@@ -13,10 +13,15 @@
 #include "exec_timeout_manager.h"
 #include "hcomm_primitives.h"
 
+#include <algorithm>
+#include <utility>
+
 namespace ops_hccl {
 
 // ========== 内部辅助：参数校验与 tx/rx slice 构造 ==========
 namespace {
+
+    constexpr size_t DPU_MESH_PEERS_PER_ROUND = 16;
 
     bool IsSupportedDataType(const HcclDataType dataType)
     {
@@ -421,6 +426,52 @@ HcclResult DpuBatchTransfer(std::vector<DpuTransferCtx>& pairs, ThreadHandle thr
                     HcommChannelNotifyWaitOnThread(thread, p.rxCh->handle, NOTIFY_IDX_DATA_SIGNAL, execTimeout)));
             }
         }
+    }
+    return HCCL_SUCCESS;
+}
+
+HcclResult DpuBatchTransferGrouped(
+    const std::vector<u32>& commRanks, u32 myRank, std::vector<DpuTransferCtx>&& pairs, ThreadHandle thread,
+    bool isDrainSupported)
+{
+    // 通信两端使用完整的子通信域 rank 列表统一编号。
+    // 无收发任务的对端只参与编号，不下发收发或同步操作。
+    if (pairs.empty() || commRanks.size() <= DPU_MESH_PEERS_PER_ROUND + 1) {
+        return DpuBatchTransfer(pairs, thread, isDrainSupported);
+    }
+
+    std::vector<u32> sortedRanks = commRanks;
+    std::sort(sortedRanks.begin(), sortedRanks.end());
+    const auto myRankIt = std::lower_bound(sortedRanks.begin(), sortedRanks.end(), myRank);
+    CHK_PRT_RET(
+        myRankIt == sortedRanks.end() || *myRankIt != myRank
+            || std::adjacent_find(sortedRanks.begin(), sortedRanks.end()) != sortedRanks.end(),
+        HCCL_ERROR("[DpuBatchTransferGrouped] invalid Mesh rank list for rank[%u].", myRank), HCCL_E_PARA);
+    const size_t myIndex = static_cast<size_t>(myRankIt - sortedRanks.begin());
+
+    std::map<size_t, std::vector<DpuTransferCtx>> rounds;
+    for (auto& pair : pairs) {
+        const bool hasSend = pair.hasSend();
+        const bool hasRecv = pair.hasRecv();
+        if (!hasSend && !hasRecv) {
+            continue;
+        }
+
+        const u32 peerRank = (hasSend ? pair.txCh : pair.rxCh)->remoteRank;
+        const auto peerRankIt = std::lower_bound(sortedRanks.begin(), sortedRanks.end(), peerRank);
+        CHK_PRT_RET(
+            peerRankIt == sortedRanks.end() || *peerRankIt != peerRank || peerRank == myRank
+                || (hasSend && hasRecv && pair.rxCh->remoteRank != peerRank),
+            HCCL_ERROR("[DpuBatchTransferGrouped] invalid Mesh peer[%u] for rank[%u].", peerRank, myRank), HCCL_E_PARA);
+
+        const size_t peerIndex = static_cast<size_t>(peerRankIt - sortedRanks.begin());
+        // 异或的交换性保证两端算出相同轮次。固定本端下标时，不同对端的异或结果互不相同。
+        const size_t round = (myIndex ^ peerIndex) / DPU_MESH_PEERS_PER_ROUND;
+        rounds[round].push_back(std::move(pair));
+    }
+    for (auto& [round, roundPairs] : rounds) {
+        HCCL_DEBUG("[DpuBatchTransferGrouped] rank[%u] round[%zu] peerNum[%zu].", myRank, round, roundPairs.size());
+        CHK_RET(DpuBatchTransfer(roundPairs, thread, isDrainSupported));
     }
     return HCCL_SUCCESS;
 }

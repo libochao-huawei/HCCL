@@ -13,6 +13,7 @@
 
 #include <algorithm>
 #include <set>
+#include <utility>
 
 namespace ops_hccl {
 
@@ -511,7 +512,7 @@ HcclResult InsTempDpuReduceScatterVMesh::RunDpuTransfer(
         pairs.push_back(ctx);
     }
 
-    CHK_RET(DpuBatchTransfer(pairs, thread, isDrainSupported));
+    CHK_RET(DpuBatchTransferGrouped(commRanks, myRank_, std::move(pairs), thread, isDrainSupported));
     HCCL_INFO("[InsTempDpuReduceScatterVMesh] [RunDpuTransfer] end");
     return HCCL_SUCCESS;
 }

@@ -12,6 +12,8 @@
 #include "dpu_alg_nhr_opt_wrapper.h"
 #include "exec_timeout_manager.h"
 
+#include <utility>
+
 namespace ops_hccl {
 std::vector<CostModelParam> InsTempReduceScatterMesh1dDpu::CalcCostCoeff(CalcCostCoeffParam param)
 {
@@ -227,7 +229,7 @@ HcclResult InsTempReduceScatterMesh1dDpu::RunDpuTransfer(
         pairs.push_back(ctx);
     }
 
-    CHK_RET(DpuBatchTransfer(pairs, thread, isDrainSupported));
+    CHK_RET(DpuBatchTransferGrouped(rankIds, myRank_, std::move(pairs), thread, isDrainSupported));
     return HCCL_SUCCESS;
 }
 

@@ -88,6 +88,12 @@ HcclResult CheckWriteReduceTransfer(const DpuTransferCtx& transfer, HcclDataType
  */
 HcclResult DpuBatchTransfer(std::vector<DpuTransferCtx>& pairs, ThreadHandle thread = 0, bool isDrainSupported = false);
 
+// 仅用于 Mesh。commRanks 是完整的子通信域 rank 列表，pairs 中每个收发上下文对应一个对端。
+// 通信两端使用相同轮次。拆成多批时会移动 pairs 中的收发上下文。
+HcclResult DpuBatchTransferGrouped(
+    const std::vector<u32>& commRanks, u32 myRank, std::vector<DpuTransferCtx>&& pairs, ThreadHandle thread = 0,
+    bool isDrainSupported = false);
+
 /**
  * @brief 单个NHR step的DPU write-reduce传输：前同步 → write-reduce → Drain/Fence → 后同步。
  *        调用前须完成slice元数据、数据类型、规约操作和channel校验，本函数仅执行通信。

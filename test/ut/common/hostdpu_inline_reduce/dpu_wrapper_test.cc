@@ -10,6 +10,9 @@
 
 #include "wrapper_test_common.h"
 
+#include <map>
+#include <utility>
+
 namespace wrapper_ut {
 
 TEST_F(DpuWriteReduceTest, ExecutesSupportedTypeAndReduceOpMatrix)
@@ -416,6 +419,99 @@ TEST_F(DpuWriteReduceTest, ExistingBatchTransferStillUsesPlainWrite)
                 return call.api == StubApi::WRITE_REDUCE;
             }),
         0);
+}
+
+TEST_F(DpuWriteReduceTest, GroupedMeshBoundsBatchesAndUsesTheSamePeerRounds)
+{
+    std::array<u8, 8> src{}, dst{};
+    for (const u32 rankCount : {16U, 17U, 18U, 33U}) {
+        std::vector<u32> ranks;
+        std::vector<ChannelInfo> channels;
+        for (u32 index = 0; index < rankCount; ++index) {
+            ranks.push_back(10 + 3 * index);
+            channels.push_back(MakeChannel(index + 1));
+            channels.back().remoteRank = ranks.back();
+        }
+        for (u32 myIndex = 0; myIndex < rankCount; ++myIndex) {
+            SCOPED_TRACE(testing::Message() << "rankCount=" << rankCount << " myIndex=" << myIndex);
+            g_calls.clear();
+            std::map<u32, std::vector<ChannelHandle>> expectedRounds;
+            std::vector<DpuTransferCtx> pairs;
+            for (u32 peerIndex = 0; peerIndex < rankCount; ++peerIndex) {
+                if (peerIndex == myIndex) {
+                    continue;
+                }
+                auto& pair = pairs.emplace_back();
+                pair.txCh = &channels[peerIndex];
+                AddSendSlice(pair, src.data(), 0, dst.data(), 0, 8, 4);
+                const u32 round = rankCount <= 17 ? 0 : (myIndex ^ peerIndex) / 16;
+                expectedRounds[round].push_back(pair.txCh->handle);
+            }
+            auto unorderedRanks = ranks;
+            if (myIndex % 2 != 0) {
+                std::reverse(unorderedRanks.begin(), unorderedRanks.end());
+            }
+            ASSERT_EQ(DpuBatchTransferGrouped(unorderedRanks, ranks[myIndex], std::move(pairs)), HCCL_SUCCESS);
+            auto expected = expectedRounds.begin();
+            std::vector<ChannelHandle> writes;
+            for (const auto& call : g_calls) {
+                if (call.api == StubApi::WRITE) {
+                    writes.push_back(call.channel);
+                } else if (call.api == StubApi::FENCE) {
+                    ASSERT_NE(expected, expectedRounds.end());
+                    EXPECT_LE(writes.size(), 16);
+                    EXPECT_EQ(writes, expected->second);
+                    writes.clear();
+                    ++expected;
+                }
+            }
+            EXPECT_TRUE(writes.empty());
+            EXPECT_EQ(expected, expectedRounds.end());
+        }
+    }
+}
+
+TEST_F(DpuWriteReduceTest, GroupedMeshKeepsSparseOneWayPeersAndRepeatedSlices)
+{
+    std::array<u8, 16> src{}, dst{};
+    std::vector<u32> ranks;
+    for (u32 rank = 0; rank < 34; ++rank) {
+        ranks.push_back(rank);
+    }
+    auto tx = MakeChannel(1);
+    auto rx = MakeChannel(2);
+    tx.remoteRank = 1;
+    rx.remoteRank = 33;
+    std::vector<DpuTransferCtx> pairs(3);
+    pairs[0].rxCh = &rx;
+    pairs[2].txCh = &tx;
+    for (u32 offset : {0U, 8U}) {
+        AddRecvSlice(pairs[0], src.data(), dst.data(), 8, 4);
+        AddSendSlice(pairs[2], src.data(), offset, dst.data(), offset, 8, 4);
+    }
+
+    ASSERT_EQ(DpuBatchTransferGrouped(ranks, 0, std::move(pairs)), HCCL_SUCCESS);
+    const std::vector<std::tuple<StubApi, ChannelHandle, u32>> expected{
+        {StubApi::WAIT, tx.handle, NOTIFY_IDX_STEP_SYNC},
+        {StubApi::WRITE, tx.handle, NOTIFY_IDX_DATA_SIGNAL},
+        {StubApi::WRITE, tx.handle, NOTIFY_IDX_DATA_SIGNAL},
+        {StubApi::DRAIN, tx.handle, 0},
+        {StubApi::FENCE, 0, 0},
+        {StubApi::RECORD, rx.handle, NOTIFY_IDX_STEP_SYNC},
+        {StubApi::DRAIN, rx.handle, 0},
+        {StubApi::FENCE, 0, 0},
+        {StubApi::WAIT, rx.handle, NOTIFY_IDX_DATA_SIGNAL},
+        {StubApi::WAIT, rx.handle, NOTIFY_IDX_DATA_SIGNAL},
+    };
+    ASSERT_EQ(g_calls.size(), expected.size());
+    for (size_t index = 0; index < expected.size(); ++index) {
+        const auto& call = g_calls[index];
+        EXPECT_EQ(std::make_tuple(call.api, call.channel, call.notifyIdx), expected[index]);
+    }
+    EXPECT_EQ(g_calls[1].src, src.data());
+    EXPECT_EQ(g_calls[2].src, src.data() + 8);
+    EXPECT_EQ(g_calls[1].dst, dst.data());
+    EXPECT_EQ(g_calls[2].dst, dst.data() + 8);
 }
 
 TEST(ReduceScatterNhrDpuStepTest, BuildsStableStepsForPowerOfTwoAndNonPowerOfTwoRanks)

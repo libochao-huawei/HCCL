@@ -197,7 +197,8 @@ HcclResult CalcChannelRequestMesh1DWithPriorityTopo(
     return HCCL_SUCCESS;
 }
 
-HcclResult DpuBatchTransfer(std::vector<DpuTransferCtx>& pairs, ThreadHandle, bool)
+HcclResult
+DpuBatchTransferGrouped(const std::vector<u32>&, u32, std::vector<DpuTransferCtx>&& pairs, ThreadHandle, bool)
 {
     EXPECT_TRUE(pairs.empty());
     return HCCL_SUCCESS;
