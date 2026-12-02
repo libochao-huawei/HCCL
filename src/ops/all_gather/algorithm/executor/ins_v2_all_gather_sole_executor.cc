@@ -381,7 +381,7 @@ REGISTER_EXEC_V2(
 REGISTER_ALG_ATTRS(
     AicpuAllGatherSoleMesh, topo.isSupportLevel0PcieMix = true; topo.requireAllMeshConnected = true;
     topo.maxTopoLevelNum = 1; topo.supportLevel0Topos = LEVEL0_TOPO_MESH_1D | LEVEL0_TOPO_MESH_1D_CLOS;
-    topo.topoCustomCheck = [](const TopoInfoWithNetLayerDetails* topo) -> bool {
+    topo.topoPrecondCheck = [](const TopoInfoWithNetLayerDetails* topo) -> bool {
         if (topo->level0Topo == Level0Shape::MESH_1D_CLOS) {
             if (topo->level0PcieMix) {
                 return AutoSelectorBase::IsLayerAllConnetedWithTopo(topo, 0, CommTopo::COMM_TOPO_1DMESH);
@@ -414,16 +414,22 @@ REGISTER_ALG_ATTRS(
             topo->serverNum == 2 && topo->userRankSize == 16 && totalSize >= 32ULL * 1024 * 1024
             && totalSize <= 64ULL * 1024 * 1024 && topo->level0Topo == Level0Shape::MESH_1D);
     };
-    topo.topoCustomCheck = [](const TopoInfoWithNetLayerDetails* topo) -> bool {
-        if (topo->topoLevelNums == 1 && topo->level0Topo == Level0Shape::MESH_1D) {
-            return false;
-        }
+    // 物理前提(硬检查, 强制指定/tuner均不可绕过): MESH_1D_CLOS 分组形态窗口,
+    // 含并发分组可行性判定(rank<=MAX_RANK_NUM_FOR_CONCURRENT_ALGO)
+    topo.topoPrecondCheck = [](const TopoInfoWithNetLayerDetails* topo) -> bool {
         if (topo->level0Topo == Level0Shape::MESH_1D_CLOS) {
             bool isEqual = false;
             bool isMultiple = false;
             AutoSelectorBase::CheckMeshNumEqualToClosNum(topo, isEqual);
             AutoSelectorBase::CheckClosNumMultipleOfMeshNum(topo, isMultiple);
             return !(isEqual && topo->userRankSize <= MAX_RANK_NUM_FOR_CONCURRENT_ALGO) && isMultiple;
+        }
+        return true;
+    };
+    // 软策略保留: 单级 MESH_1D 拒绝为选路偏好(该场景默认由 SoleMesh 承接), 非物理前提
+    topo.topoCustomCheck = [](const TopoInfoWithNetLayerDetails* topo) -> bool {
+        if (topo->topoLevelNums == 1 && topo->level0Topo == Level0Shape::MESH_1D) {
+            return false;
         }
         return true;
     };
@@ -465,7 +471,7 @@ REGISTER_ALG_ATTRS(
     CcuMSAllGatherSoleMesh, topo.maxTopoLevelNum = 1;
     topo.supportLevel0Topos = LEVEL0_TOPO_MESH_1D | LEVEL0_TOPO_MESH_1D_CLOS; topo.isSupportLevel0PcieMix = true;
     topo.requireAllMeshConnected = true; op.isSupportInplace = false;
-    topo.topoCustomCheck = [](const TopoInfoWithNetLayerDetails* topo) -> bool {
+    topo.topoPrecondCheck = [](const TopoInfoWithNetLayerDetails* topo) -> bool {
         if (topo->level0Topo == Level0Shape::MESH_1D_CLOS) {
             if (topo->level0PcieMix) {
                 return AutoSelectorBase::IsLayerAllConnetedWithTopo(topo, 0, CommTopo::COMM_TOPO_1DMESH);
@@ -503,7 +509,7 @@ REGISTER_ALG_ATTRS(
     AivAllGatherSoleMesh, topo.maxTopoLevelNum = TOPO_LEVEL_NUM_2; topo.maxSupportRankSize = MAX_RANK_SIZE;
     topo.supportLevel0Topos = LEVEL0_TOPO_MESH_1D | LEVEL0_TOPO_CLOS | LEVEL0_TOPO_MESH_1D_CLOS;
     topo.isSupportLevel0PcieMix = true; topo.isSupportLevel1Nhr = true;
-    topo.topoCustomCheck = [](const TopoInfoWithNetLayerDetails* topo) -> bool {
+    topo.topoPrecondCheck = [](const TopoInfoWithNetLayerDetails* topo) -> bool {
         return !topo->topLevelUboe;
     };
     op.opCustomCheck = [](const OpParam& opParam, const TopoInfoWithNetLayerDetails* topo) -> bool {
@@ -552,7 +558,7 @@ REGISTER_ALG_ATTRS(
     CcuSchedAllGatherSoleMeshConcur, topo.maxSupportRankSize = CCU_SCHED_MAX_RANK_SIZE;
     topo.isSupportLevel0PcieMix = true; topo.requireAllMeshConnected = true; topo.maxTopoLevelNum = 1;
     topo.supportLevel0Topos = LEVEL0_TOPO_MESH_1D | LEVEL0_TOPO_MESH_1D_CLOS;
-    topo.supportDevTypes = {HcclDevType::DEV_TYPE_960}; topo.topoCustomCheck =
+    topo.supportDevTypes = {HcclDevType::DEV_TYPE_960}; topo.topoPrecondCheck =
                                                             [](const TopoInfoWithNetLayerDetails* topo) {
                                                                 return topo->netLayerDetails.netLayerNum > 1;
                                                             };

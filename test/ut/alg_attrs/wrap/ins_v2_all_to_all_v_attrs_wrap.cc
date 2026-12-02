@@ -11,7 +11,7 @@
 // UT 专用包装编译单元（pairwise_alg_attrs_test 目标独享）：
 // 以直接 #include 生产源文件的方式，使 ins_v2_all_to_all_v_sole_executor.cc 中的
 // REGISTER_ALG_ATTRS 注册体在本测试进程中执行，AlgAttrsRegistry 中的
-// topoCustomCheck / topoPriorityCheck lambda 即为生产真实实现，UT 断言直接作用于
+// topoPrecondCheck / topoCustomCheck / topoPriorityCheck lambda 即为生产真实实现，UT 断言直接作用于
 // 生产注册项（非测试内复刻条件）。
 //
 // 同时将 REGISTER_EXEC_V2 展开置空：executor 注册会实例化

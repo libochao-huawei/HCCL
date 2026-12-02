@@ -579,7 +579,7 @@ REGISTER_EXEC_V2(
     InsTempAlltoAllVMesh1D);
 REGISTER_ALG_ATTRS(
     AicpuAllToAllSoleMesh, topo.supportLevel0Topos = LEVEL0_TOPO_MESH_1D | LEVEL0_TOPO_MESH_1D_CLOS | LEVEL0_TOPO_CLOS;
-    topo.isSupportLevel0PcieMix = true; topo.topoCustomCheck = [](const TopoInfoWithNetLayerDetails* t) -> bool {
+    topo.isSupportLevel0PcieMix = true; topo.topoPrecondCheck = [](const TopoInfoWithNetLayerDetails* t) -> bool {
         if (t->level0Topo == Level0Shape::MESH_1D_CLOS) {
             return t->level0PcieMix;
         }
@@ -595,7 +595,7 @@ REGISTER_EXEC_V2(
     InsTempAlltoAllVMesh1D);
 REGISTER_ALG_ATTRS(
     AicpuAllToAllVSoleMesh, topo.supportLevel0Topos = LEVEL0_TOPO_ANY; topo.isSupportLevel0PcieMix = true;
-    topo.topoCustomCheck = [](const TopoInfoWithNetLayerDetails* t) -> bool {
+    topo.topoPrecondCheck = [](const TopoInfoWithNetLayerDetails* t) -> bool {
         if (t->level0Topo == Level0Shape::MESH_1D_CLOS) {
             return t->level0PcieMix;
         }
@@ -631,16 +631,19 @@ REGISTER_ALG_ATTRS(
     AicpuAllToAllSolePairwise, topo.supportLevel0Topos = LEVEL0_TOPO_MESH_1D; topo.minTopoLevelNum = TOPO_LEVEL_NUM_2;
     // AlltoAll 非V 可通过 cost 竞争区分算法优先级，无需 topoPriorityCheck 排他
     // 当前ranksize暂无上限要求
-    topo.topoCustomCheck = [](const TopoInfoWithNetLayerDetails* t) -> bool {
-        const u32 rankSize = t->userRankSize;
+    // 物理前提(硬检查, preferred/tuner不可绕过): 板内配对结构(8卡/模块、对称、%16对齐、顶层单实例全连接);
+    // >64P 偏好窗口留 topoCustomCheck 软策略(小规模默认由 Mesh 承接, 强制指定可绕过)
+    topo.topoPrecondCheck = [](const TopoInfoWithNetLayerDetails* t) -> bool {
         if (t->physicalLevels.empty()) {
             return false;
         }
         const auto& topLayer = t->physicalLevels.back();
         return (t->deviceNumPerModule == PAIRWISE_RANK_NUM_PER_BOARD) && t->level0Symmetric
-               && (rankSize > PAIRWISE_MIN_RANK_SIZE) && (rankSize % PAIRWISE_UNIT_RANK_SIZE == 0)
-               && (topLayer.instSizeListByLayer.size() == 1)
-               && (rankSize == topLayer.localRanks.size()); // 最高层全连接
+               && (t->userRankSize % PAIRWISE_UNIT_RANK_SIZE == 0) && (topLayer.instSizeListByLayer.size() == 1)
+               && (t->userRankSize == topLayer.localRanks.size()); // 最高层全连接
+    };
+    topo.topoCustomCheck = [](const TopoInfoWithNetLayerDetails* t) -> bool {
+        return t->userRankSize > PAIRWISE_MIN_RANK_SIZE;
     };);
 REGISTER_EXEC_V2(
     HcclCMDType::HCCL_CMD_ALLTOALLV, AicpuAllToAllVSolePairwise, InsV2AlltoAllVSoleExecutor, TopoMatchOneLevel,
@@ -652,6 +655,8 @@ REGISTER_ALG_ATTRS(
     // 当前命中者含 AicpuAllToAllVSoleMesh 与 AicpuAllToAllVSequenceMeshMesh（后者 cost 仍为 MDE 占位值，
     // 标定后需重新评估排他范围）。
     // V 类算子 cost 为固定引擎常量（同引擎内无差异），不能用 cost 竞争区分同引擎多算法优先级。
+    // 拆分口径: 物理前提(板内配对结构+<=128P模板验证上限)走 topoPrecondCheck 硬检查,
+    // >64P 偏好窗口留 topoCustomCheck 软策略(小规模默认由 Mesh 承接, 强制指定可绕过)
     auto isPairwiseScenario = [](const TopoInfoWithNetLayerDetails* t) -> bool {
         const u32 rankSize = t->userRankSize;
         if (t->physicalLevels.empty()) {
@@ -663,7 +668,22 @@ REGISTER_ALG_ATTRS(
                && (rankSize <= PAIRWISE_MAX_RANK_SIZE) && (topLayer.instSizeListByLayer.size() == 1)
                && (rankSize == topLayer.localRanks.size()); // 最高层全连接
     };
-    topo.topoCustomCheck = isPairwiseScenario; topo.topoPriorityCheck = isPairwiseScenario;);
+    auto isPairwiseStructural = [](const TopoInfoWithNetLayerDetails* t) -> bool {
+        const u32 rankSize = t->userRankSize;
+        if (t->physicalLevels.empty()) {
+            return false;
+        }
+        const auto& topLayer = t->physicalLevels.back();
+        return (t->deviceNumPerModule == PAIRWISE_RANK_NUM_PER_BOARD) && t->level0Symmetric
+               && (rankSize % PAIRWISE_UNIT_RANK_SIZE == 0) && (rankSize <= PAIRWISE_MAX_RANK_SIZE)
+               && (topLayer.instSizeListByLayer.size() == 1)
+               && (rankSize == topLayer.localRanks.size()); // 最高层全连接
+    };
+    topo.topoPrecondCheck = isPairwiseStructural;
+    topo.topoCustomCheck = [](const TopoInfoWithNetLayerDetails* t) -> bool {
+        return t->userRankSize > PAIRWISE_MIN_RANK_SIZE;
+    };
+    topo.topoPriorityCheck = isPairwiseScenario;);
 REGISTER_EXEC_V2(
     HcclCMDType::HCCL_CMD_ALLTOALLVC, AicpuAllToAllVCSolePairwise, InsV2AlltoAllVSoleExecutor, TopoMatchOneLevel,
     InsTempAllToAllVPairwise);
@@ -671,6 +691,7 @@ REGISTER_ALG_ATTRS(
     AicpuAllToAllVCSolePairwise, topo.supportLevel0Topos = LEVEL0_TOPO_MESH_1D; topo.minTopoLevelNum = TOPO_LEVEL_NUM_2;
     // 刻意收紧准入：超出范围由 AicpuAllToAllVCSoleMesh（LEVEL0_TOPO_ANY）兜底。
     // topoPriorityCheck 排他范围同 V 侧：含 AicpuAllToAllVCSoleMesh 与 AicpuAllToAllVCSequenceMeshMesh。
+    // 拆分口径同 V 侧: 物理前提(板内配对结构+<=128P)走 precond 硬检查, >64P 偏好窗口留软策略
     auto isVCPairwiseScenario = [](const TopoInfoWithNetLayerDetails* t) -> bool {
         const u32 rankSize = t->userRankSize;
         if (t->physicalLevels.empty()) {
@@ -682,7 +703,22 @@ REGISTER_ALG_ATTRS(
                && (rankSize <= PAIRWISE_MAX_RANK_SIZE) && (topLayer.instSizeListByLayer.size() == 1)
                && (rankSize == topLayer.localRanks.size()); // 最高层全连接
     };
-    topo.topoCustomCheck = isVCPairwiseScenario; topo.topoPriorityCheck = isVCPairwiseScenario;);
+    auto isVCPairwiseStructural = [](const TopoInfoWithNetLayerDetails* t) -> bool {
+        const u32 rankSize = t->userRankSize;
+        if (t->physicalLevels.empty()) {
+            return false;
+        }
+        const auto& topLayer = t->physicalLevels.back();
+        return (t->deviceNumPerModule == PAIRWISE_RANK_NUM_PER_BOARD) && t->level0Symmetric
+               && (rankSize % PAIRWISE_UNIT_RANK_SIZE == 0) && (rankSize <= PAIRWISE_MAX_RANK_SIZE)
+               && (topLayer.instSizeListByLayer.size() == 1)
+               && (rankSize == topLayer.localRanks.size()); // 最高层全连接
+    };
+    topo.topoPrecondCheck = isVCPairwiseStructural;
+    topo.topoCustomCheck = [](const TopoInfoWithNetLayerDetails* t) -> bool {
+        return t->userRankSize > PAIRWISE_MIN_RANK_SIZE;
+    };
+    topo.topoPriorityCheck = isVCPairwiseScenario;);
 #if CANN_VERSION_NUM >= CANN_VERSION(9, 0, 0)
 // UBX 场景并入 Dpu 标准注册（TopoMatchOneLevel），分流由 selector 保证
 REGISTER_EXEC_V2(
@@ -717,7 +753,7 @@ REGISTER_ALG_ATTRS(
     CcuSchedAllToAllSoleMesh, topo.maxSupportRankSize = CCU_SCHED_MAX_RANK_SIZE;
     topo.supportLevel0Topos = LEVEL0_TOPO_MESH_1D | LEVEL0_TOPO_MESH_1D_CLOS; topo.maxTopoLevelNum = 1;
     topo.isSupportLevel0PcieMix = true; topo.requireAllMeshConnected = true; op.isSupportInplace = false;
-    topo.topoCustomCheck = [](const TopoInfoWithNetLayerDetails* t) -> bool {
+    topo.topoPrecondCheck = [](const TopoInfoWithNetLayerDetails* t) -> bool {
         if (t->level0Topo == Level0Shape::MESH_1D_CLOS) {
             return t->level0PcieMix && AutoSelectorBase::IsLayerAllConnetedWithTopo(t, 0, CommTopo::COMM_TOPO_1DMESH);
         }
@@ -731,17 +767,17 @@ REGISTER_ALG_ATTRS(
     topo.supportLevel0Topos = LEVEL0_TOPO_MESH_1D | LEVEL0_TOPO_CLOS; topo.maxTopoLevelNum = TOPO_LEVEL_NUM_2;
     op.isSupportInplace = false; topo.topoPrecondCheck = [](const TopoInfoWithNetLayerDetails* t) -> bool {
         // 硬前提(强制指定/tuner均不可绕过):
+        // UBX机型(350L)由MultiJetty家族承接, 本算法排除(机型为拓扑属性, 归硬检查);
         // 纯CLOS level0(960 POD CLOS双平面): layer0为POD级单实例交换网时topoLevelNums可为1,
         // 两die均有CLOS链路可达全部对端, 允许单层;
         // MESH_1D必须两层拓扑: 单层MESH(如1dpod64单board内8p, 无跨board对端)时CLOS槽位无链路, 不支持
+        if (t->isUBX) {
+            return false;
+        }
         if (t->level0Topo == Level0Shape::CLOS) {
             return true;
         }
         return t->level0Topo == Level0Shape::MESH_1D && t->topoLevelNums >= TOPO_LEVEL_NUM_2;
-    };
-    topo.topoCustomCheck = [](const TopoInfoWithNetLayerDetails* t) -> bool {
-        // UBX机型排除维持原注册的软过滤口径(原topoCustomCheck: return !t->isUBX)
-        return !t->isUBX;
     };);
 #endif // !HCCL_CANN_COMPAT_850
 REGISTER_EXEC_V2(
@@ -751,7 +787,7 @@ REGISTER_ALG_ATTRS(
     AivAllToAllSoleMesh, topo.maxSupportRankSize = MAX_RANK_SIZE;
     topo.supportLevel0Topos = LEVEL0_TOPO_MESH_1D | LEVEL0_TOPO_MESH_1D_CLOS | LEVEL0_TOPO_CLOS;
     topo.maxTopoLevelNum = 2; topo.isSupportLevel0PcieMix = true;
-    topo.topoCustomCheck = [](const TopoInfoWithNetLayerDetails* t) -> bool {
+    topo.topoPrecondCheck = [](const TopoInfoWithNetLayerDetails* t) -> bool {
         return !t->topLevelUboe;
     };
     op.opCustomCheck = [](const OpParam& opParam, const TopoInfoWithNetLayerDetails* topo) -> bool {
@@ -782,7 +818,9 @@ REGISTER_ALG_ATTRS(
     CcuSchedAllToAllSoleMeshMultiJetty, topo.maxSupportRankSize = CCU_SCHED_MAX_RANK_SIZE;
     topo.supportLevel0Topos = LEVEL0_TOPO_MESH_1D_CLOS | LEVEL0_TOPO_MESH_1D; topo.maxTopoLevelNum = TOPO_LEVEL_NUM_2;
     op.unsupportedDataTypes = UNSUPPORTED_INT8_AND_64BIT; op.isSupportInplace = false;
-    topo.topoCustomCheck = [](const TopoInfoWithNetLayerDetails* t) -> bool {
+    // 硬前提(强制指定/tuner均不可绕过): MESH_1D 需 UBX 机型(MultiJetty 链路仅 350L UBX 存在),
+    // 原topoCustomCheck软策略会被HCCL_ALGO强制指定绕过, 导致非UBX拓扑误选后运行期失败
+    topo.topoPrecondCheck = [](const TopoInfoWithNetLayerDetails* t) -> bool {
         if (t->level0Topo == Level0Shape::MESH_1D) {
             return t->isUBX;
         } else if (t->topoLevelNums > 1) {

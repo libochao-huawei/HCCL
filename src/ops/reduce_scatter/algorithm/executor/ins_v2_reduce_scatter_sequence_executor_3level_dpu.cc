@@ -390,7 +390,7 @@ REGISTER_ALG_ATTRS(
     // 中间层网型须为 CLOS(目标场景为超节点内 clos)且为设备侧(host 侧 CLOS 不适配 L1 的设备侧 NHR 模板)。
     // hostdpu 标准三层布局物理层自底向上为 [框内mesh, 框间, HOST DPU], 锚点把 L0/L1 定为首/中/末层
     // (FindAnchors), L1 即 physicalLevels[1]。非三层布局不在目标域, 保守过滤(回退二级 DPU 承接)。
-    topo.topoCustomCheck = [](const TopoInfoWithNetLayerDetails* topo) -> bool {
+    topo.topoPrecondCheck = [](const TopoInfoWithNetLayerDetails* topo) -> bool {
         return topo->physicalLevels.size() == TOPO_LEVEL_NUM_3
                && topo->physicalLevels[1].topoType == CommTopo::COMM_TOPO_CLOS
                && topo->physicalLevels[1].locType == EndpointLocType::ENDPOINT_LOC_TYPE_DEVICE;

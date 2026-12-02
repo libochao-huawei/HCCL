@@ -10,8 +10,8 @@
 
 // UT 桩：pairwise_alg_attrs_test 的最小链接符号集。
 // 被桩函数仅在 executor attrs 注册 lambda 体内或 alg_parse.cc 的环境变量/HCCL_ALGO
-// 解析路径中引用，本 UT 只断言 topoCustomCheck / topoPriorityCheck，不触发对它们的
-// 运行时调用，桩实现仅需满足链接。
+// 解析路径中引用，本 UT 只断言 topoPrecondCheck / topoCustomCheck / topoPriorityCheck，
+// 不触发对它们的运行时调用，桩实现仅需满足链接。
 //
 // 可注入性：HcclGetHcclAlgo / GetEnv 返回值可通过 SetHcclAlgoOverride / SetEnvOverride
 // 全局注入，默认空串保持"用户未指定算法 / 环境变量未设置"语义。

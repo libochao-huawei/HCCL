@@ -1208,7 +1208,7 @@ REGISTER_ALG_ATTRS(
     // UBX 的 Mesh/CLOS 可位于同一网络层，两个网络层即可表达三级算法。
     topo.minTopoLevelNum = 2;
     topo.supportLevel0Topos = LEVEL0_TOPO_MESH_1D_CLOS; topo.isSupportLevel0PcieMix = false;
-    topo.topoCustomCheck = [](const TopoInfoWithNetLayerDetails* topo) -> bool {
+    topo.topoPrecondCheck = [](const TopoInfoWithNetLayerDetails* topo) -> bool {
         if (topo->deviceNumPerModule == 1) {
             return false;
         }
@@ -1223,7 +1223,7 @@ REGISTER_EXEC_V2_MULTI(
 REGISTER_ALG_ATTRS(
     DpuBroadcastPipeLineMeshNHRNHRNDA, topo.minTopoLevelNum = 2; topo.maxTopoLevelNum = 2; topo.isHostDpuOnly = true;
     topo.supportLevel0Topos = LEVEL0_TOPO_MESH_1D_CLOS;
-    topo.topoCustomCheck = [](const TopoInfoWithNetLayerDetails* topo) -> bool {
+    topo.topoPrecondCheck = [](const TopoInfoWithNetLayerDetails* topo) -> bool {
         return !topo->level0PcieMix;
     });
 } // namespace ops_hccl

@@ -1022,7 +1022,7 @@ REGISTER_ALG_ATTRS(
     AicpuAllReduceSequenceMeshNHRAicpuReduce, topo.supportLevel0Topos = LEVEL0_TOPO_MESH_1D | LEVEL0_TOPO_MESH_1D_CLOS;
     topo.maxTopoLevelNum = 2; topo.isSupportLevel0PcieMix = true;
     topo.isSupportLevel1Nhr = true; // 框间即 NHR 模板，L1 报 NHR 形态的拓扑（如分轨组网）不应被拦
-    topo.topoCustomCheck = [](const TopoInfoWithNetLayerDetails* topo) -> bool {
+    topo.topoPrecondCheck = [](const TopoInfoWithNetLayerDetails* topo) -> bool {
         if (topo->level0PcieMix) {
             return !AutoSelectorBase::IsLayerAllConnetedWithTopo(topo, 0, CommTopo::COMM_TOPO_1DMESH);
         }

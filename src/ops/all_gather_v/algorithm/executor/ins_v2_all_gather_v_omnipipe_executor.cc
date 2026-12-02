@@ -564,7 +564,9 @@ REGISTER_EXECUTOR_BY_TWO_TEMPS(
 REGISTER_ALG_ATTRS(
     AicpuAllGatherVPipeLineMeshNHR, topo.supportLevel0Topos = LEVEL0_TOPO_MESH_1D_CLOS;
     topo.maxTopoLevelNum = TOPO_LEVEL_NUM_1; topo.isSupportLevel0PcieMix = false; op.isSupportInplace = false;
-    topo.topoCustomCheck = [](const TopoInfoWithNetLayerDetails* topo) -> bool {
+    // 硬前提(强制指定/tuner均不可绕过): mesh/clos分组形态(与非V版 AicpuAllGatherPipeLineMeshNHR 同族口径),
+    // 强制指定不可绕过
+    topo.topoPrecondCheck = [](const TopoInfoWithNetLayerDetails* topo) -> bool {
         bool isEqual = false;
         bool isMultiple = false;
         AutoSelectorBase::CheckMeshNumEqualToClosNum(topo, isEqual);

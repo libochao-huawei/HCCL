@@ -521,7 +521,7 @@ REGISTER_EXECUTOR_BY_TWO_TEMPS(
     InsTempScatterMesh1D, InsTempScatterNHR);
 REGISTER_ALG_ATTRS(
     AicpuScatterConcurMeshNHR, topo.maxTopoLevelNum = 1; topo.supportLevel0Topos = LEVEL0_TOPO_MESH_1D_CLOS;
-    topo.topoCustomCheck = [](const TopoInfoWithNetLayerDetails* topo) -> bool {
+    topo.topoPrecondCheck = [](const TopoInfoWithNetLayerDetails* topo) -> bool {
         return AutoSelectorBase::IsLayerAllConnetedWithTopo(topo, 0, CommTopo::COMM_TOPO_1DMESH);
     });
 #endif
@@ -532,7 +532,7 @@ REGISTER_EXECUTOR_BY_TWO_TEMPS(
     CcuTempScatterMesh1D, CcuTempScatterNHR1DMem2Mem);
 REGISTER_ALG_ATTRS(
     CcuSchedScatterConcurMeshNHR, topo.maxTopoLevelNum = 1; topo.supportLevel0Topos = LEVEL0_TOPO_MESH_1D_CLOS;
-    topo.topoCustomCheck = [](const TopoInfoWithNetLayerDetails* topo) -> bool {
+    topo.topoPrecondCheck = [](const TopoInfoWithNetLayerDetails* topo) -> bool {
         return AutoSelectorBase::IsLayerAllConnetedWithTopo(topo, 0, CommTopo::COMM_TOPO_1DMESH);
     });
 #endif

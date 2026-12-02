@@ -82,7 +82,7 @@ struct TopoInfoWithNetLayerDetails {
     u32 userRankSize = 1;
     Level0Shape level0Topo = Level0Shape::MESH_1D;
     bool level0PcieMix = false;
-    // 下面两项只被 AivBatchSendRecvSoleMesh 注册的 topoCustomCheck 读取
+    // 下面两项只被 AivBatchSendRecvSoleMesh 注册的 topoPrecondCheck 读取
     bool level2UbRtp = false;
     bool topLevelUboe = false;
 };
@@ -94,6 +94,8 @@ struct TopoAttrs {
     bool isSupportLevel0PcieMix = false;
     u32 maxSupportRankSize = 0;
     std::function<bool(const TopoInfoWithNetLayerDetails*)> topoCustomCheck = nullptr;
+    // 物理前提（硬检查）：与 topoCustomCheck 同签名，对齐生产 alg_param.h 语义
+    std::function<bool(const TopoInfoWithNetLayerDetails*)> topoPrecondCheck = nullptr;
 };
 
 struct OpAttrs {

@@ -12,7 +12,7 @@
 #define BSR_HOST_TEST_ALG_ATTRS_REGISTRY_H
 
 // AlgAttrsRegistry 的桩：注册照常发生（保留 REGISTER_ALG_ATTRS 的语义），这样 UT 能取回算法注册的
-// 拓扑准入属性，断言 rank 上限、层数上限与 topoCustomCheck 的开关条件是否与设计一致。
+// 拓扑准入属性，断言 rank 上限、层数上限与 topoPrecondCheck 的开关条件是否与设计一致。
 
 #include <map>
 #include <string>

@@ -140,20 +140,20 @@ TEST(ReduceMeshNhrAicpuReduceAttrsRegistry, SequenceMeshNhrAicpuReduceTopoAttrsC
     EXPECT_TRUE(admit(HcclDataType::HCCL_DATA_TYPE_FP32, HcclReduceOp::HCCL_REDUCE_PROD)); // 非 64bit PROD 不被挡
     EXPECT_FALSE(admit(HcclDataType::HCCL_DATA_TYPE_FP32, HcclReduceOp::HCCL_REDUCE_SUM)); // 32bit SUM 域外
 
-    // topoCustomCheck：仅 CLOS+pcieMix+非全互连为 true
+    // topoPrecondCheck（物理前提，preferred/tuner 不可绕过）：仅 CLOS+pcieMix+非全互连为 true
     TopoInfoWithNetLayerDetails topo;
     topo.level0Topo = Level0Shape::MESH_1D_CLOS;
     topo.level0PcieMix = true;
     ops_hccl::g_utStubLayerAllConnected = false; // 非全互连
-    EXPECT_TRUE(attrs->topo.topoCustomCheck(&topo));
+    EXPECT_TRUE(attrs->topo.topoPrecondCheck(&topo));
     ops_hccl::g_utStubLayerAllConnected = true; // 全互连
-    EXPECT_FALSE(attrs->topo.topoCustomCheck(&topo));
+    EXPECT_FALSE(attrs->topo.topoPrecondCheck(&topo));
     ops_hccl::g_utStubLayerAllConnected = false;
     topo.level0PcieMix = false; // 非 pcieMix CLOS：域外
-    EXPECT_FALSE(attrs->topo.topoCustomCheck(&topo));
+    EXPECT_FALSE(attrs->topo.topoPrecondCheck(&topo));
     topo.level0PcieMix = true;
     topo.level0Topo = Level0Shape::MESH_1D; // 非 CLOS：域外
-    EXPECT_FALSE(attrs->topo.topoCustomCheck(&topo));
+    EXPECT_FALSE(attrs->topo.topoPrecondCheck(&topo));
 }
 
 TEST(ReduceMeshNhrAicpuReduceSelector, MeshAlgoAicpuRoutesSpecialToNewAlgorithm)
@@ -363,20 +363,20 @@ TEST(ReduceInplaceAttrsContract, ParallelMeshNHRDeclaresInplaceWithExistingGuard
     EXPECT_EQ(attrs->op.unsupportedDataTypes, ops_hccl::UNSUPPORTED_64BIT);
     EXPECT_EQ(attrs->topo.minTopoLevelNum, TOPO_LEVEL_NUM_1);
     EXPECT_EQ(attrs->topo.maxTopoLevelNum, ops_hccl::TOPO_LEVEL_NUM_2);
-    ASSERT_NE(attrs->topo.topoCustomCheck, nullptr);
-    // topoCustomCheck：MESH_1D 常规两级放行；MESH_1D_CLOS 仅 pcieMix 且非全互连放行
+    ASSERT_NE(attrs->topo.topoPrecondCheck, nullptr);
+    // topoPrecondCheck：MESH_1D 常规两级放行；MESH_1D_CLOS 仅 pcieMix 且非全互连放行
     TopoInfoWithNetLayerDetails topo;
     topo.level0Topo = Level0Shape::MESH_1D;
-    EXPECT_TRUE(attrs->topo.topoCustomCheck(&topo));
+    EXPECT_TRUE(attrs->topo.topoPrecondCheck(&topo));
     topo.level0Topo = Level0Shape::MESH_1D_CLOS;
     ops_hccl::g_utStubLayerAllConnected = false;
     topo.level0PcieMix = true;
-    EXPECT_TRUE(attrs->topo.topoCustomCheck(&topo));
+    EXPECT_TRUE(attrs->topo.topoPrecondCheck(&topo));
     ops_hccl::g_utStubLayerAllConnected = true; // 全互连走 SoleMesh 域，不放行
-    EXPECT_FALSE(attrs->topo.topoCustomCheck(&topo));
+    EXPECT_FALSE(attrs->topo.topoPrecondCheck(&topo));
     ops_hccl::g_utStubLayerAllConnected = false;
     topo.level0PcieMix = false;
-    EXPECT_FALSE(attrs->topo.topoCustomCheck(&topo));
+    EXPECT_FALSE(attrs->topo.topoPrecondCheck(&topo));
 
     // 同执行器同数据面的 AicpuReduceParallelNHRNHR 显式声明 inplace（默认值显式化防误翻）
     const AlgAttrs* nhrNhr = AlgAttrsRegistry::Instance().Get("AicpuReduceParallelNHRNHR");

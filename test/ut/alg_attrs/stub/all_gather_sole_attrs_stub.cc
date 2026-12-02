@@ -20,7 +20,7 @@
 #include "op_common.h"
 
 namespace ops_hccl {
-// SoleMesh/SoleNHR attrs 的 topoCustomCheck lambda 引用（auto_selector_base.cc 未编入本 UT 目标）
+// SoleMesh/SoleNHR attrs 的 topoPrecondCheck/topoCustomCheck lambda 引用（auto_selector_base.cc 未编入本 UT 目标）
 bool AutoSelectorBase::IsLayerAllConnetedWithTopo(
     const TopoInfoWithNetLayerDetails* topoInfo, const u32 netLayer, const CommTopo topoType)
 {
@@ -30,7 +30,7 @@ bool AutoSelectorBase::IsLayerAllConnetedWithTopo(
     return true;
 }
 
-// SoleMesh/SoleNHR attrs 的 topoCustomCheck MESH_1D_CLOS 分支引用；
+// SoleMesh/SoleNHR attrs 的 topoPrecondCheck MESH_1D_CLOS 分支引用；
 // 本 UT 用例不断言该分支，桩仅满足链接，出参保持调用方初始化值。
 HcclResult AutoSelectorBase::CheckMeshNumEqualToClosNum(const TopoInfoWithNetLayerDetails* topoInfo, bool& isEqual)
 {

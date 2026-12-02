@@ -805,7 +805,7 @@ REGISTER_EXEC_V2_MULTI(
 REGISTER_ALG_ATTRS(
     AicpuReduceScatterPipeLineMeshNHR, topo.supportLevel0Topos = LEVEL0_TOPO_MESH_1D_CLOS; topo.maxTopoLevelNum = 1;
     topo.isSupportLevel0PcieMix = true; SetPipelineAlgoOpAttrs(op);
-    topo.topoCustomCheck = [](const TopoInfoWithNetLayerDetails* topo) -> bool {
+    topo.topoPrecondCheck = [](const TopoInfoWithNetLayerDetails* topo) -> bool {
         bool isMultiple = false;
         AutoSelectorBase::CheckClosNumMultipleOfMeshNum(topo, isMultiple);
         return (topo->level0PcieMix || isMultiple)
@@ -819,7 +819,7 @@ REGISTER_EXEC_V2_MULTI(
 REGISTER_ALG_ATTRS(
     AicpuReduceScatterPipeLineMeshNHRMesh, topo.minTopoLevelNum = TOPO_LEVEL_NUM_3;
     topo.maxTopoLevelNum = TOPO_LEVEL_NUM_3; SetPipelineAlgoOpAttrs(op);
-    topo.topoCustomCheck = [](const TopoInfoWithNetLayerDetails* topo) -> bool {
+    topo.topoPrecondCheck = [](const TopoInfoWithNetLayerDetails* topo) -> bool {
         return topo->topLevelUboe && topo->level0Symmetric && topo->deviceNumPerModule == 8;
     });
 // 3级算法: HostDPU 场景，L2 使用 DPU 专用模板
@@ -831,7 +831,7 @@ REGISTER_ALG_ATTRS(
     DpuReduceScatterPipeLineMeshNHRMesh, topo.supportLevel0Topos = LEVEL0_TOPO_MESH_1D_CLOS | LEVEL0_TOPO_MESH_1D;
     topo.isSupportLevel1Nhr = true; topo.minTopoLevelNum = TOPO_LEVEL_NUM_2; topo.maxTopoLevelNum = TOPO_LEVEL_NUM_3;
     topo.isHostDpuOnly = true; SetPipelineAlgoOpAttrs(op);
-    topo.topoCustomCheck = [](const TopoInfoWithNetLayerDetails* topo) -> bool {
+    topo.topoPrecondCheck = [](const TopoInfoWithNetLayerDetails* topo) -> bool {
         if (topo->level0Topo == Level0Shape::MESH_1D_CLOS) {
             return true;
         }

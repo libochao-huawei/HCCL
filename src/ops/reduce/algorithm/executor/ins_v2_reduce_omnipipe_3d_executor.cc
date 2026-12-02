@@ -972,7 +972,7 @@ REGISTER_EXEC_V2_MULTI(
 REGISTER_ALG_ATTRS(
     DpuReducePipeLineMeshNHRNHR, topo.minTopoLevelNum = 3; topo.supportLevel0Topos = LEVEL0_TOPO_MESH_1D_CLOS;
     topo.isSupportLevel0PcieMix = false; SetPipelineAlgoOpAttrs(op);
-    topo.topoCustomCheck = [](const TopoInfoWithNetLayerDetails* topo) -> bool {
+    topo.topoPrecondCheck = [](const TopoInfoWithNetLayerDetails* topo) -> bool {
         if (topo->deviceNumPerModule == 1)
             return false;
         return !AutoSelectorBase::IsLayerAllConnetedWithTopo(topo, 0, CommTopo::COMM_TOPO_1DMESH);

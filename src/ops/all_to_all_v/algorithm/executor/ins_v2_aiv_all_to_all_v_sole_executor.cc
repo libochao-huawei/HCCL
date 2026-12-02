@@ -325,7 +325,7 @@ REGISTER_EXEC_V2(
 REGISTER_ALG_ATTRS(
     AivAllToAllVSoleMesh, topo.maxSupportRankSize = MAX_RANK_SIZE_V_LARGE; topo.supportLevel0Topos = LEVEL0_TOPO_ANY;
     topo.maxTopoLevelNum = TOPO_LEVEL_NUM_2; topo.isSupportLevel0PcieMix = true;
-    topo.topoCustomCheck = [](const TopoInfoWithNetLayerDetails* t) -> bool {
+    topo.topoPrecondCheck = [](const TopoInfoWithNetLayerDetails* t) -> bool {
         return !t->level2UbRtp && !t->topLevelUboe;
     };);
 REGISTER_EXEC_V2(
@@ -334,7 +334,7 @@ REGISTER_EXEC_V2(
 REGISTER_ALG_ATTRS(
     AivAllToAllVCSoleMesh, topo.maxSupportRankSize = MAX_RANK_SIZE_V_LARGE; topo.supportLevel0Topos = LEVEL0_TOPO_ANY;
     topo.maxTopoLevelNum = TOPO_LEVEL_NUM_2; topo.isSupportLevel0PcieMix = true;
-    topo.topoCustomCheck = [](const TopoInfoWithNetLayerDetails* t) -> bool {
+    topo.topoPrecondCheck = [](const TopoInfoWithNetLayerDetails* t) -> bool {
         return !t->level2UbRtp && !t->topLevelUboe;
     };);
 #if CANN_VERSION_NUM >= CANN_VERSION(9, 2, 0)

@@ -10,17 +10,23 @@
 
 // 断言 AllToAllV / AllToAllVC Pairwise 选路修复的生产注册行为（PR 核心三项变更）：
 //   1) AicpuAllToAllVSolePairwise / AicpuAllToAllVCSolePairwise 新增 topoPriorityCheck，
-//      与 topoCustomCheck 共用同一收紧条件（deviceNumPerModule==8、rankSize>64 且 %16==0、
+//      与准入条件共用同一收紧条件（deviceNumPerModule==8、rankSize>64 且 %16==0、
 //      level0Symmetric、<=128P）；
-//   2) AicpuAllToAllVSoleMesh 移除对 Pairwise 场景的 topoCustomCheck 硬排除，
+//   2) AicpuAllToAllVSoleMesh 移除对 Pairwise 场景的准入排除，
 //      恢复 supportLevel0Topos = LEVEL0_TOPO_ANY，Pairwise 场景仍保留候选兜底；
 //   3) AicpuAllToAllVCSolePairwise 同步收紧准入（level0Symmetric && <=128P），
 //      超出范围由 AicpuAllToAllVCSoleMesh（无任何 customCheck）兜底。
+// 后续拆分（topoPrecondCheck 迁移）：Pairwise 准入拆为两半——
+//   - topoPrecondCheck（物理前提，preferred/tuner 不可绕过）：板内配对结构
+//     （deviceNumPerModule==8、%16==0、level0Symmetric、顶层单实例全连接）+ <=128P 上限；
+//   - topoCustomCheck（软策略，HCCL_ALGO 强制指定可绕过）：仅 >64P 偏好窗口
+//     （小规模默认由 Mesh 承接）；
+//   - topoPriorityCheck：保留完整 Pairwise 场景判定（结构 && rank 窗口），排他语义不变。
 // attrs 经 wrap/ins_v2_all_to_all_v_attrs_wrap.cc 以生产源文件直接编入本测试进程，
 // 断言对象为 AlgAttrsRegistry 中的生产注册项，非测试内复刻条件。
 //
-// 覆盖范围声明：本 UT 仅断言 topoCustomCheck / topoPriorityCheck 的注册行为（lambda
-// 真值），不覆盖 HCCL_ALGO 否定 Pairwise 后与 topoPriorityCheck 排他的交互语义。
+// 覆盖范围声明：本 UT 仅断言 topoPrecondCheck / topoCustomCheck / topoPriorityCheck 的注册行为
+// （lambda 真值），不覆盖 HCCL_ALGO 否定 Pairwise 后与 topoPriorityCheck 排他的交互语义。
 // 该交互发生在 cost_model.cc::ApplyTopoPriority 与 cost_table.cc::ConvergeHcclAlgoTier
 // 中，这两个 TU 未编入本 UT 目标（CMakeLists.txt 仅含 alg_parse.cc + registry + wrap）。
 // stub（stub/pairwise_alg_attrs_stub.cc）提供 HcclGetHcclAlgo / GetEnv 的可注入
@@ -91,97 +97,143 @@ TEST(PairwiseAlgAttrsTest, RegisteredInExpectedOpTypeAndEngineGroup)
     }
 }
 
-// 变更 1a：V Pairwise 场景（对称、16 倍数且 <=128P）customCheck 与 priorityCheck 同时命中，
+// 变更 1a：V Pairwise 场景（对称、16 倍数且 <=128P）precond/custom/priority 三检查同时命中，
 // 命中 priorityCheck 后同组未声明 priority 的 Mesh 被排他。
 TEST(PairwiseAlgAttrsTest, VPairwiseCustomAndPriorityCheckAcceptPairwiseScenario)
 {
     const AlgAttrs* attrs = MustGetAttrs("AicpuAllToAllVSolePairwise");
     ASSERT_NE(nullptr, attrs);
+    ASSERT_NE(nullptr, attrs->topo.topoPrecondCheck);
     ASSERT_NE(nullptr, attrs->topo.topoCustomCheck);
     ASSERT_NE(nullptr, attrs->topo.topoPriorityCheck);
 
     const u32 positiveRankSizes[] = {80, PAIRWISE_MAX_RANK_SIZE};
     for (u32 rankSize : positiveRankSizes) {
         auto t = MakeTopo(rankSize, PAIRWISE_DEV_PER_MODULE, true);
+        EXPECT_TRUE(attrs->topo.topoPrecondCheck(&t)) << "rankSize=" << rankSize;
         EXPECT_TRUE(attrs->topo.topoCustomCheck(&t)) << "rankSize=" << rankSize;
         EXPECT_TRUE(attrs->topo.topoPriorityCheck(&t)) << "rankSize=" << rankSize;
     }
 }
 
-// 变更 1b：V Pairwise 非准入场景（单框 8P、88P 非整除、80P+4 卡模块、64P 边界、>128P、非对称），
-// customCheck 与 priorityCheck 同时不命中：Pairwise 被硬过滤 / 不参与排他，Mesh 保留候选。
-TEST(PairwiseAlgAttrsTest, VPairwiseChecksRejectNonPairwiseScenario)
+// 变更 1b（拆分后口径）：结构性拒绝由 precond 承担（%16、模块卡数、对称性、超 128P 上限），
+// >64P 窗口拒绝由 custom 承担（结构满足但 rank<=64 时 custom 仍为 false、precond 为 true）。
+// priorityCheck 保留完整场景判定：任一准入条件不满足即不命中（不参与排他，Mesh 保留候选）。
+TEST(PairwiseAlgAttrsTest, VPairwisePrecondRejectsStructuralViolations)
 {
     const AlgAttrs* attrs = MustGetAttrs("AicpuAllToAllVSolePairwise");
     ASSERT_NE(nullptr, attrs);
+    ASSERT_NE(nullptr, attrs->topo.topoPrecondCheck);
     ASSERT_NE(nullptr, attrs->topo.topoCustomCheck);
     ASSERT_NE(nullptr, attrs->topo.topoPriorityCheck);
 
     const TopoInfoWithNetLayerDetails negatives[] = {
-        MakeTopo(PAIRWISE_DEV_PER_MODULE, PAIRWISE_DEV_PER_MODULE, true),     // 8P：低于 64P 下限
-        MakeTopo(88, PAIRWISE_DEV_PER_MODULE, true),                          // 88P：>64P 但非 16 倍数
-        MakeTopo(80, 4, true),                                                // 80P 但每模块 4 卡
-        MakeTopo(4 * PAIRWISE_UNIT_RANK_SIZE, PAIRWISE_DEV_PER_MODULE, true), // 64P：边界，不满足 >64
-        MakeTopo(2 * PAIRWISE_MAX_RANK_SIZE, PAIRWISE_DEV_PER_MODULE, true),  // 256P：超 128P 上限
-        MakeTopo(PAIRWISE_MAX_RANK_SIZE, PAIRWISE_DEV_PER_MODULE, false),     // 128P 非对称
+        MakeTopo(PAIRWISE_DEV_PER_MODULE, PAIRWISE_DEV_PER_MODULE, true),    // 8P：%16 不满足
+        MakeTopo(88, PAIRWISE_DEV_PER_MODULE, true),                         // 88P：非 16 倍数
+        MakeTopo(80, 4, true),                                               // 80P 但每模块 4 卡
+        MakeTopo(2 * PAIRWISE_MAX_RANK_SIZE, PAIRWISE_DEV_PER_MODULE, true), // 256P：超 128P 上限
+        MakeTopo(PAIRWISE_MAX_RANK_SIZE, PAIRWISE_DEV_PER_MODULE, false),    // 128P 非对称
     };
     for (const auto& t : negatives) {
-        EXPECT_FALSE(attrs->topo.topoCustomCheck(&t)) << "rankSize=" << t.userRankSize;
+        EXPECT_FALSE(attrs->topo.topoPrecondCheck(&t)) << "rankSize=" << t.userRankSize;
         EXPECT_FALSE(attrs->topo.topoPriorityCheck(&t)) << "rankSize=" << t.userRankSize;
+        // 结构拒绝不是 >64P 窗口的职责（80/88/256P 均满足 >64，custom 恒 true）
+        if (t.userRankSize > 4 * PAIRWISE_UNIT_RANK_SIZE) {
+            EXPECT_TRUE(attrs->topo.topoCustomCheck(&t)) << "rankSize=" << t.userRankSize;
+        }
     }
 }
 
-// 变更 3：VC Pairwise 与 V 同构 —— customCheck / priorityCheck 共用同一收紧条件，
-// 新增 level0Symmetric 与 <=128P 守卫。
+// >64P 偏好窗口（软策略）：结构满足但 rank<=64 时 custom 拒绝、precond 放行
+// ——即 HCCL_ALGO 强制指定可在小规模选中 Pairwise（结构上仍可运行）。
+TEST(PairwiseAlgAttrsTest, VPairwiseCustomCheckGatesOnlyMinRankWindow)
+{
+    const AlgAttrs* attrs = MustGetAttrs("AicpuAllToAllVSolePairwise");
+    ASSERT_NE(nullptr, attrs);
+    ASSERT_NE(nullptr, attrs->topo.topoPrecondCheck);
+    ASSERT_NE(nullptr, attrs->topo.topoCustomCheck);
+
+    // 64P 边界（结构满足：对称、%16、顶层全连接、<=128P）：precond 过、custom 不过（不满足 >64）
+    auto boundary = MakeTopo(4 * PAIRWISE_UNIT_RANK_SIZE, PAIRWISE_DEV_PER_MODULE, true);
+    EXPECT_TRUE(attrs->topo.topoPrecondCheck(&boundary));
+    EXPECT_FALSE(attrs->topo.topoCustomCheck(&boundary));
+
+    // 80P：两检查均过
+    auto inWindow = MakeTopo(80, PAIRWISE_DEV_PER_MODULE, true);
+    EXPECT_TRUE(attrs->topo.topoPrecondCheck(&inWindow));
+    EXPECT_TRUE(attrs->topo.topoCustomCheck(&inWindow));
+}
+
+// 变更 3：VC Pairwise 与 V 同构 —— precond（结构+<=128P）/ custom（>64P 软窗口）/
+// priority（完整场景）三检查拆分同 V 侧口径。
 TEST(PairwiseAlgAttrsTest, VCPairwiseCustomAndPriorityCheckAcceptPairwiseScenario)
 {
     const AlgAttrs* attrs = MustGetAttrs("AicpuAllToAllVCSolePairwise");
     ASSERT_NE(nullptr, attrs);
+    ASSERT_NE(nullptr, attrs->topo.topoPrecondCheck);
     ASSERT_NE(nullptr, attrs->topo.topoCustomCheck);
     ASSERT_NE(nullptr, attrs->topo.topoPriorityCheck);
 
     const u32 positiveRankSizes[] = {80, PAIRWISE_MAX_RANK_SIZE};
     for (u32 rankSize : positiveRankSizes) {
         auto t = MakeTopo(rankSize, PAIRWISE_DEV_PER_MODULE, true);
+        EXPECT_TRUE(attrs->topo.topoPrecondCheck(&t)) << "rankSize=" << rankSize;
         EXPECT_TRUE(attrs->topo.topoCustomCheck(&t)) << "rankSize=" << rankSize;
         EXPECT_TRUE(attrs->topo.topoPriorityCheck(&t)) << "rankSize=" << rankSize;
     }
 }
 
-TEST(PairwiseAlgAttrsTest, VCPairwiseChecksRejectNonPairwiseScenario)
+TEST(PairwiseAlgAttrsTest, VCPairwisePrecondRejectsStructuralViolations)
 {
     const AlgAttrs* attrs = MustGetAttrs("AicpuAllToAllVCSolePairwise");
     ASSERT_NE(nullptr, attrs);
+    ASSERT_NE(nullptr, attrs->topo.topoPrecondCheck);
     ASSERT_NE(nullptr, attrs->topo.topoCustomCheck);
     ASSERT_NE(nullptr, attrs->topo.topoPriorityCheck);
 
     const TopoInfoWithNetLayerDetails negatives[] = {
-        MakeTopo(PAIRWISE_DEV_PER_MODULE, PAIRWISE_DEV_PER_MODULE, true),
-        MakeTopo(88, PAIRWISE_DEV_PER_MODULE, true),                          // >64P 但非 16 倍数
-        MakeTopo(80, 4, true),                                                // 每模块 4 卡
-        MakeTopo(4 * PAIRWISE_UNIT_RANK_SIZE, PAIRWISE_DEV_PER_MODULE, true), // 64P：边界，不满足 >64
-        MakeTopo(2 * PAIRWISE_MAX_RANK_SIZE, PAIRWISE_DEV_PER_MODULE, true),
-        MakeTopo(PAIRWISE_MAX_RANK_SIZE, PAIRWISE_DEV_PER_MODULE, false),
+        MakeTopo(PAIRWISE_DEV_PER_MODULE, PAIRWISE_DEV_PER_MODULE, true),    // 8P：%16 不满足
+        MakeTopo(88, PAIRWISE_DEV_PER_MODULE, true),                         // 非 16 倍数
+        MakeTopo(80, 4, true),                                               // 每模块 4 卡
+        MakeTopo(2 * PAIRWISE_MAX_RANK_SIZE, PAIRWISE_DEV_PER_MODULE, true), // 超 128P 上限
+        MakeTopo(PAIRWISE_MAX_RANK_SIZE, PAIRWISE_DEV_PER_MODULE, false),    // 128P 非对称
     };
     for (const auto& t : negatives) {
-        EXPECT_FALSE(attrs->topo.topoCustomCheck(&t)) << "rankSize=" << t.userRankSize;
+        EXPECT_FALSE(attrs->topo.topoPrecondCheck(&t)) << "rankSize=" << t.userRankSize;
         EXPECT_FALSE(attrs->topo.topoPriorityCheck(&t)) << "rankSize=" << t.userRankSize;
+        if (t.userRankSize > 4 * PAIRWISE_UNIT_RANK_SIZE) {
+            EXPECT_TRUE(attrs->topo.topoCustomCheck(&t)) << "rankSize=" << t.userRankSize;
+        }
     }
 }
 
-// 变更 2：V Mesh 移除对 Pairwise 场景的 topoCustomCheck 硬排除 ——
+// VC >64P 软窗口：结构满足但 rank<=64 时 custom 拒绝、precond 放行（同 V 侧）
+TEST(PairwiseAlgAttrsTest, VCPairwiseCustomCheckGatesOnlyMinRankWindow)
+{
+    const AlgAttrs* attrs = MustGetAttrs("AicpuAllToAllVCSolePairwise");
+    ASSERT_NE(nullptr, attrs);
+    ASSERT_NE(nullptr, attrs->topo.topoPrecondCheck);
+    ASSERT_NE(nullptr, attrs->topo.topoCustomCheck);
+
+    auto boundary = MakeTopo(4 * PAIRWISE_UNIT_RANK_SIZE, PAIRWISE_DEV_PER_MODULE, true);
+    EXPECT_TRUE(attrs->topo.topoPrecondCheck(&boundary));
+    EXPECT_FALSE(attrs->topo.topoCustomCheck(&boundary));
+}
+
+// 变更 2：V Mesh 移除对 Pairwise 场景的准入排除 ——
 // Pairwise 场景（16P 对称 MESH_1D）Mesh 仍返回 true 参与候选兜底；
-// Mesh 不声明 topoPriorityCheck，HCCL_ALGO 正向指定 / tuner 接管时可绕过排他。
+// Mesh 不声明 topoPriorityCheck，HCCL_ALGO 正向指定 / tuner 接管时仅绕过软策略。
+// 注：该守卫已迁 topoPrecondCheck（物理前提，preferred/tuner 不可绕过）。
 TEST(PairwiseAlgAttrsTest, VMeshCustomCheckNoLongerExcludesPairwiseScenario)
 {
     const AlgAttrs* attrs = MustGetAttrs("AicpuAllToAllVSoleMesh");
     ASSERT_NE(nullptr, attrs);
-    ASSERT_NE(nullptr, attrs->topo.topoCustomCheck);
+    ASSERT_NE(nullptr, attrs->topo.topoPrecondCheck);
     EXPECT_EQ(nullptr, attrs->topo.topoPriorityCheck);
     EXPECT_EQ(LEVEL0_TOPO_ANY, attrs->topo.supportLevel0Topos);
 
     auto t = MakeTopo(PAIRWISE_UNIT_RANK_SIZE, PAIRWISE_DEV_PER_MODULE, true);
-    EXPECT_TRUE(attrs->topo.topoCustomCheck(&t));
+    EXPECT_TRUE(attrs->topo.topoPrecondCheck(&t));
 }
 
 // V Mesh 保留既有 MESH_1D_CLOS 的 PCIe 混连守卫（非本次变更，回归锁定）。
@@ -189,17 +241,17 @@ TEST(PairwiseAlgAttrsTest, VMeshCustomCheckKeepsMesh1dClosPcieMixGuard)
 {
     const AlgAttrs* attrs = MustGetAttrs("AicpuAllToAllVSoleMesh");
     ASSERT_NE(nullptr, attrs);
-    ASSERT_NE(nullptr, attrs->topo.topoCustomCheck);
+    ASSERT_NE(nullptr, attrs->topo.topoPrecondCheck);
 
     TopoInfoWithNetLayerDetails closNoMix = MakeTopo(PAIRWISE_UNIT_RANK_SIZE, PAIRWISE_DEV_PER_MODULE, true);
     closNoMix.level0Topo = Level0Shape::MESH_1D_CLOS;
     closNoMix.level0PcieMix = false;
-    EXPECT_FALSE(attrs->topo.topoCustomCheck(&closNoMix));
+    EXPECT_FALSE(attrs->topo.topoPrecondCheck(&closNoMix));
 
     TopoInfoWithNetLayerDetails closMix = MakeTopo(PAIRWISE_UNIT_RANK_SIZE, PAIRWISE_DEV_PER_MODULE, true);
     closMix.level0Topo = Level0Shape::MESH_1D_CLOS;
     closMix.level0PcieMix = true;
-    EXPECT_TRUE(attrs->topo.topoCustomCheck(&closMix));
+    EXPECT_TRUE(attrs->topo.topoPrecondCheck(&closMix));
 }
 
 // VC Mesh 无任何 topoCustomCheck / topoPriorityCheck（注册块本次未触碰，回归锁定）：
@@ -218,7 +270,8 @@ TEST(PairwiseAlgAttrsTest, VCMeshHasNoExclusionAndAnyTopoSupport)
 // topoPriorityCheck 命中（cost_model.cc:467）。本用例锁定排他生效的前提条件组合：
 //   1) Pairwise 在 Pairwise 场景 topoPriorityCheck 返回 true → 进入 keepSet；
 //   2) Mesh 不声明 topoPriorityCheck（nullptr）→ 不进入 keepSet；
-//   3) Mesh 在 Pairwise 场景仍通过 topoCustomCheck（存活到排他阶段）。
+//   3) Mesh 在 Pairwise 场景仍通过拓扑准入（存活到排他阶段；其守卫已迁
+//      topoPrecondCheck，MESH_1D 场景恒过）。
 // 条件 1/2/3 均在本用例断言。排他删除条件还依赖 Mesh 的 hcclAlgoPriority <= 0，
 // 但 hcclAlgoPriority 是 CostAlgoParams（cost_model.h:111）的字段、默认值为 0，
 // 不在 AlgAttrs 注册层、且 cost_model.cc 未编入本 UT 目标，故该值无法在此断言。
@@ -240,9 +293,9 @@ TEST(PairwiseAlgAttrsTest, TopoPriorityExclusionNetEffectOnPairwiseScenario)
     // 条件 2：Mesh 不声明 topoPriorityCheck → 不进入 keepSet
     EXPECT_EQ(nullptr, mesh->topo.topoPriorityCheck);
 
-    // 条件 3：Mesh 在 Pairwise 场景仍通过 topoCustomCheck（存活到排他阶段）
-    ASSERT_NE(nullptr, mesh->topo.topoCustomCheck);
-    EXPECT_TRUE(mesh->topo.topoCustomCheck(&t));
+    // 条件 3：Mesh 在 Pairwise 场景仍通过拓扑准入（守卫已迁 topoPrecondCheck，MESH_1D 恒过）
+    ASSERT_NE(nullptr, mesh->topo.topoPrecondCheck);
+    EXPECT_TRUE(mesh->topo.topoPrecondCheck(&t));
 }
 
 // VC 侧排他净效果同构：Pairwise 命中 priorityCheck，Mesh 不声明 priorityCheck 且
@@ -266,28 +319,36 @@ TEST(PairwiseAlgAttrsTest, VCTopoPriorityExclusionNetEffectOnPairwiseScenario)
     EXPECT_EQ(LEVEL0_TOPO_ANY, mesh->topo.supportLevel0Topos);
 }
 
-// 非 V 的 AllToAll Pairwise 刻意不收紧（无 128P / 对称守卫）、不声明 topoPriorityCheck：
+// 非 V 的 AllToAll Pairwise 刻意不收紧（无 128P 上限）、不声明 topoPriorityCheck：
 // AllToAll cost 按数据量计算，同引擎内可用 cost 竞争区分算法优先级（注册处注释已声明该差异）。
+// 拆分口径同 V 侧：结构条件走 precond 硬检查，>64P 偏好窗口留 custom 软策略。
 TEST(PairwiseAlgAttrsTest, AllToAllPairwiseKeepsCostCompetitionCondition)
 {
     const AlgAttrs* attrs = MustGetAttrs("AicpuAllToAllSolePairwise");
     ASSERT_NE(nullptr, attrs);
+    ASSERT_NE(nullptr, attrs->topo.topoPrecondCheck);
     ASSERT_NE(nullptr, attrs->topo.topoCustomCheck);
     EXPECT_EQ(nullptr, attrs->topo.topoPriorityCheck);
 
-    // >128P 且满足基础条件（8 卡模块、16 倍数）仍参与 cost 竞争
+    // >128P 且满足基础条件（8 卡模块、16 倍数）仍参与 cost 竞争（非 V 无上限）
     auto overLimit = MakeTopo(2 * PAIRWISE_MAX_RANK_SIZE, PAIRWISE_DEV_PER_MODULE, true);
+    EXPECT_TRUE(attrs->topo.topoPrecondCheck(&overLimit));
     EXPECT_TRUE(attrs->topo.topoCustomCheck(&overLimit));
 
-    // 非对称不再参与 cost 竞争：非 V 场景 level0Symmetric 同样是准入硬条件，不豁免
+    // 非对称是物理前提拒绝（precond 拦截）；>64P 窗口不感知结构
     auto asymmetric = MakeTopo(80, PAIRWISE_DEV_PER_MODULE, false);
-    EXPECT_FALSE(attrs->topo.topoCustomCheck(&asymmetric));
+    EXPECT_FALSE(attrs->topo.topoPrecondCheck(&asymmetric));
+    EXPECT_TRUE(attrs->topo.topoCustomCheck(&asymmetric));
 
-    // 基础条件（8 卡模块、>64P、%16==0）仍为准入硬条件
+    // 单框 8P：%16 与 >64 双双不满足
     auto singleBoard = MakeTopo(PAIRWISE_DEV_PER_MODULE, PAIRWISE_DEV_PER_MODULE, true);
+    EXPECT_FALSE(attrs->topo.topoPrecondCheck(&singleBoard));
     EXPECT_FALSE(attrs->topo.topoCustomCheck(&singleBoard));
+
+    // 88P 非 16 倍数：结构拒绝由 precond 承担
     auto notDivisible = MakeTopo(88, PAIRWISE_DEV_PER_MODULE, true);
-    EXPECT_FALSE(attrs->topo.topoCustomCheck(&notDivisible));
+    EXPECT_FALSE(attrs->topo.topoPrecondCheck(&notDivisible));
+    EXPECT_TRUE(attrs->topo.topoCustomCheck(&notDivisible));
 }
 
 // 验证 topoPriorityCheck lambda 不感知 HCCL_ALGO 用户配置：即使 stub 注入了
@@ -325,7 +386,8 @@ TEST(PairwiseAlgAttrsTest, HCCL_ALGOInjectNotAffectTopoPriorityCheck)
 //   2) level0Topo==MESH_1D：必须 topoLevelNums>=2（单层 MESH 如 1dpod64 单 board 8p 无跨 board 对端，
 //      CLOS 槽位无链路，硬门槛拦截且 HCCL_ALGO 强制指定不可绕过）；
 //   3) 其余 level0 形态（MESH_1D_CLOS 等）一律不放行；
-//   4) topoCustomCheck 仅保留 isUBX 排除（软过滤口径与上游原始注册一致，本组锁定其存在性）。
+//   4) isUBX 机型排除同在 topoPrecondCheck 硬门槛内（机型为拓扑属性，UBX 由 MultiJetty
+//      家族承接，强制指定不可绕过；customCheck 不再注册）。
 // topoPrecondCheck 的"无条件执行"属性（FilterByTopoAndCalibrate 的 needSoftCheck 不影响其执行）
 // 属 cost_model 层语义，不在本 UT 覆盖范围（与上方 Pairwise 用例的覆盖声明口径一致）。
 // 编译期版本闸门：该注册位于生产文件 CANN_VERSION_NUM >= CANN_VERSION(9,0,0) 条件内，
@@ -354,13 +416,13 @@ const AlgAttrs* MustGetMultiLinkAttrs()
 }
 } // namespace
 
-// precondCheck 已注册且 customCheck 仅剩 isUBX 软排除——注册形态锁定
-TEST(MultiLinkAlgAttrsTest, PrecondRegisteredAndCustomKeepsOnlyUBXGuard)
+// precondCheck 已注册且 isUBX 机型排除并入硬门槛（customCheck 不再注册）——注册形态锁定
+TEST(MultiLinkAlgAttrsTest, PrecondRegisteredAndUBXGuardHardened)
 {
     const AlgAttrs* attrs = MustGetMultiLinkAttrs();
     ASSERT_NE(nullptr, attrs);
     EXPECT_NE(nullptr, attrs->topo.topoPrecondCheck) << "硬门槛必须注册";
-    ASSERT_NE(nullptr, attrs->topo.topoCustomCheck) << "isUBX 软排除必须保留";
+    EXPECT_EQ(nullptr, attrs->topo.topoCustomCheck) << "isUBX 排除已并入 precond, custom 不再注册";
     EXPECT_EQ(HcclCMDType::HCCL_CMD_ALLTOALL, attrs->opType);
 }
 
@@ -403,20 +465,26 @@ TEST(MultiLinkAlgAttrsTest, PrecondRejectsOtherLevel0Shapes)
     EXPECT_FALSE(attrs->topo.topoPrecondCheck(&meshClosSingle));
 }
 
-// isUBX 软排除独立于 precond：precond 对 UBX 拓扑本身不感知（层数/形态满足即过），
-// 机型排除由 customCheck 承担——与上游原始注册"!isUBX 为软过滤"口径一致
-TEST(MultiLinkAlgAttrsTest, UBXExcludedOnlyByCustomCheck)
+// isUBX 机型排除并入 precond 硬门槛：UBX 拓扑（无论形态/层数是否满足）一律拦截，
+// HCCL_ALGO 强制指定不可绕过——机型为拓扑属性（主板 ID 判定），非选路偏好
+TEST(MultiLinkAlgAttrsTest, UBXExcludedByPrecondHardGate)
 {
     const AlgAttrs* attrs = MustGetMultiLinkAttrs();
     ASSERT_NE(nullptr, attrs);
     ASSERT_NE(nullptr, attrs->topo.topoPrecondCheck);
-    ASSERT_NE(nullptr, attrs->topo.topoCustomCheck);
 
+    // UBX 上形态/层数满足（MESH_1D 两层）也被硬门槛拦截
     auto ubxMesh = MakeMultiLinkTopo(Level0Shape::MESH_1D, 2, true);
-    EXPECT_TRUE(attrs->topo.topoPrecondCheck(&ubxMesh)) << "precond 不感知机型";
-    EXPECT_FALSE(attrs->topo.topoCustomCheck(&ubxMesh)) << "UBX 由软过滤排除";
+    EXPECT_FALSE(attrs->topo.topoPrecondCheck(&ubxMesh)) << "UBX 机型硬门槛拦截(强制指定不可绕过)";
 
+    // UBX 上 960 CLOS 单层同样拦截
+    auto ubxClos = MakeMultiLinkTopo(Level0Shape::CLOS, 1, true);
+    EXPECT_FALSE(attrs->topo.topoPrecondCheck(&ubxClos));
+
+    // 非 UBX 常规拓扑不受机型项影响（形态/层数满足即过）
     auto normalMesh = MakeMultiLinkTopo(Level0Shape::MESH_1D, 2, false);
-    EXPECT_TRUE(attrs->topo.topoCustomCheck(&normalMesh));
+    EXPECT_TRUE(attrs->topo.topoPrecondCheck(&normalMesh));
+    auto normalClos = MakeMultiLinkTopo(Level0Shape::CLOS, 1, false);
+    EXPECT_TRUE(attrs->topo.topoPrecondCheck(&normalClos));
 }
 #endif // CANN_VERSION_NUM >= 90000000
