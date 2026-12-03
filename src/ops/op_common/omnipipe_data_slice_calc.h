@@ -189,7 +189,7 @@ u64 CalAllgatherDataSize2D(
     double multipleDimensionSplitRatio = -1.0);
 u64 CalcAllgatherStepNum2D(
     double slowBandwidth, double fastBandwidth, u64 slowRankSize, u64 fastRankSize, u64 maxStepNum);
-OmniPipeSliceInfo CalcAGOmniPipeSliceInfo(OmniPipeSliceParam& omniPipeSliceParam);
+HcclResult CalcAGOmniPipeSliceInfo(const OmniPipeSliceParam& omniPipeSliceParam, OmniPipeSliceInfo& sliceInfo);
 
 std::vector<u64> CalScratchSize(
     u64* xRSDataSize, u64* yRSDataSize, u64* zRSDataSize, std::vector<u64> levelRankSize, u64 cornerStep,
@@ -210,7 +210,7 @@ double CalcReducescatterTransferCoeff2D(
 u64 CalcReducescatterStepNum2D(
     double slowBandwidth, double fastBandwidth, u64 slowRankSize, u64 fastRankSize, u64 maxStepNum);
 std::vector<u64> CalcOmniPipeScratchInfo(OmniPipeScratchParam& omniPipeScratchParam);
-OmniPipeSliceInfo CalcRSOmniPipeSliceInfo(OmniPipeSliceParam& omniPipeSliceParam);
+HcclResult CalcRSOmniPipeSliceInfo(const OmniPipeSliceParam& omniPipeSliceParam, OmniPipeSliceInfo& sliceInfo);
 HcclResult CalLocalCopySlice(
     const TemplateDataParams& tempAlgParams, const std::vector<u64>& allRankSplitData,
     const std::vector<u64>& curLoopAllRankSplitData, std::vector<DataSlice>& srcDataSlice,
@@ -218,5 +218,6 @@ HcclResult CalLocalCopySlice(
 bool isSameLoop(const std::vector<u64>& splitData1, const std::vector<u64>& splitData2);
 std::vector<u64> CalcCountToDataSize(const std::vector<u64>& vecCount, u64 dataType);
 int SetMaxStepNumOmni(OmniNeedSetStepNum needSetStepNum);
+HcclResult CalcOmniPipeRankSize(const std::vector<u64>& levelRankSize, u64& rankSize);
 } // namespace ops_hccl
 #endif

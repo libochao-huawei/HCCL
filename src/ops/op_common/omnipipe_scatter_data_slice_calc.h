@@ -25,7 +25,6 @@ constexpr double BW_OMNI_UBX_CCU_SCHED_SC_CLOS = 175;
 constexpr double BW_OMNI_UBX_CCU_SCHED_SC_COST_MESH = 52.9;
 constexpr double BW_OMNI_UBX_CCU_SCHED_SC_COST_CLOS = 158.7;
 constexpr double BW_OMNI_UBX_AICPU_SC_CLOS = 256;
-constexpr u64 MAX_RANK_SIZE = 2048;
 constexpr u64 MAX_STEP_NUM_SC = 3;
 
 // Scatter专用数据切分和偏移计算的相关函数
@@ -94,11 +93,6 @@ void CalcAndPushPiece(
     u64 pieceId, u64 xyBaseOffset, u64 sDataSize, const std::vector<OmniPipeSplitSliceInfo>& perLoop,
     const std::vector<OmniPipeSplitSliceInfo>& total, u64 dataTypeSize, std::vector<u64>& sz, std::vector<u64>& cnt,
     std::vector<u64>& in, std::vector<u64>& out);
-void ZeroInitScatterDataArrays(
-    u64 rankSize, u64 zSDataSize[][MAX_STEP_NUM], u64 xySDataSize[][MAX_STEP_NUM],
-    u64 xSDataSize[][MAX_STEP_NUM][MAX_STEP_NUM], u64 ySDataSize[][MAX_STEP_NUM][MAX_STEP_NUM],
-    u64 zSOffset[][MAX_STEP_NUM], u64 xSOffset[][MAX_STEP_NUM][MAX_STEP_NUM],
-    u64 ySOffset[][MAX_STEP_NUM][MAX_STEP_NUM], u64 xySOffset[][MAX_STEP_NUM]);
 void CalcScatterOneRankDataSize(
     const ScatterTopoInfo& topo, ScatterStepState& state, u64 rs, u64 finStepMark, double slowBw, double fastBw,
     u64 slowRankSize, u64 fastRankSize, u64 zSDataSize[][MAX_STEP_NUM], u64 xySDataSize[][MAX_STEP_NUM],
@@ -129,7 +123,8 @@ void PushScatterYAllSteps(
     const std::vector<OmniPipeSplitSliceInfo>& omniPipeSplitSliceInfoListPerLoop,
     const std::vector<OmniPipeSplitSliceInfo>& omniPipeSplitSliceInfoListTotal, uint32_t root, u64 xCclBufferBaseOff,
     u64 yCclBufferBaseOff, const std::vector<u64>& dataSizePerLoop);
-OmniPipeSliceInfo CalcScatterOmniPipeSliceInfo(OmniPipeSliceParam& omniPipeSliceParam, uint32_t root);
+HcclResult
+CalcScatterOmniPipeSliceInfo(const OmniPipeSliceParam& omniPipeSliceParam, uint32_t root, OmniPipeSliceInfo& sliceInfo);
 void PushScatterZDiagSteps(
     std::vector<StepSliceInfo>& dataSliceLevelz, u64 zSDataSize[][MAX_STEP_NUM], u64 zSOffset[][MAX_STEP_NUM],
     const std::vector<OmniPipeSplitSliceInfo>& perLoop, const std::vector<OmniPipeSplitSliceInfo>& total,
@@ -277,7 +272,6 @@ void CalcScatterYOuterGTOffset(
     u64 xySOffset[][MAX_STEP_NUM], u64 xSOffset[][MAX_STEP_NUM][MAX_STEP_NUM],
     const std::vector<OmniPipeSplitSliceInfo>& perLoop, uint32_t root, u64 osn, u64 isn, u64 innerStepNum, u64 pieceId,
     const ScatterTopoInfo& topo);
-ScatterTopoInfo InitScatterTopoInfo(OmniPipeSliceParam& omniPipeSliceParam, uint32_t root);
 void InitScatterStepFlags(ScatterStepState& state, const ScatterTopoInfo& topo);
 std::vector<u64> OmniPipeSplitScatterData(u64 rankSize, u64 count, u64 dataTypeSize, u64 root);
 } // namespace ops_hccl

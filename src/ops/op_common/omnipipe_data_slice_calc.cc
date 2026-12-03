@@ -9,12 +9,33 @@
  */
 
 #include "omnipipe_data_slice_calc.h"
+#include <algorithm>
+#include <memory>
+#include <utility>
 #include "comm_engine_utils.h"
 #include "utils.h"
 
 namespace ops_hccl {
 constexpr double BANDWIDTH_RATIO_BOUND = 10;
 constexpr double LOOP_SCALING_FACTOR = 0.9;
+constexpr u64 OMNIPIPE_MAX_RANK_SIZE = 262144;
+
+HcclResult CalcOmniPipeRankSize(const std::vector<u64>& levelRankSize, u64& rankSize)
+{
+    u64 totalRanks = 1;
+    for (u64 axisRankSize : levelRankSize) {
+        CHK_PRT_RET(axisRankSize == 0, HCCL_ERROR("[OmniPipe] Rank dimensions must be positive."), HCCL_E_PARA);
+        // Check the product before multiplying to avoid overflow.
+        if (totalRanks > OMNIPIPE_MAX_RANK_SIZE / axisRankSize) {
+            HCCL_ERROR("[OmniPipe] Rank size exceeds the limit[%llu].", OMNIPIPE_MAX_RANK_SIZE);
+            return HCCL_E_NOT_SUPPORT;
+        }
+        totalRanks *= axisRankSize;
+    }
+    rankSize = totalRanks;
+    return HCCL_SUCCESS;
+}
+
 // bufferinfo赋值//
 void BuffInfoAssign(BuffInfo& bi, u64 inBuffBaseOff, u64 outBuffBaseOff, u64 hcclBuffBaseOff)
 {
@@ -390,7 +411,9 @@ u64 CalReducescatterDataSize2D(
         = (engine == CommEngine::COMM_ENGINE_CCU) ? HCCL_MIN_SLICE_ALIGN_OMNIPIPE_CCU : HCCL_MIN_SLICE_ALIGN_OMNIPIPE;
     if (yRankSize == 1) {
         xStepP2pDataSize[0] = dataSizeEachRank;
+        yStepP2pDataSize[0] = 0;
     } else if (xRankSize == 1) {
+        xStepP2pDataSize[0] = 0;
         yStepP2pDataSize[0] = dataSizeEachRank;
     } else {
         u64 finStepMark = 2;
@@ -1059,11 +1082,14 @@ static void PushStepPieceVectors(
     stepSliceInfo.stepSliceSize.push_back(sliceSizeVec);
 }
 
-OmniPipeSliceInfo CalcAGOmniPipeSliceInfo(OmniPipeSliceParam& omniPipeSliceParam)
+template <int maxStepNum>
+static HcclResult
+CalcAGOmniPipeSliceInfoImpl(const OmniPipeSliceParam& omniPipeSliceParam, OmniPipeSliceInfo& sliceInfo)
 {
+    u64 rankSize = 0;
+    CHK_RET(CalcOmniPipeRankSize(omniPipeSliceParam.levelRankSize, rankSize));
     // 公共拓扑参数
     HCCL_INFO("[CalcAGOmniPipeSliceInfo] Run start");
-    int maxStepNum = SetMaxStepNumOmni(omniPipeSliceParam.needSetStepNum);
     HCCL_INFO("[CalcAGOmniPipeSliceInfo] maxStepNum=[%u]", maxStepNum);
     u64 processedDataEachRank = 0; // 预留偏移参数，现在填0
     std::vector<u64> levelRankSize = omniPipeSliceParam.levelRankSize;
@@ -1096,23 +1122,25 @@ OmniPipeSliceInfo CalcAGOmniPipeSliceInfo(OmniPipeSliceParam& omniPipeSliceParam
     HCCL_INFO(
         "[CalcAGOmniPipeSliceInfo] xAxis=[%llu],yAxis=[%llu],zAxis=[%llu],rankid=[%llu]", xAxis, yAxis, zAxis, rankid);
 
-    u64 rankSize = xRankSize * yRankSize * zRankSize;
     std::vector<OmniPipeSplitSliceInfo> omniPipeSplitSliceInfoListPerLoop
         = OmniPipeSplitSliceInfoListAssign(dataSizePerLoop, rankSize, dataTypeSize);
 
     std::vector<OmniPipeSplitSliceInfo> omniPipeSplitSliceInfoListTotal
         = OmniPipeSplitSliceInfoListAssign(dataSize, rankSize, dataTypeSize);
 
-    u64 zAGDataSize[rankSize][maxStepNum]; // 存数据片大小
-    u64 xyAGDataSize[rankSize][maxStepNum];
-    u64 xAGDataSize[rankSize][maxStepNum][maxStepNum];
-    u64 yAGDataSize[rankSize][maxStepNum][maxStepNum];
-    u64 outerStepNum = 0;                            // 机内机间步数
-    u64 innerStepNum = 0;                            // 机内两轴步数
-    u64 zAGOffset[rankSize][maxStepNum];             // z轴偏移
-    u64 xAGOffset[rankSize][maxStepNum][maxStepNum]; // x轴偏移
-    u64 yAGOffset[rankSize][maxStepNum][maxStepNum]; // y轴偏移
-    u64 xyAGOffset[rankSize][maxStepNum];            // xy整体偏移
+    // 逐 rank 步长和偏移表在堆上分配，初值为零。
+    using OuterSteps = u64[maxStepNum];
+    using InnerSteps = u64[maxStepNum][maxStepNum];
+    const auto zAGDataSize = std::make_unique<OuterSteps[]>(rankSize);
+    const auto xyAGDataSize = std::make_unique<OuterSteps[]>(rankSize);
+    const auto xAGDataSize = std::make_unique<InnerSteps[]>(rankSize);
+    const auto yAGDataSize = std::make_unique<InnerSteps[]>(rankSize);
+    const auto zAGOffset = std::make_unique<OuterSteps[]>(rankSize);
+    const auto xyAGOffset = std::make_unique<OuterSteps[]>(rankSize);
+    const auto xAGOffset = std::make_unique<InnerSteps[]>(rankSize);
+    const auto yAGOffset = std::make_unique<InnerSteps[]>(rankSize);
+    u64 outerStepNum = 0; // 机内机间步数
+    u64 innerStepNum = 0; // 机内两轴步数
 
     int zConnerStep = 1;
     int xyConnerStep = 1;
@@ -1549,12 +1577,23 @@ OmniPipeSliceInfo CalcAGOmniPipeSliceInfo(OmniPipeSliceParam& omniPipeSliceParam
             dataSliceLevely.insert(dataSliceLevely.end(), stepSliceInfotmp);
         }
     }
-    struct OmniPipeSliceInfo dataSliceInfoxyz;
-    dataSliceInfoxyz.dataSliceLevel0 = dataSliceLevelx;
-    dataSliceInfoxyz.dataSliceLevel1 = dataSliceLevely;
-    dataSliceInfoxyz.dataSliceLevel2 = dataSliceLevelz;
+    sliceInfo.dataSliceLevel0 = std::move(dataSliceLevelx);
+    sliceInfo.dataSliceLevel1 = std::move(dataSliceLevely);
+    sliceInfo.dataSliceLevel2 = std::move(dataSliceLevelz);
+    sliceInfo.axlesReduceDstAddr.clear();
+    return HCCL_SUCCESS;
+}
 
-    return dataSliceInfoxyz;
+HcclResult CalcAGOmniPipeSliceInfo(const OmniPipeSliceParam& omniPipeSliceParam, OmniPipeSliceInfo& sliceInfo)
+{
+    switch (omniPipeSliceParam.needSetStepNum) {
+        case OMNIPIPE_UBX_16P:
+            return CalcAGOmniPipeSliceInfoImpl<OMNIPIPE_UBX_16P_MAX_STEP_NUM>(omniPipeSliceParam, sliceInfo);
+        case OMNIPIPE_UBX_32P:
+            return CalcAGOmniPipeSliceInfoImpl<UBX_ROCE_MAX_STEP_NUM>(omniPipeSliceParam, sliceInfo);
+        default:
+            return CalcAGOmniPipeSliceInfoImpl<MAX_STEP_NUM>(omniPipeSliceParam, sliceInfo);
+    }
 }
 
 u64 DataSliceCut(u64 originSliceSize, u64 originSliceOffset, u64 stopOffset)
@@ -1580,11 +1619,14 @@ u64 sliceOffsetCut(u64 originOffset, u64 stopOffset)
 
 // rs数据偏移计算。存疑，nhr轴间reduce是否需要单独列出buffer地址，
 // levelRankSize三轴大小，dataSize单卡数据量，endpointAttrBw三轴带宽，levelRankId三轴坐标
-OmniPipeSliceInfo CalcRSOmniPipeSliceInfo(OmniPipeSliceParam& omniPipeSliceParam)
+template <int maxStepNum>
+static HcclResult
+CalcRSOmniPipeSliceInfoImpl(const OmniPipeSliceParam& omniPipeSliceParam, OmniPipeSliceInfo& sliceInfo)
 {
+    u64 rankSize = 0;
+    CHK_RET(CalcOmniPipeRankSize(omniPipeSliceParam.levelRankSize, rankSize));
     u64 processedDataEachRank = 0; // 预留偏移参数，现在填0
     // 公共拓扑参数
-    int maxStepNum = SetMaxStepNumOmni(omniPipeSliceParam.needSetStepNum) + 1; // rs多拆了一步出来所以是+1
     std::vector<u64> levelRankSize = omniPipeSliceParam.levelRankSize;
     std::vector<u64> dataSize = omniPipeSliceParam.dataWholeSize;
     std::vector<u64> dataSizePerLoop = omniPipeSliceParam.dataSizePerLoop;
@@ -1600,8 +1642,7 @@ OmniPipeSliceInfo CalcRSOmniPipeSliceInfo(OmniPipeSliceParam& omniPipeSliceParam
     u64 xRankSize = levelRankSize[OmniPipeLevel::OMNIPIPE_LEVEL0]; // x轴卡数
     u64 yRankSize = levelRankSize[OmniPipeLevel::OMNIPIPE_LEVEL1]; // y轴卡数
     u64 zRankSize = levelRankSize[OmniPipeLevel::OMNIPIPE_LEVEL2]; // z轴卡数
-    u64 rankSize = zRankSize * yRankSize * xRankSize;
-    u64 scratchBaseOffSet = 0; // scratch后面根据拓扑改
+    u64 scratchBaseOffSet = 0;                                     // scratch后面根据拓扑改
     double xB = endpointAttrBw[OmniPipeLevel::OMNIPIPE_LEVEL0];
     double yB = endpointAttrBw[OmniPipeLevel::OMNIPIPE_LEVEL1];
     double zB = endpointAttrBw[OmniPipeLevel::OMNIPIPE_LEVEL2];
@@ -1623,16 +1664,19 @@ OmniPipeSliceInfo CalcRSOmniPipeSliceInfo(OmniPipeSliceParam& omniPipeSliceParam
     std::vector<OmniPipeSplitSliceInfo> omniPipeSplitSliceInfoListTotal
         = OmniPipeSplitSliceInfoListAssign(dataSize, rankSize, dataTypeSize);
 
-    u64 zRSDataSize[rankSize][maxStepNum];
-    u64 xyRSDataSize[rankSize][maxStepNum];
-    u64 xRSDataSize[rankSize][maxStepNum][maxStepNum];
-    u64 yRSDataSize[rankSize][maxStepNum][maxStepNum];
-    u64 outerStepNum = 0;                            // 机内机间步数
-    u64 innerStepNum = 0;                            // 机内两轴步数
-    u64 zRSOffset[rankSize][maxStepNum];             // z轴偏移
-    u64 xRSOffset[rankSize][maxStepNum][maxStepNum]; // x轴偏移
-    u64 yRSOffset[rankSize][maxStepNum][maxStepNum]; // y轴偏移
-    u64 xyRSOffset[rankSize][maxStepNum];            // xy整体偏移
+    // 逐 rank 步长和偏移表在堆上分配，初值为零。
+    using OuterSteps = u64[maxStepNum];
+    using InnerSteps = u64[maxStepNum][maxStepNum];
+    const auto zRSDataSize = std::make_unique<OuterSteps[]>(rankSize);
+    const auto xyRSDataSize = std::make_unique<OuterSteps[]>(rankSize);
+    const auto xRSDataSize = std::make_unique<InnerSteps[]>(rankSize);
+    const auto yRSDataSize = std::make_unique<InnerSteps[]>(rankSize);
+    const auto zRSOffset = std::make_unique<OuterSteps[]>(rankSize);
+    const auto xyRSOffset = std::make_unique<OuterSteps[]>(rankSize);
+    const auto xRSOffset = std::make_unique<InnerSteps[]>(rankSize);
+    const auto yRSOffset = std::make_unique<InnerSteps[]>(rankSize);
+    u64 outerStepNum = 0; // 机内机间步数
+    u64 innerStepNum = 0; // 机内两轴步数
     std::vector<std::vector<std::vector<u64>>> axlesReduceDstAddr;
     // buffer分4块，第一块放自己的数据，2.3.4块放别人x.y.z发来的数据，起始地址为xCclBufferBaseOff,yCclBufferBaseOff,zCclBufferBaseOff补充buffer基础偏移计算
     u64 xCclBufferBaseOff = 0;
@@ -1644,6 +1688,9 @@ OmniPipeSliceInfo CalcRSOmniPipeSliceInfo(OmniPipeSliceParam& omniPipeSliceParam
     int yInCornerStep = 0;
     std::vector<std::vector<u64>> xyzDataSizeStep;
     std::vector<u64> scratchSizexyz;
+    // Scratch 只读取最大片的片长，并使用扁平下标。
+    u64 xScratchSteps[maxStepNum * maxStepNum];
+    u64 yScratchSteps[maxStepNum * maxStepNum];
     // z的斜对角，斜对角是给同z轴的每一张卡转发同xy的数据。
     u64 finStepMark = 2;
     if (xyB > zB) {
@@ -1685,13 +1732,16 @@ OmniPipeSliceInfo CalcRSOmniPipeSliceInfo(OmniPipeSliceParam& omniPipeSliceParam
             xyConnerStep = outerStepNum - finStepMark;
         }
 
+        for (int step = 0; step < maxStepNum; ++step) {
+            std::copy_n(xRSDataSize[maxDataPieceId][step], maxStepNum, xScratchSteps + step * maxStepNum);
+            std::copy_n(yRSDataSize[maxDataPieceId][step], maxStepNum, yScratchSteps + step * maxStepNum);
+        }
         scratchSizexyz = CalScratchSize(
-            reinterpret_cast<u64*>(xRSDataSize[maxDataPieceId]), reinterpret_cast<u64*>(yRSDataSize[maxDataPieceId]),
-            zRSDataSize[maxDataPieceId], levelRankSize, zConnerStep, outerStepNum, innerStepNum, maxStepNum,
-            omniPipeSliceParam.levelAlgType, omniPipeSliceParam.engine, xB, yB);
+            xScratchSteps, yScratchSteps, zRSDataSize[maxDataPieceId], levelRankSize, zConnerStep, outerStepNum,
+            innerStepNum, maxStepNum, omniPipeSliceParam.levelAlgType, omniPipeSliceParam.engine, xB, yB);
         xyzDataSizeStep = CalRSDataSizeStep(
-            reinterpret_cast<u64*>(xRSDataSize[maxDataPieceId]), reinterpret_cast<u64*>(yRSDataSize[maxDataPieceId]),
-            zRSDataSize[maxDataPieceId], levelRankSize, zConnerStep, outerStepNum, innerStepNum, maxStepNum, xB, yB);
+            xScratchSteps, yScratchSteps, zRSDataSize[maxDataPieceId], levelRankSize, zConnerStep, outerStepNum,
+            innerStepNum, maxStepNum, xB, yB);
     } else {
         for (int rs = 0; rs < rankSize; rs++) {
             outerStepNum = CalReducescatterDataSize2D(
@@ -1730,13 +1780,16 @@ OmniPipeSliceInfo CalcRSOmniPipeSliceInfo(OmniPipeSliceParam& omniPipeSliceParam
             xyConnerStep = 1;
         }
 
+        for (int step = 0; step < maxStepNum; ++step) {
+            std::copy_n(xRSDataSize[maxDataPieceId][step], maxStepNum, xScratchSteps + step * maxStepNum);
+            std::copy_n(yRSDataSize[maxDataPieceId][step], maxStepNum, yScratchSteps + step * maxStepNum);
+        }
         scratchSizexyz = CalScratchSize(
-            reinterpret_cast<u64*>(xRSDataSize[maxDataPieceId]), reinterpret_cast<u64*>(yRSDataSize[maxDataPieceId]),
-            zRSDataSize[maxDataPieceId], levelRankSize, zConnerStep, outerStepNum, innerStepNum, maxStepNum,
-            omniPipeSliceParam.levelAlgType, omniPipeSliceParam.engine, xB, yB);
+            xScratchSteps, yScratchSteps, zRSDataSize[maxDataPieceId], levelRankSize, zConnerStep, outerStepNum,
+            innerStepNum, maxStepNum, omniPipeSliceParam.levelAlgType, omniPipeSliceParam.engine, xB, yB);
         xyzDataSizeStep = CalRSDataSizeStep(
-            reinterpret_cast<u64*>(xRSDataSize[maxDataPieceId]), reinterpret_cast<u64*>(yRSDataSize[maxDataPieceId]),
-            zRSDataSize[maxDataPieceId], levelRankSize, zConnerStep, outerStepNum, innerStepNum, maxStepNum, xB, yB);
+            xScratchSteps, yScratchSteps, zRSDataSize[maxDataPieceId], levelRankSize, zConnerStep, outerStepNum,
+            innerStepNum, maxStepNum, xB, yB);
     }
     if ((omniPipeSliceParam.engine == CommEngine::COMM_ENGINE_AICPU_TS
          || omniPipeSliceParam.engine == CommEngine::COMM_ENGINE_CPU)) {
@@ -2169,12 +2222,23 @@ OmniPipeSliceInfo CalcRSOmniPipeSliceInfo(OmniPipeSliceParam& omniPipeSliceParam
         }
     }
 
-    struct OmniPipeSliceInfo dataSliceInfoxyz;
-    dataSliceInfoxyz.dataSliceLevel0 = dataSliceLevelx;
-    dataSliceInfoxyz.dataSliceLevel1 = dataSliceLevely;
-    dataSliceInfoxyz.dataSliceLevel2 = dataSliceLevelz;
+    sliceInfo.dataSliceLevel0 = std::move(dataSliceLevelx);
+    sliceInfo.dataSliceLevel1 = std::move(dataSliceLevely);
+    sliceInfo.dataSliceLevel2 = std::move(dataSliceLevelz);
+    sliceInfo.axlesReduceDstAddr.clear();
+    return HCCL_SUCCESS;
+}
 
-    return dataSliceInfoxyz;
+HcclResult CalcRSOmniPipeSliceInfo(const OmniPipeSliceParam& omniPipeSliceParam, OmniPipeSliceInfo& sliceInfo)
+{
+    switch (omniPipeSliceParam.needSetStepNum) {
+        case OMNIPIPE_UBX_16P:
+            return CalcRSOmniPipeSliceInfoImpl<OMNIPIPE_UBX_16P_MAX_STEP_NUM + 1>(omniPipeSliceParam, sliceInfo);
+        case OMNIPIPE_UBX_32P:
+            return CalcRSOmniPipeSliceInfoImpl<UBX_ROCE_MAX_STEP_NUM + 1>(omniPipeSliceParam, sliceInfo);
+        default:
+            return CalcRSOmniPipeSliceInfoImpl<MAX_STEP_NUM + 1>(omniPipeSliceParam, sliceInfo);
+    }
 }
 
 HcclResult CalLocalCopySlice(

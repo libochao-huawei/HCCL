@@ -583,7 +583,8 @@ InsV2ReduceScatterOmniPipeExecutor<AlgTopoMatch, InsAlgTemplate0, InsAlgTemplate
         && param.opConfig.multipleDimensionSplitRatioSource != MultipleDimensionSplitRatioSource::BUILTIN_FORMULA) {
         sliceParam.multipleDimensionSplitRatio = param.opConfig.multipleDimensionSplitRatio;
     }
-    OmniPipeSliceInfo alignSliceInfo = CalcRSOmniPipeSliceInfo(sliceParam);
+    OmniPipeSliceInfo alignSliceInfo;
+    CHK_RET(CalcRSOmniPipeSliceInfo(sliceParam, alignSliceInfo));
 
     // 4、计算第n次的loop的slice信息
     OmniPipeSliceInfo tailSliceInfo;
@@ -598,7 +599,7 @@ InsV2ReduceScatterOmniPipeExecutor<AlgTopoMatch, InsAlgTemplate0, InsAlgTemplate
         }
         sliceParam.dataSizePerLoop = dataSizePerLoop;
         sliceParam.dataWholeSize = dataWholeSize;
-        tailSliceInfo = CalcRSOmniPipeSliceInfo(sliceParam);
+        CHK_RET(CalcRSOmniPipeSliceInfo(sliceParam, tailSliceInfo));
     }
 
     u64 processedDataCount = 0;

@@ -413,7 +413,8 @@ HcclResult InsV2AllGatherOmniPipe2DExecutor<AlgTopoMatch, CcuAlgTempLevel0, CcuA
     std::vector<u64> levelAlgType{1, 1, 1};
     sliceParam.levelAlgType = levelAlgType;
     sliceParam.dataTypeSize = dataTypeSize_;
-    OmniPipeSliceInfo alignSliceInfo = CalcAGOmniPipeSliceInfo(sliceParam);
+    OmniPipeSliceInfo alignSliceInfo;
+    CHK_RET(CalcAGOmniPipeSliceInfo(sliceParam, alignSliceInfo));
 
     // 4. 计算第n次的loop的slice信息
     OmniPipeSliceInfo tailSliceInfo;
@@ -423,7 +424,7 @@ HcclResult InsV2AllGatherOmniPipe2DExecutor<AlgTopoMatch, CcuAlgTempLevel0, CcuA
         std::vector<u64> dataWholeSize(rankSize_, dataSize_);
         sliceParam.dataSizePerLoop = dataSizePerLoop;
         sliceParam.dataWholeSize = dataWholeSize;
-        tailSliceInfo = CalcAGOmniPipeSliceInfo(sliceParam);
+        CHK_RET(CalcAGOmniPipeSliceInfo(sliceParam, tailSliceInfo));
     }
 
     // 5、一次loop的数据处理

@@ -381,7 +381,7 @@ HcclResult InsV2AllGatherVOmniPipeExecutor<AlgTopoMatch, InsAlgTemplate0, InsAlg
     omniPipeSliceParam.dataWholeSize = dataWholeSize;
     omniPipeSliceParam.needSetStepNum = omniNeedSetStepNum_;
 
-    alignSliceInfo = CalcAGOmniPipeSliceInfo(omniPipeSliceParam);
+    CHK_RET(CalcAGOmniPipeSliceInfo(omniPipeSliceParam, alignSliceInfo));
 
     // 计算尾loop的slice信息
     if (dataCount_ % maxCountPerLoop != 0) {
@@ -390,7 +390,7 @@ HcclResult InsV2AllGatherVOmniPipeExecutor<AlgTopoMatch, InsAlgTemplate0, InsAlg
         std::vector<u64> tailDataWholeSize(rankSize_, tailPerLoopSize);
         omniPipeSliceParam.dataSizePerLoop = tailDataSizePerLoop;
         omniPipeSliceParam.dataWholeSize = tailDataWholeSize;
-        tailSliceInfo = CalcAGOmniPipeSliceInfo(omniPipeSliceParam);
+        CHK_RET(CalcAGOmniPipeSliceInfo(omniPipeSliceParam, tailSliceInfo));
     }
     return HCCL_SUCCESS;
 }

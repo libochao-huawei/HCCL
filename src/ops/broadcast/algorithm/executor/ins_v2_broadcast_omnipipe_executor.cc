@@ -755,12 +755,12 @@ HcclResult InsV2BroadcastOmniPipeExecutor<
     sliceParam.dataSizePerLoop = curLoopDataSize;
     sliceParam.dataWholeSize = wholeDataSize;
     sliceParam.endpointAttrBw = endpointAttrBwAvgSC;
-    omniPipeSliceInfoSC = CalcScatterOmniPipeSliceInfo(sliceParam, root);
+    CHK_RET(CalcScatterOmniPipeSliceInfo(sliceParam, root, omniPipeSliceInfoSC));
 
     // AllGather：当前 loop 的紧凑 CCL buffer -> CCL buffer。
     sliceParam.dataWholeSize = curLoopDataSize;
     sliceParam.endpointAttrBw = endpointAttrBwAvgAG;
-    omniPipeSliceInfoAG = CalcAGOmniPipeSliceInfo(sliceParam);
+    CHK_RET(CalcAGOmniPipeSliceInfo(sliceParam, omniPipeSliceInfoAG));
     return HCCL_SUCCESS;
 }
 

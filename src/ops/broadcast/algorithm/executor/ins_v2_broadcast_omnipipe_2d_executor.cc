@@ -619,9 +619,9 @@ HcclResult InsV2BroadcastOmniPipe2dExecutor<
     sliceParam.dataSizePerLoop = CalcCountToDataSize(multiLoopAllRankSplitData[loop], dataTypeSize_);
     sliceParam.dataWholeSize = CalcCountToDataSize(allRankSplitData, dataTypeSize_);
     sliceParam.endpointAttrBw = endpointAttrBwAvgSC;
-    omniPipeSliceInfoSC = CalcScatterOmniPipeSliceInfo(sliceParam, root);
+    CHK_RET(CalcScatterOmniPipeSliceInfo(sliceParam, root, omniPipeSliceInfoSC));
     sliceParam.endpointAttrBw = endpointAttrBwAvgAG;
-    omniPipeSliceInfoAG = CalcAGOmniPipeSliceInfo(sliceParam);
+    CHK_RET(CalcAGOmniPipeSliceInfo(sliceParam, omniPipeSliceInfoAG));
     return HCCL_SUCCESS;
 }
 

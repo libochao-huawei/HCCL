@@ -533,7 +533,7 @@ HcclResult InsV2ScatterOmniPipe2DExecutor<AlgTopoMatch, InsAlgTempLevel0, InsAlg
     sliceParam.levelAlgType = levelAlgType;
     sliceParam.dataTypeSize = dataTypeSize_;
 
-    alignSliceInfo = CalcScatterOmniPipeSliceInfo(sliceParam, param.root);
+    CHK_RET(CalcScatterOmniPipeSliceInfo(sliceParam, param.root, alignSliceInfo));
     CHK_PRT_RET(
         alignSliceInfo.isEmpty(), HCCL_ERROR("[InsV2ScatterOmniPipe2DExecutor][%s] alignSliceInfo is empty", __func__),
         HCCL_E_INTERNAL);
@@ -548,7 +548,7 @@ HcclResult InsV2ScatterOmniPipe2DExecutor<AlgTopoMatch, InsAlgTempLevel0, InsAlg
             "[InsV2ScatterOmniPipe2DExecutor][%s] myRank[%u] tailLoopSize[%llu]", __func__, myRank_, tailLoopSize);
         std::vector<u64> tailPerLoop(rankSize_, tailLoopSize);
         sliceParam.dataSizePerLoop = tailPerLoop;
-        tailSliceInfo = CalcScatterOmniPipeSliceInfo(sliceParam, param.root);
+        CHK_RET(CalcScatterOmniPipeSliceInfo(sliceParam, param.root, tailSliceInfo));
         CHK_PRT_RET(
             tailSliceInfo.isEmpty(),
             HCCL_ERROR("[InsV2ScatterOmniPipe2DExecutor][%s] tailSliceInfo is empty", __func__), HCCL_E_INTERNAL);

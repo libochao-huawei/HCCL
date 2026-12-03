@@ -534,7 +534,8 @@ InsV2AllGatherOmniPipeExecutor<AlgTopoMatch, InsAlgTemplate0, InsAlgTemplate1, I
         omniPipeSliceParam.multipleDimensionSplitRatio = param.opConfig.multipleDimensionSplitRatio;
     }
 
-    OmniPipeSliceInfo alignSliceInfo = CalcAGOmniPipeSliceInfo(omniPipeSliceParam);
+    OmniPipeSliceInfo alignSliceInfo;
+    CHK_RET(CalcAGOmniPipeSliceInfo(omniPipeSliceParam, alignSliceInfo));
 
     // localcopy使用
     OmniPipeSliceParam localcopySliceParam;
@@ -555,7 +556,8 @@ InsV2AllGatherOmniPipeExecutor<AlgTopoMatch, InsAlgTemplate0, InsAlgTemplate1, I
         localcopySliceParam.multipleDimensionSplitRatio = param.opConfig.multipleDimensionSplitRatio;
     }
 
-    OmniPipeSliceInfo localcopySliceInfo = CalcAGOmniPipeSliceInfo(localcopySliceParam);
+    OmniPipeSliceInfo localcopySliceInfo;
+    CHK_RET(CalcAGOmniPipeSliceInfo(localcopySliceParam, localcopySliceInfo));
 
     // 4、计算第n次的loop的slice信息
     OmniPipeSliceInfo tailSliceInfo;
@@ -566,11 +568,11 @@ InsV2AllGatherOmniPipeExecutor<AlgTopoMatch, InsAlgTemplate0, InsAlgTemplate1, I
         std::vector<u64> dataWholeSize(rankSize_, perLoopSize);
         omniPipeSliceParam.dataSizePerLoop = dataSizePerLoop;
         omniPipeSliceParam.dataWholeSize = dataWholeSize;
-        tailSliceInfo = CalcAGOmniPipeSliceInfo(omniPipeSliceParam);
+        CHK_RET(CalcAGOmniPipeSliceInfo(omniPipeSliceParam, tailSliceInfo));
         // // 尾块也一样
         localcopySliceParam.dataSizePerLoop = dataSizePerLoop;
         localcopySliceParam.dataWholeSize = dataWholeSizeLocalcopy;
-        localcopyTailSliceInfo = CalcAGOmniPipeSliceInfo(localcopySliceParam);
+        CHK_RET(CalcAGOmniPipeSliceInfo(localcopySliceParam, localcopyTailSliceInfo));
     }
 
     u64 processedDataCount = 0;

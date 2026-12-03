@@ -9,6 +9,8 @@
  */
 
 #include "omnipipe_scatter_data_slice_calc.h"
+#include <memory>
+#include <utility>
 #include "comm_engine_utils.h"
 #include "utils.h"
 
@@ -226,11 +228,13 @@ namespace {
         return s;
     }
 
-    // 根据是否与root同z轴，选择 xySOffset[root][osn-1] 或 xySOffset[root][osn]
-    u64 GetXyOffset(const ScatterTopoInfo& topo, u64 xySOffset[], u64 osn)
+    // 跨 Z 平面的第一步没有上一轮数据，步长和偏移均为零。
+    u64 GetXyStepValue(const ScatterTopoInfo& topo, const u64 steps[], u64 osn)
     {
-        bool sameZAxis = (topo.rootz != topo.zAxis);
-        return sameZAxis ? xySOffset[osn - 1] : xySOffset[osn];
+        if (topo.rootz == topo.zAxis) {
+            return steps[osn];
+        }
+        return osn == 0 ? 0 : steps[osn - 1];
     }
 } // namespace
 
@@ -797,7 +801,7 @@ static void PushScatterXOuterCornerDiagPieces(
                 continue;
             }
             u64 currentDataSliceId = topo.zAxis * xRankSize * yRankSize + cornerDataSlice * xRankSize + oneDid;
-            u64 xyoffset = GetXyOffset(topo, xySOffset[root], osn);
+            u64 xyoffset = GetXyStepValue(topo, xySOffset[root], osn);
             CalcAndPushPiece(
                 currentDataSliceId, xyoffset + xSOffset[root][osn][isn], xSDataSize[root][osn][isn], perLoop, total,
                 dataTypeSize, pieces);
@@ -841,7 +845,7 @@ void CalcScatterXOuterLEOffset(
     const ScatterTopoInfo& topo)
 {
     HCCL_DEBUG("[CalcScatterXOuterLEOffset] start calc scatter x outer le offset");
-    u64 xyoffset = GetXyOffset(topo, xySOffset[root], osn);
+    u64 xyoffset = GetXyStepValue(topo, xySOffset[root], osn);
     if (innerStepNum == 2) {
         inputPieceIdOffset
             = sliceOffsetCut(xyoffset + ySOffset[root][osn][isn - 1], perLoop[pieceId].size) + perLoop[pieceId].offset;
@@ -895,13 +899,12 @@ void PushScatterXOuterLEFwdOneRank(
     u64 yRankSize = topo.yRankSize;
     u64 zRankSize = topo.zRankSize;
     u64 dataTypeSize = topo.dataTypeSize;
-    bool sameZAxis = (topo.rootz != topo.zAxis);
     for (u64 cornerDataSlice = 0; cornerDataSlice < xRankSize; cornerDataSlice++) {
         if (cornerDataSlice == rootx)
             continue;
         u64 pieceId = topo.zAxis * xRankSize * yRankSize + oneDid * xRankSize + cornerDataSlice;
-        u64 xysize = sameZAxis ? xySDataSize[root][osn - 1] : xySDataSize[root][osn];
-        u64 xyoffset = sameZAxis ? xySOffset[root][osn - 1] : xySOffset[root][osn];
+        u64 xysize = GetXyStepValue(topo, xySDataSize[root], osn);
+        u64 xyoffset = GetXyStepValue(topo, xySOffset[root], osn);
         u64 sliceSizeOnePiece
             = DataSliceCut(xSDataSize[root][osn][isn], xyoffset + xSOffset[root][osn][isn], perLoop[pieceId].size);
 
@@ -910,15 +913,9 @@ void PushScatterXOuterLEFwdOneRank(
         CalcScatterXOuterLEOffset(
             inputPieceIdOffset, outputPieceIdOffset, sliceSizeOnePiece, xSDataSize, ySDataSize, xySOffset, ySOffset,
             perLoop, root, osn, isn, innerStepNum, pieceId, topo);
-        if (zRankSize <= 1) {
-            if (inputPieceIdOffset + sliceSizeOnePiece > perLoop[pieceId].offset + dataSizePerLoop[root]) {
-                sliceSizeOnePiece = perLoop[pieceId].offset + dataSizePerLoop[root] - inputPieceIdOffset;
-            }
-        } else {
-            if (inputPieceIdOffset + sliceSizeOnePiece > perLoop[pieceId].offset + xysize + xyoffset) {
-                sliceSizeOnePiece = perLoop[pieceId].offset + xysize + xyoffset - inputPieceIdOffset;
-            }
-        }
+        const u64 endOffset = perLoop[pieceId].offset + (zRankSize <= 1 ? dataSizePerLoop[root] : xysize + xyoffset);
+        const u64 remaining = inputPieceIdOffset < endOffset ? endOffset - inputPieceIdOffset : 0;
+        sliceSizeOnePiece = std::min(sliceSizeOnePiece, remaining);
 
         pieces.sz.push_back(sliceSizeOnePiece);
         pieces.cnt.push_back(sliceSizeOnePiece / dataTypeSize);
@@ -949,7 +946,7 @@ void PushScatterXOuterLESameAxisOneOsn(
             if (oneDid == rootx)
                 continue;
             u64 pieceId = topo.zAxis * xRankSize * yRankSize + rooty * xRankSize + oneDid;
-            u64 xyoffset = GetXyOffset(topo, xySOffset[root], osn);
+            u64 xyoffset = GetXyStepValue(topo, xySOffset[root], osn);
             CalcAndPushPiece(
                 pieceId, xyoffset + xSOffset[root][osn][isn], xSDataSize[root][osn][isn], perLoop, total, dataTypeSize,
                 pieces);
@@ -1007,7 +1004,7 @@ void PushScatterXOuterGTFwdOneRank(
             continue;
         u64 currentDataSliceId = topo.zAxis * xRankSize * yRankSize + one * xRankSize + cornerDataSlice;
         u64 pieceId = currentDataSliceId;
-        u64 xyoffset = GetXyOffset(topo, xySOffset[root], osn);
+        u64 xyoffset = GetXyStepValue(topo, xySOffset[root], osn);
         CalcAndPushPiece(
             pieceId, xyoffset + ySOffset[root][osn][0], ySDataSize[root][osn][0], perLoop, perLoop, dataTypeSize,
             pieces1);
@@ -1035,7 +1032,7 @@ void PushScatterXOuterGTSameAxisOneOsn(
             if (one == rootx)
                 continue;
             u64 pieceId = topo.zAxis * xRankSize * yRankSize + rooty * xRankSize + one;
-            u64 xyoffset = GetXyOffset(topo, xySOffset[root], osn);
+            u64 xyoffset = GetXyStepValue(topo, xySOffset[root], osn);
             CalcAndPushPiece(
                 pieceId, xyoffset + xSOffset[root][osn][isn], xSDataSize[root][osn][isn], perLoop, total, dataTypeSize,
                 pieces);
@@ -1215,7 +1212,7 @@ static void CalcScatterYOverSameAxisFwdPieces(
             if (outSliceNum == topo.rootz) {
                 continue;
             }
-            u64 pieceId = outSliceNum * xRankSize * yRankSize + oneDid * xRankSize + sameAxisDataSlice;
+            u64 pieceId = outSliceNum * xRankSize * yRankSize + sameAxisDataSlice * xRankSize + oneDid;
             u64 sliceSizeOnePiece = DataSliceCut(
                 ySDataSize[root][osn][isn], xySOffset[root][osn] + ySOffset[root][osn][isn], perLoop[pieceId].size);
             u64 inputPieceIdOffset = 0;
@@ -1375,7 +1372,7 @@ static void PushScatterYOuterCornerDiagPieces(
                 continue;
             }
             u64 currentDataSliceId = topo.zAxis * xRankSize * yRankSize + oneDid * xRankSize + cornerDataSlice;
-            u64 xyoffset = GetXyOffset(topo, xySOffset[root], osn);
+            u64 xyoffset = GetXyStepValue(topo, xySOffset[root], osn);
             CalcAndPushPiece(
                 currentDataSliceId, xyoffset + ySOffset[root][osn][isn], ySDataSize[root][osn][isn], perLoop, total,
                 dataTypeSize, pieces);
@@ -1422,7 +1419,7 @@ void PushScatterYOuterLEFwdOneRank(
         if (cornerDataSlice == topo.rooty)
             continue;
         u64 currentDataSliceId = topo.zAxis * xRankSize * yRankSize + cornerDataSlice * xRankSize + oneDid;
-        u64 xyoffset = GetXyOffset(topo, xySOffset[root], osn);
+        u64 xyoffset = GetXyStepValue(topo, xySOffset[root], osn);
         CalcAndPushPiece(
             currentDataSliceId, xyoffset + xSOffset[root][osn][0], xSDataSize[root][osn][0], perLoop, perLoop,
             dataTypeSize, pieces1);
@@ -1449,7 +1446,7 @@ void PushScatterYOuterLESameAxisOneOsn(
             if (oneDid == topo.rooty)
                 continue;
             u64 pieceId = topo.zAxis * xRankSize * yRankSize + oneDid * xRankSize + topo.rootx;
-            u64 xyoffset = GetXyOffset(topo, xySOffset[root], osn);
+            u64 xyoffset = GetXyStepValue(topo, xySOffset[root], osn);
             CalcAndPushPiece(
                 pieceId, xyoffset + ySOffset[root][osn][isn], ySDataSize[root][osn][isn], perLoop, total,
                 topo.dataTypeSize, pieces);
@@ -1500,7 +1497,7 @@ void CalcScatterYOuterGTOffset(
     const ScatterTopoInfo& topo)
 {
     HCCL_DEBUG("[CalcScatterYOuterGTOffset] start calc scatter y outer gt offset");
-    u64 xyoffset = GetXyOffset(topo, xySOffset[root], osn);
+    u64 xyoffset = GetXyStepValue(topo, xySOffset[root], osn);
     if (innerStepNum == 2) {
         inputPieceIdOffset
             = sliceOffsetCut(xyoffset + xSOffset[root][osn][isn - 1], perLoop[pieceId].size) + perLoop[pieceId].offset;
@@ -1554,13 +1551,12 @@ void PushScatterYOuterGTFwdOneRank(
     u64 yRankSize = topo.yRankSize;
     u64 dataTypeSize = topo.dataTypeSize;
     ScatterPieceVecs pieces;
-    bool sameZAxis = (topo.rootz != topo.zAxis);
     for (u64 cornerDataSlice = 0; cornerDataSlice < yRankSize; cornerDataSlice++) {
         if (cornerDataSlice == topo.rooty)
             continue;
         u64 pieceId = topo.zAxis * xRankSize * yRankSize + cornerDataSlice * xRankSize + rankx;
-        u64 xyoffset = sameZAxis ? xySOffset[root][osn - 1] : xySOffset[root][osn];
-        u64 xysize = sameZAxis ? xySDataSize[root][osn - 1] : xySDataSize[root][osn];
+        u64 xyoffset = GetXyStepValue(topo, xySOffset[root], osn);
+        u64 xysize = GetXyStepValue(topo, xySDataSize[root], osn);
         u64 sliceSizeOnePiece
             = DataSliceCut(ySDataSize[root][osn][isn], xyoffset + ySOffset[root][osn][isn], perLoop[pieceId].size);
         u64 inputPieceIdOffset = 0;
@@ -1568,15 +1564,10 @@ void PushScatterYOuterGTFwdOneRank(
         CalcScatterYOuterGTOffset(
             inputPieceIdOffset, outputPieceIdOffset, sliceSizeOnePiece, xSDataSize, ySDataSize, xySOffset, xSOffset,
             perLoop, root, osn, isn, innerStepNum, pieceId, topo);
-        if (topo.zRankSize <= 1) {
-            if (inputPieceIdOffset + sliceSizeOnePiece > perLoop[pieceId].offset + dataSizePerLoop[root]) {
-                sliceSizeOnePiece = perLoop[pieceId].offset + dataSizePerLoop[root] - inputPieceIdOffset;
-            }
-        } else {
-            if (inputPieceIdOffset + sliceSizeOnePiece > perLoop[pieceId].offset + xysize + xyoffset) {
-                sliceSizeOnePiece = perLoop[pieceId].offset + xysize + xyoffset - inputPieceIdOffset;
-            }
-        }
+        const u64 endOffset
+            = perLoop[pieceId].offset + (topo.zRankSize <= 1 ? dataSizePerLoop[root] : xysize + xyoffset);
+        const u64 remaining = inputPieceIdOffset < endOffset ? endOffset - inputPieceIdOffset : 0;
+        sliceSizeOnePiece = std::min(sliceSizeOnePiece, remaining);
 
         pieces.cnt.push_back(sliceSizeOnePiece / dataTypeSize);
         pieces.sz.push_back(sliceSizeOnePiece);
@@ -1606,7 +1597,7 @@ void PushScatterYOuterGTSameAxisOneOsn(
             if (oneDid == rooty)
                 continue;
             u64 pieceId = topo.zAxis * xRankSize * yRankSize + oneDid * xRankSize + rootx;
-            u64 xyoffsets = GetXyOffset(topo, xySOffset[root], osn);
+            u64 xyoffsets = GetXyStepValue(topo, xySOffset[root], osn);
             CalcAndPushPiece(
                 pieceId, xyoffsets + ySOffset[root][osn][isn], ySDataSize[root][osn][isn], perLoop, total,
                 topo.dataTypeSize, pieces);
@@ -1624,7 +1615,7 @@ void PushScatterYOuterGTSameAxisOneOsn(
     }
 }
 
-ScatterTopoInfo InitScatterTopoInfo(OmniPipeSliceParam& omniPipeSliceParam, uint32_t root)
+static ScatterTopoInfo InitScatterTopoInfo(const OmniPipeSliceParam& omniPipeSliceParam, uint32_t root, u64 rankSize)
 {
     HCCL_DEBUG("[InitScatterTopoInfo] start init some scatter topo info");
     ScatterTopoInfo info;
@@ -1643,7 +1634,7 @@ ScatterTopoInfo InitScatterTopoInfo(OmniPipeSliceParam& omniPipeSliceParam, uint
     info.xRankSize = levelRankSize[OmniPipeLevel::OMNIPIPE_LEVEL0];
     info.yRankSize = levelRankSize[OmniPipeLevel::OMNIPIPE_LEVEL1];
     info.zRankSize = levelRankSize[OmniPipeLevel::OMNIPIPE_LEVEL2];
-    info.rankSize = info.zRankSize * info.yRankSize * info.xRankSize;
+    info.rankSize = rankSize;
     info.xB = endpointAttrBw[OmniPipeLevel::OMNIPIPE_LEVEL0];
     info.yB = endpointAttrBw[OmniPipeLevel::OMNIPIPE_LEVEL1];
     info.zB = endpointAttrBw[OmniPipeLevel::OMNIPIPE_LEVEL2];
@@ -1677,29 +1668,6 @@ void InitScatterStepFlags(ScatterStepState& state, const ScatterTopoInfo& topo)
     state.zCornerStep = 0;
     state.isZSlowAxis = (topo.xyB > topo.zB);
     state.isXSlowAxis = (topo.yB < topo.xB);
-}
-
-// 零初始化scatter数据大小与偏移数组
-void ZeroInitScatterDataArrays(
-    u64 rankSize, u64 zSDataSize[][MAX_STEP_NUM], u64 xySDataSize[][MAX_STEP_NUM],
-    u64 xSDataSize[][MAX_STEP_NUM][MAX_STEP_NUM], u64 ySDataSize[][MAX_STEP_NUM][MAX_STEP_NUM],
-    u64 zSOffset[][MAX_STEP_NUM], u64 xSOffset[][MAX_STEP_NUM][MAX_STEP_NUM],
-    u64 ySOffset[][MAX_STEP_NUM][MAX_STEP_NUM], u64 xySOffset[][MAX_STEP_NUM])
-{
-    for (u64 rs = 0; rs < rankSize; rs++) {
-        for (u64 i = 0; i < MAX_STEP_NUM; i++) {
-            zSDataSize[rs][i] = 0;
-            xySDataSize[rs][i] = 0;
-            zSOffset[rs][i] = 0;
-            xySOffset[rs][i] = 0;
-            for (u64 j = 0; j < MAX_STEP_NUM; j++) {
-                xSDataSize[rs][i][j] = 0;
-                ySDataSize[rs][i][j] = 0;
-                xSOffset[rs][i][j] = 0;
-                ySOffset[rs][i][j] = 0;
-            }
-        }
-    }
 }
 
 // 计算单个rank的scatter数据大小与偏移（isZSlowAxis决定外层轴选择，isXSlowAxis决定内层轴选择）
@@ -2083,29 +2051,36 @@ static void PushScatterZAllSteps(
     }
 }
 
-// 计算scatter omnipipe slice info的主函数
-OmniPipeSliceInfo CalcScatterOmniPipeSliceInfo(OmniPipeSliceParam& omniPipeSliceParam, uint32_t root)
+HcclResult
+CalcScatterOmniPipeSliceInfo(const OmniPipeSliceParam& omniPipeSliceParam, uint32_t root, OmniPipeSliceInfo& sliceInfo)
 {
-    ScatterTopoInfo topo = InitScatterTopoInfo(omniPipeSliceParam, root);
-    if (topo.rankSize > MAX_RANK_SIZE) {
-        HCCL_ERROR("rankSize[%d] is larger than MAX_RANK_SIZE[%d]", topo.rankSize, MAX_RANK_SIZE);
-        return {};
-    }
+    u64 rankSize = 0;
+    CHK_RET(CalcOmniPipeRankSize(omniPipeSliceParam.levelRankSize, rankSize));
+    ScatterTopoInfo topo = InitScatterTopoInfo(omniPipeSliceParam, root, rankSize);
     std::vector<OmniPipeSplitSliceInfo> omniPipeSplitSliceInfoListPerLoop
         = OmniPipeSplitSliceInfoListAssign(omniPipeSliceParam.dataSizePerLoop, topo.rankSize, topo.dataTypeSize);
     std::vector<OmniPipeSplitSliceInfo> omniPipeSplitSliceInfoListTotal
         = OmniPipeSplitSliceInfoListAssign(omniPipeSliceParam.dataWholeSize, topo.rankSize, topo.dataTypeSize);
 
-    u64 zSDataSize[topo.rankSize][MAX_STEP_NUM];
-    u64 xySDataSize[topo.rankSize][MAX_STEP_NUM];
-    u64 xSDataSize[topo.rankSize][MAX_STEP_NUM][MAX_STEP_NUM];
-    u64 ySDataSize[topo.rankSize][MAX_STEP_NUM][MAX_STEP_NUM];
-    u64 zSOffset[topo.rankSize][MAX_STEP_NUM];
-    u64 xSOffset[topo.rankSize][MAX_STEP_NUM][MAX_STEP_NUM];
-    u64 ySOffset[topo.rankSize][MAX_STEP_NUM][MAX_STEP_NUM];
-    u64 xySOffset[topo.rankSize][MAX_STEP_NUM];
-    ZeroInitScatterDataArrays(
-        topo.rankSize, zSDataSize, xySDataSize, xSDataSize, ySDataSize, zSOffset, xSOffset, ySOffset, xySOffset);
+    // 逐 rank 步长和偏移表在堆上分配，初值为零。
+    using OuterSteps = u64[MAX_STEP_NUM];
+    using InnerSteps = u64[MAX_STEP_NUM][MAX_STEP_NUM];
+    const auto zSizes = std::make_unique<OuterSteps[]>(topo.rankSize);
+    const auto xySizes = std::make_unique<OuterSteps[]>(topo.rankSize);
+    const auto xSizes = std::make_unique<InnerSteps[]>(topo.rankSize);
+    const auto ySizes = std::make_unique<InnerSteps[]>(topo.rankSize);
+    const auto zOffsets = std::make_unique<OuterSteps[]>(topo.rankSize);
+    const auto xyOffsets = std::make_unique<OuterSteps[]>(topo.rankSize);
+    const auto xOffsets = std::make_unique<InnerSteps[]>(topo.rankSize);
+    const auto yOffsets = std::make_unique<InnerSteps[]>(topo.rankSize);
+    auto* zSDataSize = zSizes.get();
+    auto* xySDataSize = xySizes.get();
+    auto* xSDataSize = xSizes.get();
+    auto* ySDataSize = ySizes.get();
+    auto* zSOffset = zOffsets.get();
+    auto* xySOffset = xyOffsets.get();
+    auto* xSOffset = xOffsets.get();
+    auto* ySOffset = yOffsets.get();
     u64 xCclBufferBaseOff = 0;
     u64 yCclBufferBaseOff = 0;
     u64 zCclBufferBaseOff = 0;
@@ -2132,12 +2107,11 @@ OmniPipeSliceInfo CalcScatterOmniPipeSliceInfo(OmniPipeSliceParam& omniPipeSlice
         ySOffset, omniPipeSplitSliceInfoListPerLoop, omniPipeSplitSliceInfoListTotal, root, xCclBufferBaseOff,
         yCclBufferBaseOff, omniPipeSliceParam.dataSizePerLoop);
 
-    struct OmniPipeSliceInfo dataSliceInfoxyz;
-    dataSliceInfoxyz.dataSliceLevel2 = dataSliceLevelz;
-    dataSliceInfoxyz.dataSliceLevel0 = dataSliceLevelx;
-    dataSliceInfoxyz.dataSliceLevel1 = dataSliceLevely;
-
-    return dataSliceInfoxyz;
+    sliceInfo.dataSliceLevel0 = std::move(dataSliceLevelx);
+    sliceInfo.dataSliceLevel1 = std::move(dataSliceLevely);
+    sliceInfo.dataSliceLevel2 = std::move(dataSliceLevelz);
+    sliceInfo.axlesReduceDstAddr.clear();
+    return HCCL_SUCCESS;
 }
 
 std::vector<u64> OmniPipeSplitScatterData(u64 rankSize, u64 count, u64 dataTypeSize, u64 root)

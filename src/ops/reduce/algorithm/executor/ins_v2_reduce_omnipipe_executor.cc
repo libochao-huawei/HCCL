@@ -645,7 +645,7 @@ InsV2ReduceOmniPipeExecutor<AlgTopoMatch, CcuRsAlgTemplateX, CcuRsAlgTemplateY, 
             sliceParam.dataSizePerLoop = CalcCountToDataSize(multiLoopAllRankSplitData[loop], dataTypeSize_);
             sliceParam.dataWholeSize = CalcCountToDataSize(allRankSplitData, dataTypeSize_);
             sliceParam.endpointAttrBw = endpointAttrBwAvgRS;
-            omniPipeSliceInfoRS = CalcRSOmniPipeSliceInfo(sliceParam);
+            CHK_RET(CalcRSOmniPipeSliceInfo(sliceParam, omniPipeSliceInfoRS));
             sliceParam.endpointAttrBw = endpointAttrBwAvgG;
             omniPipeSliceInfoG = CalcGatherOmniPipeSliceInfo(sliceParam);
             HCCL_DEBUG(

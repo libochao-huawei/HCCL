@@ -910,9 +910,9 @@ HcclResult InsV2ReduceOmniPipe3DExecutor<
             sliceParam.dataWholeSize = sliceParam.dataSizePerLoop;
 
             sliceParam.endpointAttrBw = endpointAttrBwNew;
-            OmniPipeSliceInfoRS = CalcRSOmniPipeSliceInfo(sliceParam);
+            CHK_RET(CalcRSOmniPipeSliceInfo(sliceParam, OmniPipeSliceInfoRS));
             sliceParam.endpointAttrBw = endpointAttrBwAG;
-            OmniPipeSliceInfoAG = CalcAGOmniPipeSliceInfo(sliceParam);
+            CHK_RET(CalcAGOmniPipeSliceInfo(sliceParam, OmniPipeSliceInfoAG));
         }
 
         u64 currDataCount = multiLoopAllRankSplitData[loop][myRank_];
