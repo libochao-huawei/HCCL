@@ -394,6 +394,40 @@ HcclResult CalcDataSplitByBandwidthZAxisDetour(
     return HCCL_SUCCESS;
 }
 
+// Parallel 系执行器 GetParallelDataSplit 的切分比例桩（template_utils.cc 未编入本目标）：
+// 返回回退比例，使编排按可预期的均衡切分展开；仅签名对齐生产声明，通道/拓扑参数不参与。
+double CalcParallelDataSplitRatio(
+    uint64_t intraRankSize, uint64_t interRankSize, const std::map<u32, std::vector<ChannelInfo>>& intraChannels,
+    const std::map<u32, std::vector<ChannelInfo>>& interChannels, const ParallelChannelPortInfo& resPortInfo,
+    const TopoInfoWithNetLayerDetails* topoInfo, const AlgHierarchyInfoForAllLevel& algHierarchyInfo,
+    ParallelDataSplitType splitType, double fallbackRatio)
+{
+    (void)intraRankSize;
+    (void)interRankSize;
+    (void)intraChannels;
+    (void)interChannels;
+    (void)resPortInfo;
+    (void)topoInfo;
+    (void)algHierarchyInfo;
+    (void)splitType;
+    return fallbackRatio;
+}
+
+// Parallel 系执行器 CalcRes 的 CCU 分支采集端口信息桩（template_utils.cc 未编入本目标）：
+// UT 用例非 CCU 引擎路径不消费采集结果，置 isValid=false 保持"采集失败仅影响切分比例寻优，
+// 不返回错误"的生产降级语义（对齐 template_utils.h:901-902 注释）。
+HcclResult CollectParallelPortInfoFromCcuKernels(
+    HcclComm comm, u32 userRank, const std::vector<CcuKernelInfo>& intraKernelInfos,
+    const std::vector<CcuKernelInfo>& interKernelInfos, ParallelChannelPortInfo& portInfo)
+{
+    (void)comm;
+    (void)userRank;
+    (void)intraKernelInfos;
+    (void)interKernelInfos;
+    portInfo.isValid = false;
+    return HCCL_SUCCESS;
+}
+
 HcclResult GetAlgRank(const u32 virtRank, const std::vector<u32>& rankIds, u32& algRank)
 {
     (void)virtRank;

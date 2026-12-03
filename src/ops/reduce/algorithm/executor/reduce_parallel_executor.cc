@@ -466,6 +466,15 @@ HcclResult ReduceParallelExecutor<AlgTopoMatch, AlgTemplate0, AlgTemplate1, AlgT
                 CHK_RET(algTemplatePtrArr_.at(0).at(0)->SetchannelsPerRank(intraLinks_));
             }
         }
+        // NHRNHR组合RS+AG的intra在UB多通道时需要刷新配置
+        if constexpr (
+            std::is_same_v<AlgTemplate0, InsTempReduceScatterNHR>
+            && std::is_same_v<AlgTemplate2, InsTempAllGatherNHR>) {
+            if (intraLocalRankSize_ > 1) {
+                CHK_RET(algTemplatePtrArr_.at(0).at(0)->SetchannelsPerRank(intraLinks_));
+                CHK_RET(algTemplatePtrArr_.at(1).at(0)->SetchannelsPerRank(intraLinks_));
+            }
+        }
     }
 
     // 算法展开
@@ -1109,12 +1118,15 @@ REGISTER_EXECUTOR_BY_FOUR_TEMPS(
     HcclCMDType::HCCL_CMD_REDUCE, AicpuReduceParallelNHRNHR, ReduceParallelExecutor, TopoMatchTwoLevel,
     InsTempReduceScatterNHR, InsTempReduceScatterNHR, InsTempAllGatherNHR, InsTempAllGatherNHR);
 REGISTER_ALG_ATTRS(
-    AicpuReduceParallelNHRNHR, topo.minTopoLevelNum = TOPO_LEVEL_NUM_3; topo.maxTopoLevelNum = TOPO_LEVEL_NUM_3;
+    AicpuReduceParallelNHRNHR, topo.minTopoLevelNum = TOPO_LEVEL_NUM_2; topo.maxTopoLevelNum = TOPO_LEVEL_NUM_3;
     topo.supportLevel0Topos = LEVEL0_TOPO_MESH_1D | LEVEL0_TOPO_MESH_1D_CLOS; op.isSupportProd = false;
     op.unsupportedDataTypes = UNSUPPORTED_64BIT; op.isSupportInplace = true;
     topo.topoPrecondCheck = [](const TopoInfoWithNetLayerDetails* topo) -> bool {
-        return topo->topLevelUboe && (topo->level0Symmetric && topo->level1Symmetric)
-               && topo->netLayerDetails.localNetInsSizeOfLayer[1] != 1;
+        if (topo->topoLevelNums == TOPO_LEVEL_NUM_3) {
+            return topo->topLevelUboe && (topo->level0Symmetric && topo->level1Symmetric)
+                   && topo->netLayerDetails.localNetInsSizeOfLayer[1] != 1;
+        }
+        return topo->level0Topo == Level0Shape::MESH_1D;
     });
 #endif // CANN_VERSION_NUM >= CANN_VERSION(9, 0, 0)
 
