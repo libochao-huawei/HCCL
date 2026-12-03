@@ -76,22 +76,7 @@ static ge::graphStatus ExtractCommonParams(hccl::HcclOpState& st, const char* fn
     return ge::GRAPH_SUCCESS;
 }
 
-// 512B 对齐尺寸计算 + 溢出防御 (对照引擎 CalcCountForAlignedOp 的 INVALID_U64 guard):
-// GetSize() 返回 size_t (无负值), 接近 UINT64_MAX 时对齐加法回绕
-static ge::graphStatus CalcAlignedSize(size_t inputIdx, uint64_t tensorSize, uint64_t& alignedSize)
-{
-    constexpr uint64_t ALIGNED_SIZE = 512;
-    if (tensorSize > UINT64_MAX - ALIGNED_SIZE) {
-        HCCL_ERROR(
-            "[HcomBroadcastOp][ExtractParamsStatic] input[%zu] size %lu is invalid (negative or overflow).", inputIdx,
-            tensorSize);
-        return ge::GRAPH_FAILED;
-    }
-    alignedSize = (tensorSize + ALIGNED_SIZE - 1) / ALIGNED_SIZE * ALIGNED_SIZE;
-    return ge::GRAPH_SUCCESS;
-}
-
-// 静态 input 遍历: output[i] 引用 input[i] + 512B 对齐累加 + 溢出防御 (对照 CalcCountForAlignedOp)
+// 静态 input 遍历: output[i] 引用 input[i] (in-place) + 公式槽位推导 (0 元素占 512B)
 static ge::graphStatus AllocRefOutputsAndCalcCount(hccl::HcclOpState& st, size_t& inputCount)
 {
     uint64_t unitSize = hccl::GetHcclDataTypeSize(st.dataType);
@@ -100,8 +85,8 @@ static ge::graphStatus AllocRefOutputsAndCalcCount(hccl::HcclOpState& st, size_t
             "[HcomBroadcastOp][ExtractParamsStatic] unitSize is 0 (dataType=%d).", static_cast<int>(st.dataType));
         return ge::GRAPH_FAILED;
     }
-    uint64_t totalAlignedSize = 0;
     inputCount = 0;
+    std::vector<uint64_t> dataBytes;
 
     for (size_t i = 0;; i++) {
         const gert::Tensor* inTensor = st.ctx->GetInputTensor(i);
@@ -116,26 +101,43 @@ static ge::graphStatus AllocRefOutputsAndCalcCount(hccl::HcclOpState& st, size_t
             return ge::GRAPH_FAILED;
         }
 
-        uint64_t alignedSize = 0;
-        HCCL_GE_CHK_RET(CalcAlignedSize(i, inTensor->GetSize(), alignedSize));
-        if (totalAlignedSize > UINT64_MAX - alignedSize) {
-            HCCL_ERROR("[HcomBroadcastOp][ExtractParamsStatic] total aligned size overflow at input[%zu].", i);
-            return ge::GRAPH_FAILED;
-        }
-        totalAlignedSize += alignedSize;
-
         st.inputPtrs.push_back(const_cast<void*>(inTensor->GetAddr()));
         st.outputPtrs.push_back(outTensor->GetAddr());
-
-        HCCL_INFO(
-            "[HcomBroadcastOp][ExtractParamsStatic] input[%zu] addr=%p tensorSize=%lu alignedSize=%lu (in-place refs).",
-            i, inTensor->GetAddr(), inTensor->GetSize(), alignedSize);
+        dataBytes.push_back(static_cast<uint64_t>(inTensor->GetSize()));
     }
     if (inputCount == 0) {
         HCCL_ERROR("[HcomBroadcastOp][ExtractParamsStatic] no input tensors.");
         return ge::GRAPH_FAILED;
     }
-    st.count = totalAlignedSize / unitSize;
+
+    // 非融合 (单输入): count = 真实尺寸, 不做 512B 对齐; 0 元素 → count=0 由通信入口
+    // 按零计数语义 no-op (不下算子)。融合 (inputCount>1) 才按槽位公式 (0 元素占 512B,
+    // 非空 align512)
+    if (inputCount == 1) {
+        st.count = dataBytes[0] / unitSize;
+        HCCL_INFO(
+            "[HcomBroadcastOp][ExtractParamsStatic] single input (non-fused) addr=%p tensorSize=%lu "
+            "count=%lu, no 512B alignment (in-place refs).",
+            st.inputPtrs[0], dataBytes[0], st.count);
+    } else {
+        std::vector<uint64_t> slotBytes;
+        uint64_t totalAlignedSize = 0;
+        HCCL_GE_CHK_RET(hccl::CalcFusedSlotBytes(dataBytes, slotBytes, totalAlignedSize, "HcomBroadcastOp"));
+        for (size_t i = 0; i < inputCount; i++) {
+            HCCL_INFO(
+                "[HcomBroadcastOp][ExtractParamsStatic] input[%zu] addr=%p tensorSize=%lu slotSize=%lu "
+                "(in-place refs).",
+                i, st.inputPtrs[i], dataBytes[i], slotBytes[i]);
+        }
+        st.count = totalAlignedSize / unitSize;
+    }
+    if (!st.needRefresh && st.count > 0 && st.inputPtrs[0] == nullptr) {
+        HCCL_ERROR(
+            "[HcomBroadcastOp][ExtractParamsStatic] first input is empty (null buf) with count=%lu > 0, "
+            "mixed empty/non-empty inputs not supported.",
+            st.count);
+        return ge::GRAPH_FAILED;
+    }
     return ge::GRAPH_SUCCESS;
 }
 
@@ -173,8 +175,10 @@ static ge::graphStatus AllocRefOutputsDynamic(hccl::HcclOpState& st, size_t& inp
     }
     // 防御 count==0（首输入为空）但存在非空输入的情况（混合输入会静默跳过非空张量的广播）
     if (st.count == 0 && hasNonEmpty) {
-        HCCL_ERROR("[HcomBroadcastOp][ExtractParamsDynamic] first input is empty (count=0) with non-empty inputs "
-                   "mixed in, mixed empty/non-empty inputs not supported.");
+        const char* emptyMixMsg
+            = "[HcomBroadcastOp][ExtractParamsDynamic] first input is empty (count=0) with non-empty inputs "
+              "mixed in, mixed empty/non-empty inputs not supported.";
+        HCCL_ERROR("%s", emptyMixMsg);
         return ge::GRAPH_FAILED;
     }
     return ge::GRAPH_SUCCESS;
@@ -182,11 +186,8 @@ static ge::graphStatus AllocRefOutputsDynamic(hccl::HcclOpState& st, size_t& inp
 
 ge::graphStatus HcomBroadcastOp::ExtractParamsStatic(hccl::HcclOpState& st)
 {
-    // 静态路径 (InfoStore-style): count 对照引擎 CalcCountForAlignedOp —
-    // ALLREDUCE/BROADCAST 专用 512B 对齐口径: 逐 input GetSize() 向上对齐 512B 累加, count = totalSize / unitSize
-    // (GetSize 是 TensorDesc 分配字节数, 区别于动态路径的 shapeSize*unitSize 口径)
-    // 通信地址只用 inputPtrs[0] (InfoStore kernel 层 hcclInfos==1, 融合场景假设地址连续)
-    // Broadcast 无 crack 清零 (GetTensorNum 清零列表仅 RS/AllReduce/Reduce, 区别于 AllReduce 的 crack 追踪)
+    // 静态路径: count 走公式槽位口径 (0 元素占 512B, 非空 align512), 区别于动态路径的 shapeSize*unitSize
+    // Broadcast 无 crack 清零 (区别于 AllReduce/Reduce 的 crack 追踪)
     const gert::RuntimeAttrs* attrs = nullptr;
     HCCL_GE_CHK_RET(ExtractCommonParams(st, "ExtractParamsStatic", attrs));
     const int64_t* fusion = attrs->GetInt(ATTR_FUSION);
@@ -194,15 +195,6 @@ ge::graphStatus HcomBroadcastOp::ExtractParamsStatic(hccl::HcclOpState& st)
 
     size_t inputCount = 0;
     HCCL_GE_CHK_RET(AllocRefOutputsAndCalcCount(st, inputCount));
-
-    // 防御 count>0 但首输入地址为 nullptr的情况（空张量输入可能导致）
-    if (st.count > 0 && st.inputPtrs[0] == nullptr) {
-        HCCL_ERROR(
-            "[HcomBroadcastOp][ExtractParamsStatic] first input is empty (null buf) with count=%lu > 0, "
-            "mixed empty/non-empty inputs not supported.",
-            st.count);
-        return ge::GRAPH_FAILED;
-    }
 
     HCCL_INFO(
         "[HcomBroadcastOp][ExtractParamsStatic] inputCount=%zu input[0]=%p output[0]=%p root=%u count=%lu "
@@ -225,9 +217,6 @@ ge::graphStatus HcomBroadcastOp::ExtractParamsDynamic(hccl::HcclOpState& st)
     const gert::RuntimeAttrs* attrs = nullptr;
     HCCL_GE_CHK_RET(ExtractCommonParams(st, "ExtractParamsDynamic", attrs));
 
-    // 512B 对齐口径 (对照 lowering GetCountByShapeAlign, memAlignSize=512):
-    // count = RoundUp(shapeSize * unitSize, 512) / unitSize
-    const uint64_t memAlignSize = 512;
     const gert::Tensor* firstInput = st.ctx->GetInputTensor(INPUT_INDEX);
     uint64_t unitSize = hccl::GetHcclDataTypeSize(st.dataType);
     if (unitSize == 0) {
@@ -243,13 +232,14 @@ ge::graphStatus HcomBroadcastOp::ExtractParamsDynamic(hccl::HcclOpState& st)
         return ge::GRAPH_FAILED;
     }
     uint64_t shapeSize = static_cast<uint64_t>(shapeSizeI);
-    if (shapeSize > (UINT64_MAX - (memAlignSize - 1)) / unitSize) {
+    if (shapeSize > (UINT64_MAX - (hccl::HCCL_GE_LAYOUT_ALIGN_SIZE - 1)) / unitSize) {
         HCCL_ERROR(
             "[HcomBroadcastOp][ExtractParamsDynamic] input size overflow: shapeSize=%lu unitSize=%lu.", shapeSize,
             unitSize);
         return ge::GRAPH_FAILED;
     }
-    uint64_t alignedBytes = (shapeSize * unitSize + memAlignSize - 1) / memAlignSize * memAlignSize;
+    uint64_t alignedBytes = (shapeSize * unitSize + hccl::HCCL_GE_LAYOUT_ALIGN_SIZE - 1)
+                            / hccl::HCCL_GE_LAYOUT_ALIGN_SIZE * hccl::HCCL_GE_LAYOUT_ALIGN_SIZE;
     st.count = alignedBytes / unitSize;
 
     // 遍历所有 input, 输出与输入逐对: output[i] 经 MakeOutputRefInput(i, i) 引用 input[i]

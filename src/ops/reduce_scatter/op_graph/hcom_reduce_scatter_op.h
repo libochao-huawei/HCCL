@@ -114,7 +114,7 @@ private:
     // UNKNOWN_DIM 直通、0 元素走 SetEmptyOutputTensor; 返回输出 Tensor (失败 nullptr, 调用方报错)
     gert::Tensor* AllocRsOutput(hccl::HcclOpState& st, size_t index, const gert::Tensor* inTensor, int64_t rankSize);
     // ExtractParamsStatic 循环内: 512B 对齐 crack 缝隙累计 (对齐 InfoStore GetCrackParamsInfo,
-    // 与 AllReduce 同款口径; ALIGNED_SIZE 对齐粒度与 crack 计算同源)
+    // 地址差槽位口径; HCCL_GE_LAYOUT_ALIGN_SIZE 对齐粒度与 crack 计算同源)
     void AccumulateCrackInfo(uint64_t inputSize, uint64_t& crackTotalSize, hccl::HcclOpState& st);
 
     // ---- LaunchRefresh 循环体拆分 (单迭代/多迭代输入搬运、crack 清零、输出回写) ----

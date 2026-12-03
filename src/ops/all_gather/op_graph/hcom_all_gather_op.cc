@@ -158,7 +158,7 @@ ge::graphStatus HcomAllGatherOp::ExtractParamsStatic(hccl::HcclOpState& st)
     // 单输入路径 (非融合): count = shapeSize (GetCountByShape 口径, 不 512B 对齐)
     // 引擎融合优化器只对融合节点设 CONTINUOUS_INPUT/OUTPUT (HcomOptimizeSetAttr),
     // 单输入节点无跨输入连续性语义, 不做 512B 对齐;
-    // 融合场景的连续性假设见 ExtractParamsStaticFused 的连续布局约束注释
+    // 融合场景的连续性假设见 ExtractParamsStaticFused 头注释 (CONTINUOUS/512B 槽位)
     // GetShapeSize() 返回 int64_t: 负值 (维度乘积溢出/UNKNOWN_DIM 混入) cast 后
     // 变巨数绕过检查, 先判原值再 cast (0 为合法空张量, 放行走空输入路径)
     const gert::Tensor* firstInput = st.ctx->GetInputTensor(INPUT_INDEX);
@@ -179,19 +179,19 @@ ge::graphStatus HcomAllGatherOp::ExtractParamsStatic(hccl::HcclOpState& st)
     return ge::GRAPH_SUCCESS;
 }
 
-// 融合输入解析 — dtype 一致性 + 512B 对齐累加 (口径对照 CalcCommonCount) + 溢出防御, 写 st.inputPtrs/st.count
+// 融合输入解析 — dtype 一致性 + 槽位公式推导 (0 元素占 512B, 非空 align512),
+// 写 st.inputPtrs/st.count
 static ge::graphStatus
 ParseFusedInputs(hccl::HcclOpState& st, size_t inputCount, uint64_t& unitSize, uint64_t& totalAlignedSize)
 {
     const gert::Tensor* firstInput = st.ctx->GetInputTensor(HcomAllGatherOp::INPUT_INDEX);
-    constexpr uint64_t ALIGNED_SIZE = 512;
     unitSize = hccl::GetHcclDataTypeSize(st.dataType);
     if (unitSize == 0) {
         HCCL_ERROR(
             "[HcomAllGatherOp][ExtractParamsStaticFused] unitSize is 0 (dataType=%d).", static_cast<int>(st.dataType));
         return ge::GRAPH_FAILED;
     }
-    totalAlignedSize = 0;
+    std::vector<uint64_t> dataBytes;
     for (size_t i = 0; i < inputCount; i++) {
         const gert::Tensor* inTensor = st.ctx->GetInputTensor(i);
         // dtype 一致性防御: 融合 label 要求同 dtype, 混入异 dtype 会使 count 公式失真
@@ -201,26 +201,17 @@ ParseFusedInputs(hccl::HcclOpState& st, size_t inputCount, uint64_t& unitSize, u
                 static_cast<int>(inTensor->GetDataType()), static_cast<int>(firstInput->GetDataType()));
             return ge::GRAPH_FAILED;
         }
-        uint64_t tensorSize = static_cast<uint64_t>(inTensor->GetSize());
-        // 溢出防御 (对照引擎 CalcCountForAlignedOp): GetSize() 无负值, 接近 UINT64_MAX 时对齐加法回绕
-        if (tensorSize > UINT64_MAX - ALIGNED_SIZE) {
-            HCCL_ERROR(
-                "[HcomAllGatherOp][ExtractParamsStaticFused] input[%zu] size %lu is invalid "
-                "(negative or overflow).",
-                i, tensorSize);
-            return ge::GRAPH_FAILED;
-        }
-        uint64_t alignedSize = (tensorSize + ALIGNED_SIZE - 1) / ALIGNED_SIZE * ALIGNED_SIZE;
-        if (totalAlignedSize > UINT64_MAX - alignedSize) {
-            HCCL_ERROR("[HcomAllGatherOp][ExtractParamsStaticFused] total aligned size overflow at input[%zu].", i);
-            return ge::GRAPH_FAILED;
-        }
-        totalAlignedSize += alignedSize;
         // inputPtrs 仅 [0] 被 AG 消费 (HCCL 首地址调用); 全量记录用于输出地址日志与布局排查
         st.inputPtrs.push_back(const_cast<void*>(inTensor->GetAddr()));
+        dataBytes.push_back(static_cast<uint64_t>(inTensor->GetSize()));
+    }
+
+    std::vector<uint64_t> slotBytes;
+    HCCL_GE_CHK_RET(hccl::CalcFusedSlotBytes(dataBytes, slotBytes, totalAlignedSize, "HcomAllGatherOp"));
+    for (size_t i = 0; i < inputCount; i++) {
         HCCL_INFO(
-            "[HcomAllGatherOp][ExtractParamsStaticFused] input[%zu] addr=%p tensorSize=%lu alignedSize=%lu.", i,
-            inTensor->GetAddr(), tensorSize, alignedSize);
+            "[HcomAllGatherOp][ExtractParamsStaticFused] input[%zu] addr=%p tensorSize=%lu slotSize=%lu.", i,
+            st.inputPtrs[i], dataBytes[i], slotBytes[i]);
     }
     st.count = totalAlignedSize / unitSize;
     return ge::GRAPH_SUCCESS;
@@ -228,20 +219,13 @@ ParseFusedInputs(hccl::HcclOpState& st, size_t inputCount, uint64_t& unitSize, u
 
 // 融合输出分配 — anchor idx = r*N+i, shape = input[idx%N] 原样
 // 不乘 rankSize (对照融合 pass AddAllGatherNode, 乘 R 会毁掉 pass 已设的输出 desc; rankSize 倍
-// 体现在 anchor 个数, 每 op 的 ×R 由下游 Concat 完成), 写 st.outputPtrs
+// 体现在 anchor 个数, 每 op 的 ×R 由下游 Concat 完成), 写 st.outputPtrs。
+// 空锚点走 SetEmpty (0 字节 Malloc 会报错)。
 static ge::graphStatus AllocateFusedOutputs(hccl::HcclOpState& st, size_t inputCount, size_t outputCount)
 {
     for (size_t idx = 0; idx < outputCount; idx++) {
         const gert::Tensor* inTensor = st.ctx->GetInputTensor(idx % inputCount);
-        // 空张量输入空张量输出，只定形而不分配内存
-        gert::Tensor* outTensor = nullptr;
-        if (inTensor->GetShapeSize() == 0) {
-            outTensor = hccl::SetEmptyOutputTensor(
-                st.ctx, idx, inTensor->GetShape(), inTensor->GetFormat(), inTensor->GetDataType());
-        } else {
-            outTensor
-                = st.ctx->MallocOutputTensor(idx, inTensor->GetShape(), inTensor->GetFormat(), inTensor->GetDataType());
-        }
+        gert::Tensor* outTensor = hccl::AllocFusedOutputTensor(st.ctx, idx, inTensor);
         if (outTensor == nullptr) {
             HCCL_ERROR("[HcomAllGatherOp][ExtractParamsStaticFused] failed to allocate output tensor %zu.", idx);
             return ge::GRAPH_FAILED;
@@ -252,16 +236,10 @@ static ge::graphStatus AllocateFusedOutputs(hccl::HcclOpState& st, size_t inputC
     return ge::GRAPH_SUCCESS;
 }
 
-// ==== 融合分支 (inputCount > 1): N 输入 / N*rankSize 输出 ====
-// (输入解析见 ParseFusedInputs, 输出分配见 AllocateFusedOutputs)
-// HCCL 调用仍用首输入/首输出地址 (布局等价性: 融合 AG ≡ 连续块单次大 AG)
-// AG 无 crack 清零 (区别于 AR/RS/Reduce), 不计算 crack
-//
-// 连续布局约束: 引擎融合优化器对多输入 AG 设 CONTINUOUS_INPUT/CONTINUOUS_OUTPUT
-// (HcomOptimizeSetAttr), 图规划器据此将输入/输出按下标序连续分配、每段 512B 对齐;
-// 本分支以首地址 + 总 count 通信, 依赖该连续布局。属性为 OpDesc 级, eager 上下文
-// 不可读, 运行期不做显式校验
-// 提示, 下方地址日志用于排查布局问题。
+// 融合静态路径的连续布局约束: 引擎融合优化器只对融合节点设 CONTINUOUS_INPUT/OUTPUT
+// (HcomOptimizeSetAttr), 各输入按下标连续排布、每槽 512B 对齐 (0 元素槽占 512B 占位);
+// count 由 CalcFusedSlotBytes 按此布局公式推导, 运行期不做显式布局校验 (布局由引擎
+// 融合保证)。输出锚点 idx = r*N+i。
 ge::graphStatus HcomAllGatherOp::ExtractParamsStaticFused(
     hccl::HcclOpState& st, size_t inputCount, uint64_t attrRankSizeU, const char* group, const int64_t* fusion,
     const int64_t* fusionId)
@@ -269,9 +247,7 @@ ge::graphStatus HcomAllGatherOp::ExtractParamsStaticFused(
     uint64_t unitSize = 0;
     uint64_t totalAlignedSize = 0;
     HCCL_GE_CHK_RET(ParseFusedInputs(st, inputCount, unitSize, totalAlignedSize));
-
-    // 防御 count>0 但首输入地址为 nullptr的情况（空张量输入可能导致）
-    if (st.count > 0 && st.inputPtrs[0] == nullptr) {
+    if (!st.needRefresh && st.count > 0 && st.inputPtrs[0] == nullptr) {
         HCCL_ERROR(
             "[HcomAllGatherOp][ExtractParamsStaticFused] first input is empty (null buf) with count=%lu > 0, "
             "mixed empty/non-empty inputs not supported.",
@@ -398,8 +374,9 @@ ge::graphStatus HcomAllGatherOp::GenerateTagVec(hccl::HcclOpState& st)
                 st.cclBuffSize, st.rankSize, unitSize);
             return ge::GRAPH_FAILED;
         }
-        HCCL_GE_CHK_RET(hccl::CalcLoopMaxTime(
-            HCCL_KERNEL_OP_TYPE_ALLGATHER, st.count, unitSize, st.cclBuffSize, st.rankSize, loopMaxTime));
+        ge::graphStatus loopRet = hccl::CalcLoopMaxTime(
+            HCCL_KERNEL_OP_TYPE_ALLGATHER, st.count, unitSize, st.cclBuffSize, st.rankSize, loopMaxTime);
+        HCCL_GE_CHK_RET(loopRet);
     }
 
     // 对应 InfoStore GetTagVectorInfo: loopMaxTime==0 → {tag}; loopMaxTime>0 → {tag + "_looptime_" + i}

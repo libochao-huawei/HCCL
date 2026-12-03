@@ -25,6 +25,11 @@ HcclDataType GeDataTypeToHccl(ge::DataType dt);
 HcclReduceOp StringToReduceOp(const char* reduction);
 uint64_t GetHcclDataTypeSize(HcclDataType dt);
 
+// GE 融合/通信布局对齐粒度 (字节): 与 eager MallocOutputTensor kMemAlignment 及
+// InfoStore TENSOR_ALIGNMENT_512 同源 — 融合槽位、crack 对齐、动态路径 count 均用此值。
+// GE 侧常量在 toolkit 头文件, common 层不可见, 在此单点定义。
+constexpr uint64_t HCCL_GE_LAYOUT_ALIGN_SIZE = 512;
+
 // loopMaxTime 与 LaunchRefresh 循环同源推导: maxCountPerLoop = cclBuffSize / unitSize (组 1) 或
 // cclBuffSize / (rankSize * unitSize) (组 2), loopMaxTime = ceil(count / maxCountPerLoop),
 // 保证 tags.size() 恒等于实际迭代数。与 InfoStore GetOpKernelLoopTime 的 ceil(count*u*R/C) 在
@@ -55,6 +60,19 @@ BuildTagVec(const std::string& tagSeed, const char* group, uint32_t loopMaxTime,
 // kernel_builder/graph_optimizer 的 opParam 组装 (SetOpParamGraphModeHCCLBufferSize) 输入,
 // 与实际 in-CCL buffer 尺寸 (GetOrCreateInCCLbuf) 是两个来源。
 ge::graphStatus GetCCLBufferAvailableSize(uint64_t& size);
+
+// 融合槽位字节数 (公式法): 槽位 = 0 元素占 HCCL_GE_LAYOUT_ALIGN_SIZE (GE 对空张量
+// 亦分配 512B 占位), 非空按 align512(dataBytes)。不依赖地址 (Refresh 路径下地址
+// 尚未就绪也能算)。全空 → total=0, count=0 由通信入口提前成功。
+// 注: 公式 count 与实际输入地址布局不做运行期交叉校验 — 设计决策: 融合布局由 GE
+// 规划器保证 (CONTINUOUS_INPUT/OUTPUT, 512B 槽位), 口径经实测矩阵验证; GE 侧布局
+// 规则若变化, 收敛方向是把占位/对齐契约化到分配器层, 而非运行期按地址反推校验。
+// dataBytes 按调用方口径提供 (GetSize 或 shapeSize*unitSize)。
+// fnName 为调用方算子名: 失败经 HCCL_GE_CHK_RET 静默上抛, 失败日志须带算子上下文
+// 才能从 hccl 日志定位到节点 (与 CalcOtherDimsFromShape 的 opName 同款约定)。
+ge::graphStatus CalcFusedSlotBytes(
+    const std::vector<uint64_t>& dataBytes, std::vector<uint64_t>& slotBytes, uint64_t& totalSlotBytes,
+    const char* fnName);
 
 // 在线资源计算 (抽自 HcomAllReduceOp::CalcOnlineResources, AllReduce 特有依赖仅 opType/cmdType 两处,
 // 参数化后各集合通信算子共用; cclBufferAvailSize 为 SetOpParamGraphModeHCCLBufferSize 的输入——
@@ -114,6 +132,11 @@ std::string DumpU64TensorInfo(const gert::Tensor* tensor, const std::vector<uint
 gert::Tensor* SetEmptyOutputTensor(
     gert::EagerOpExecutionContext* ctx, size_t index, const gert::StorageShape& shape,
     const gert::StorageFormat& format, ge::DataType dtype);
+
+// 融合路径输出分配: 空输入走 SetEmptyOutputTensor (0 字节 Malloc 会报错; 静态图
+// 空锚点地址为 GE 预分配的 512B 占位, SetEmpty 只定形即保留实地址, 通信与布局
+// 校验按实际地址判), 非空按原 shape 申请。
+gert::Tensor* AllocFusedOutputTensor(gert::EagerOpExecutionContext* ctx, size_t index, const gert::Tensor* inTensor);
 
 // ---- V 变体 (AllGatherV / ReduceScatterV) 公共参数工具 (动静态提取共用) ----
 

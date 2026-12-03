@@ -119,10 +119,13 @@ bool IsCustomOpTargetSoc();
 // 接口声明 weak 后, 经 GetContextValue 地址判空探测 GE 接口在位性 (同批接口含五参
 // 构造器; 头未声明 weak 时编译期折叠为真, 此时 .so 仅能加载于接口齐备的运行时,
 // 判定结果仍正确); 叠加 RTS 两接口弱引用判空, 堵双向版本错配。作为接管注册门控
-// 之一, 判定通过即保证注册与 Execute 侧全部调用命中真实实现
+// 之一, 本判定只覆盖上述三个弱判空接口; Execute 侧 hcomm 资源接口由
+// HcclUnfoldStreamResApiAvailable (dlsym 查表) 另行门控
 bool HcclGeRuntimeInterfaceAvailable();
 
-// hcomm 资源接口在位判定: 缺符号时不注册、回退原引擎 (接管注册门控之一)
+// hcomm 资源接口在位判定: 经 HcclDlsym 动态符号查表探测 (非 weak 引用 — -Bsymbolic
+// 下弱符号会被本地桩劫持, 按名字查不到返回 null); 缺符号时不注册、回退原引擎
+// (接管注册门控之一)
 bool HcclUnfoldStreamResApiAvailable();
 
 // 条件 5 元接管注册 (kBottom/kHccl): 认领 HCCL 引擎槽位, 与 GE 认领链

@@ -223,6 +223,44 @@ ge::graphStatus GetCCLBufferAvailableSize(uint64_t& size)
     return ge::GRAPH_SUCCESS;
 }
 
+ge::graphStatus CalcFusedSlotBytes(
+    const std::vector<uint64_t>& dataBytes, std::vector<uint64_t>& slotBytes, uint64_t& totalSlotBytes,
+    const char* fnName)
+{
+    const size_t inputCount = dataBytes.size();
+    if (inputCount == 0) {
+        HCCL_ERROR("[%s][CalcFusedSlotBytes] no input data.", fnName ? fnName : "unknown");
+        return ge::GRAPH_FAILED;
+    }
+    // 全空: total=0, count=0 由通信入口提前成功
+    if (std::all_of(dataBytes.begin(), dataBytes.end(), [](uint64_t size) {
+            return size == 0;
+        })) {
+        slotBytes.assign(inputCount, 0);
+        totalSlotBytes = 0;
+        return ge::GRAPH_SUCCESS;
+    }
+    slotBytes.assign(inputCount, 0);
+    totalSlotBytes = 0;
+    for (size_t i = 0; i < inputCount; i++) {
+        // 0 元素占 HCCL_GE_LAYOUT_ALIGN_SIZE (GE 对空张量亦分配 512B 占位), 非空 align512
+        if (dataBytes[i] > UINT64_MAX - HCCL_GE_LAYOUT_ALIGN_SIZE) {
+            HCCL_ERROR(
+                "[%s][CalcFusedSlotBytes] input[%zu] size %lu overflow.", fnName ? fnName : "unknown", i, dataBytes[i]);
+            return ge::GRAPH_FAILED;
+        }
+        slotBytes[i] = (dataBytes[i] == 0) ? HCCL_GE_LAYOUT_ALIGN_SIZE :
+                                             (dataBytes[i] + HCCL_GE_LAYOUT_ALIGN_SIZE - 1) / HCCL_GE_LAYOUT_ALIGN_SIZE
+                                                 * HCCL_GE_LAYOUT_ALIGN_SIZE;
+        if (totalSlotBytes > UINT64_MAX - slotBytes[i]) {
+            HCCL_ERROR("[%s][CalcFusedSlotBytes] total overflow at input[%zu].", fnName ? fnName : "unknown", i);
+            return ge::GRAPH_FAILED;
+        }
+        totalSlotBytes += slotBytes[i];
+    }
+    return ge::GRAPH_SUCCESS;
+}
+
 ge::graphStatus CalcOnlineResources(
     HcclOpState& st, uint32_t rankSize, uint64_t cclBufferAvailSize, const std::string& opType, HcclCMDType cmdType)
 {

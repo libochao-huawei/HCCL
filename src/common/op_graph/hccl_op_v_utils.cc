@@ -219,6 +219,14 @@ gert::Tensor* SetEmptyOutputTensor(
     return outputTensor;
 }
 
+gert::Tensor* AllocFusedOutputTensor(gert::EagerOpExecutionContext* ctx, size_t index, const gert::Tensor* inTensor)
+{
+    if (inTensor->GetShapeSize() == 0) {
+        return SetEmptyOutputTensor(ctx, index, inTensor->GetShape(), inTensor->GetFormat(), inTensor->GetDataType());
+    }
+    return ctx->MallocOutputTensor(index, inTensor->GetShape(), inTensor->GetFormat(), inTensor->GetDataType());
+}
+
 uint64_t CalcAlignedCount(uint64_t dataSize, uint64_t unitSize, uint64_t alignSize)
 {
     if (unitSize == 0) {

@@ -30,6 +30,7 @@
 extern bool g_stubCtxValRet[8];
 extern uint64_t g_stubCtxVal[8];
 extern uint64_t g_stubCclBufSize;
+extern bool g_stubAclAddrCopyNullAsNoop;
 
 // 记录桩共享头: StubCommCall 与 g_stub*Calls 单点维护 (op_layer_stub.cc 定义)
 #include "stub/stub_comm_recorder.h"
@@ -73,6 +74,8 @@ protected:
         // 相位桩状态每用例复位 (launch 相位守护用例的断言基线, 防跨用例泄漏)
         g_stubLaunchKernelMode = false;
         g_stubArForceFail = false;
+        // ADDR 桩空地址放行开关默认关 (仅 Refresh 正向回归用例按需打开)
+        g_stubAclAddrCopyNullAsNoop = false;
     }
 };
 
@@ -91,10 +94,10 @@ TEST_F(ExecuteTest, AllReduceStaticDirectSingleInput)
     ctx.Attr(0, "sum").Attr(1, "ut_group").Attr(2, static_cast<int64_t>(0)).Attr(3, static_cast<int64_t>(0));
 
     EXPECT_EQ(ge::GRAPH_SUCCESS, op.Execute(ctx.Build()));
-    // LaunchDirect 经记录桩断言: count 为 512B 对齐融合口径 (32B → 512B → 128 元素),
-    // 直传用户地址, tag 为桩基准串
+    // LaunchDirect 经记录桩断言: 非融合 (单输入) count = 真实尺寸不做 512B 对齐
+    // (32B → 8 元素), 直传用户地址, tag 为桩基准串
     ASSERT_EQ(1U, g_stubArCalls.size());
-    EXPECT_EQ(128U, g_stubArCalls[0].count);
+    EXPECT_EQ(8U, g_stubArCalls[0].count);
     EXPECT_EQ(static_cast<const void*>(data), g_stubArCalls[0].buf1);
     EXPECT_EQ(static_cast<const void*>(outBuf), g_stubArCalls[0].buf2);
     EXPECT_EQ("UT_BASE_TAG", g_stubArCalls[0].tag);
@@ -105,8 +108,10 @@ TEST_F(ExecuteTest, AllReduceStaticDirectSingleInput)
 // ---------------------------------------------------------------------------
 TEST_F(ExecuteTest, AllReduceStaticMultiInputAlignedCount)
 {
-    float d0[4] = {}; // 16B → 对齐 512B
-    float d1[2] = {}; // 8B → 对齐 512B
+    // GE 融合布局: 输入按 512B 槽位连续排布
+    alignas(512) static uint8_t fusedBuf[1024];
+    float* d0 = reinterpret_cast<float*>(fusedBuf);       // 槽0 @ 0
+    float* d1 = reinterpret_cast<float*>(fusedBuf + 512); // 槽1 @ 512
     float out0[4] = {};
     float out1[2] = {};
     HcomAllReduceOp op;
@@ -117,7 +122,47 @@ TEST_F(ExecuteTest, AllReduceStaticMultiInputAlignedCount)
 
     EXPECT_EQ(ge::GRAPH_SUCCESS, op.Execute(ctx.Build()));
     ASSERT_EQ(1U, g_stubArCalls.size());
-    // count = (512+512)B / 4B = 256 (InfoStore CalcCountForAlignedOp 口径)
+    // 槽0 align512(32B)=512 + 尾槽 align512(8B)=512 → (512+512)B / 4B = 256
+    EXPECT_EQ(256U, g_stubArCalls[0].count);
+}
+
+TEST_F(ExecuteTest, AllReduceStaticFusedZeroInputCountedByLayout)
+{
+    // 融合含 0 元素: GE 为其占位分配 (实测 512B), GetSize()=0 无法反映 —
+    // 公式口径: 槽0 512 + 槽1(0元素)占 512 + 槽2 512
+    alignas(512) static uint8_t fusedBuf[1536];
+    float* d0 = reinterpret_cast<float*>(fusedBuf);        // 8 元素 FP32 (32B) @ 0
+    float* d1 = reinterpret_cast<float*>(fusedBuf + 512);  // 0 元素 (GE 占位 512B) @ 512
+    float* d2 = reinterpret_cast<float*>(fusedBuf + 1024); // 8 元素 FP32 (32B) @ 1024
+    float out[1] = {};
+    HcomAllReduceOp op;
+    hcut::CtxBuilder ctx;
+    ctx.Input({8}, ge::DT_FLOAT, d0).Input({0}, ge::DT_FLOAT, d1).Input({8}, ge::DT_FLOAT, d2);
+    ctx.Output({8}, ge::DT_FLOAT, out).Output({0}, ge::DT_FLOAT, out).Output({8}, ge::DT_FLOAT, out);
+    ctx.Attr(0, "sum").Attr(1, "ut_group").Attr(2, static_cast<int64_t>(0)).Attr(3, static_cast<int64_t>(0));
+
+    EXPECT_EQ(ge::GRAPH_SUCCESS, op.Execute(ctx.Build()));
+    ASSERT_EQ(1U, g_stubArCalls.size());
+    // gap0=512 + gap1=512(0 元素占位) + 尾=align512(32B)=512 → 1536B / 4B = 384
+    // 旧公式 (0 元素贡献 0) 会算出 256 — 布局错位即该差异
+    EXPECT_EQ(384U, g_stubArCalls[0].count);
+}
+
+TEST_F(ExecuteTest, AllReduceStaticFusedZeroTailSlotCount)
+{
+    // 尾槽 0 元素: 槽0 align512(16B)=512 + 尾槽 0 元素占 512 → 1024B / 4B = 256
+    alignas(512) static uint8_t fusedBuf[1024];
+    float* d0 = reinterpret_cast<float*>(fusedBuf);       // 4 元素 (16B) @ 0
+    float* d1 = reinterpret_cast<float*>(fusedBuf + 512); // 0 元素 (占位) @ 512
+    float out[1] = {};
+    HcomAllReduceOp op;
+    hcut::CtxBuilder ctx;
+    ctx.Input({4}, ge::DT_FLOAT, d0).Input({0}, ge::DT_FLOAT, d1);
+    ctx.Output({4}, ge::DT_FLOAT, out).Output({0}, ge::DT_FLOAT, out);
+    ctx.Attr(0, "sum").Attr(1, "ut_group").Attr(2, static_cast<int64_t>(0)).Attr(3, static_cast<int64_t>(0));
+
+    EXPECT_EQ(ge::GRAPH_SUCCESS, op.Execute(ctx.Build()));
+    ASSERT_EQ(1U, g_stubArCalls.size());
     EXPECT_EQ(256U, g_stubArCalls[0].count);
 }
 
@@ -257,6 +302,22 @@ TEST_F(ExecuteTest, ReduceStaticEmptyInputNoOp)
     EXPECT_EQ(0U, g_stubReduceCalls[0].count);
 }
 
+TEST_F(ExecuteTest, ReduceStaticDirectSingleInput)
+{
+    // 非融合 (单输入) 不做 512B 对齐: count = 真实尺寸 (32B → 8 元素)
+    float data[8] = {};
+    float out[8] = {};
+    HcomReduceOp op;
+    hcut::CtxBuilder ctx;
+    ctx.Input({8}, ge::DT_FLOAT, data).Output({8}, ge::DT_FLOAT, out);
+    ctx.Attr(0, static_cast<int64_t>(0)).Attr(1, "sum").Attr(2, "ut_group");
+    ctx.Attr(3, static_cast<int64_t>(0)).Attr(4, static_cast<int64_t>(0));
+
+    EXPECT_EQ(ge::GRAPH_SUCCESS, op.Execute(ctx.Build()));
+    ASSERT_EQ(1U, g_stubReduceCalls.size());
+    EXPECT_EQ(8U, g_stubReduceCalls[0].count);
+}
+
 TEST_F(ExecuteTest, ReduceDynamicEmptyInputNoOp)
 {
     float out[1] = {};
@@ -313,24 +374,178 @@ TEST_F(ExecuteTest, AllReduceDynamicMixedEmptyAndNonEmptyRejected)
 // 混合空+非空输入 (检视: 全空用例只覆盖 count==0, 混合时 nullptr buf 配 count>0)
 // 首输入为空 → inputPtrs[0]=null, count 含非空对齐量 >0 → 通信入口必须被拦下
 // ---------------------------------------------------------------------------
-TEST_F(ExecuteTest, AllReduceStaticMixedEmptyAndNonEmptyRejected)
+TEST_F(ExecuteTest, AllReduceStaticMixedEmptyFirstNullRejected)
 {
+    // 非刷新路径: 首空 null 配 count>0 被拦截 (Refresh 路径下地址未就绪则放行)
     float data[8] = {};
     float out[8] = {};
     HcomAllReduceOp op;
     hcut::CtxBuilder ctx;
-    ctx.Input({0}, ge::DT_FLOAT, nullptr); // 空: GetAddr=null, SetEmptyOutputTensor
-    ctx.Input({8}, ge::DT_FLOAT, data);    // 非空: 32B → 对齐 512B → count=128
+    ctx.Input({0}, ge::DT_FLOAT, nullptr);
+    ctx.Input({8}, ge::DT_FLOAT, data);
     ctx.Output({0}, ge::DT_FLOAT, out);
     ctx.Output({8}, ge::DT_FLOAT, out);
     ctx.Attr(0, "sum").Attr(1, "ut_group").Attr(2, static_cast<int64_t>(0)).Attr(3, static_cast<int64_t>(0));
 
     EXPECT_EQ(ge::GRAPH_FAILED, op.Execute(ctx.Build()));
-    EXPECT_EQ(0U, g_stubArCalls.size()); // null buf + count>0 不得进通信
+    EXPECT_EQ(0U, g_stubArCalls.size());
 }
 
-TEST_F(ExecuteTest, ReduceStaticMixedEmptyAndNonEmptyRejected)
+TEST_F(ExecuteTest, AllReduceRefreshMixedEmptyFirstNullPasses)
 {
+    // Refresh 正向回归: needRefresh=1 + 首空 null + count>0 → 不拦, 进通信
+    // (fixmem 场景: 加载期地址 (nil), 执行前由 UpdateHostArgs 刷新)。UT 无重放环节, D2D ADDR
+    // 桩按"重放时地址已刷新"语义放行空地址槽 (g_stubAclAddrCopyNullAsNoop)
+    float data[8] = {};
+    float out[256] = {}; // 融合输出区域全量 (512B 空槽 + 512B 非空槽), 回写桩按区域拷贝
+    g_stubCtxValRet[kIdxAddrRefresh] = true;
+    g_stubCtxVal[kIdxAddrRefresh] = 1;
+    g_stubAclAddrCopyNullAsNoop = true;
+    HcomAllReduceOp op;
+    hcut::CtxBuilder ctx;
+    ctx.Input({0}, ge::DT_FLOAT, nullptr);
+    ctx.Input({8}, ge::DT_FLOAT, data);
+    ctx.Output({0}, ge::DT_FLOAT, out);
+    ctx.Output({8}, ge::DT_FLOAT, out);
+    ctx.Attr(0, "sum").Attr(1, "ut_group").Attr(2, static_cast<int64_t>(0)).Attr(3, static_cast<int64_t>(0));
+
+    EXPECT_EQ(ge::GRAPH_SUCCESS, op.Execute(ctx.Build()));
+    ASSERT_EQ(1U, g_stubArCalls.size());
+    // 公式口径: 空(0元素)占 512B + 非空(32B)对齐 512B → 1024B/4B = 256
+    EXPECT_EQ(256U, g_stubArCalls[0].count);
+}
+
+TEST_F(ExecuteTest, AllReduceRefreshAllEmptyInputsNoOp)
+{
+    // Refresh + 全空: 0 就是 0 (不虚增槽位), count=0 → 刷新循环零迭代, 不进通信
+    float out[1] = {};
+    g_stubCtxValRet[kIdxAddrRefresh] = true;
+    g_stubCtxVal[kIdxAddrRefresh] = 1;
+    HcomAllReduceOp op;
+    hcut::CtxBuilder ctx;
+    ctx.Input({0}, ge::DT_FLOAT, nullptr).Output({0}, ge::DT_FLOAT, out);
+    ctx.Attr(0, "sum").Attr(1, "ut_group").Attr(2, static_cast<int64_t>(0)).Attr(3, static_cast<int64_t>(0));
+
+    EXPECT_EQ(ge::GRAPH_SUCCESS, op.Execute(ctx.Build()));
+    EXPECT_EQ(0U, g_stubArCalls.size());
+}
+
+TEST_F(ExecuteTest, ReduceRefreshMixedEmptyFirstNullPasses)
+{
+    // 同 AllReduce: Refresh 路径首空 null 放行 (空地址槽按重放已刷新语义放行, 开关注释同上)
+    float data[8] = {};
+    float out[256] = {}; // 融合输出区域全量, 回写桩按区域拷贝
+    g_stubCtxValRet[kIdxAddrRefresh] = true;
+    g_stubCtxVal[kIdxAddrRefresh] = 1;
+    g_stubAclAddrCopyNullAsNoop = true;
+    HcomReduceOp op;
+    hcut::CtxBuilder ctx;
+    ctx.Input({0}, ge::DT_FLOAT, nullptr);
+    ctx.Input({8}, ge::DT_FLOAT, data);
+    ctx.Output({0}, ge::DT_FLOAT, out);
+    ctx.Output({8}, ge::DT_FLOAT, out);
+    ctx.Attr(0, static_cast<int64_t>(0)).Attr(1, "sum").Attr(2, "ut_group");
+    ctx.Attr(3, static_cast<int64_t>(0)).Attr(4, static_cast<int64_t>(0));
+
+    EXPECT_EQ(ge::GRAPH_SUCCESS, op.Execute(ctx.Build()));
+    ASSERT_EQ(1U, g_stubReduceCalls.size());
+    EXPECT_EQ(256U, g_stubReduceCalls[0].count);
+}
+
+TEST_F(ExecuteTest, AllGatherRefreshMixedEmptyFirstNullPasses)
+{
+    // AG 融合 Refresh 正向回归 (检视: AR/Reduce 已补, AG 放行分支无兜底): needRefresh=1 +
+    // 首空 null → 不拦, 首次覆盖 AG LaunchRefresh 链路 (空地址槽按重放已刷新语义放行)
+    float data[8] = {};
+    alignas(512) static uint8_t outArena[8 * 1024]; // 融合输出区域全量 (8 rank × 1024B)
+    g_stubCtxValRet[kIdxAddrRefresh] = true;
+    g_stubCtxVal[kIdxAddrRefresh] = 1;
+    g_stubAclAddrCopyNullAsNoop = true;
+    HcomAllGatherOp op;
+    hcut::CtxBuilder ctx;
+    ctx.Input({0}, ge::DT_FLOAT, nullptr);
+    ctx.Input({8}, ge::DT_FLOAT, data);
+    for (size_t r = 0; r < 8; r++) {
+        ctx.Output({0}, ge::DT_FLOAT, outArena + r * 1024);       // (r,0) 尾空占位
+        ctx.Output({8}, ge::DT_FLOAT, outArena + r * 1024 + 512); // (r,1)
+    }
+    ctx.Attr(0, static_cast<int64_t>(8)).Attr(1, "ut_group");
+    ctx.Attr(2, static_cast<int64_t>(0)).Attr(3, static_cast<int64_t>(0));
+
+    EXPECT_EQ(ge::GRAPH_SUCCESS, op.Execute(ctx.Build()));
+    ASSERT_EQ(1U, g_stubAgCalls.size());
+    // 公式口径: 空(0元素)占 512B + 非空(32B)对齐 512B → 1024B/4B = 256
+    EXPECT_EQ(256U, g_stubAgCalls[0].count);
+}
+
+TEST_F(ExecuteTest, BroadcastRefreshMixedEmptyFirstNullPasses)
+{
+    // 同 AllReduce: Bcast 融合 Refresh 首空 null 放行 (in-place 输出引用输入, 首次覆盖
+    // Bcast LaunchRefresh 链路)
+    float data[8] = {};
+    float out[256] = {}; // 融合输出区域全量 (count*unitSize), 回写桩等长拷贝
+    g_stubCtxValRet[kIdxAddrRefresh] = true;
+    g_stubCtxVal[kIdxAddrRefresh] = 1;
+    g_stubAclAddrCopyNullAsNoop = true;
+    HcomBroadcastOp op;
+    hcut::CtxBuilder ctx;
+    ctx.Input({0}, ge::DT_FLOAT, nullptr);
+    ctx.Input({8}, ge::DT_FLOAT, data);
+    ctx.Output({0}, ge::DT_FLOAT, out);
+    ctx.Output({8}, ge::DT_FLOAT, out);
+    ctx.Attr(0, static_cast<int64_t>(0)).Attr(1, "ut_group");
+    ctx.Attr(2, static_cast<int64_t>(0)).Attr(3, static_cast<int64_t>(0));
+
+    EXPECT_EQ(ge::GRAPH_SUCCESS, op.Execute(ctx.Build()));
+    ASSERT_EQ(1U, g_stubBcastCalls.size());
+    EXPECT_EQ(256U, g_stubBcastCalls[0].count);
+}
+
+TEST_F(ExecuteTest, RsFusedRefreshPlaceholderLayoutLaunches)
+{
+    // RS 融合 × Refresh: 空切片带 GE 占位地址 (重放后地址就绪口径) 正常走刷新链路 —
+    // count 含空算子 512B 占位 (地址差口径)。首空 null × Refresh 组合在地址差口径下
+    // 推不出有效 slotBytes (RS 公式化前不覆盖, 见检视回复), 故以占位地址覆盖链路
+    alignas(512) float inArena[1024] = {}; // 4KB: 行0[op0@0, op1@512B], 行1[op0@1KB, op1@1.5KB]
+    alignas(512) float outArena[256] = {}; // 1KB: op0 空输出占位@0, op1 输出@512B
+    g_stubCtxValRet[kIdxAddrRefresh] = true;
+    g_stubCtxVal[kIdxAddrRefresh] = 1;
+    HcomReduceScatterOp op;
+    hcut::CtxBuilder ctx;
+    ctx.Input({0}, ge::DT_FLOAT, inArena).Input({8}, ge::DT_FLOAT, inArena + 128);
+    ctx.Input({0}, ge::DT_FLOAT, inArena + 256).Input({8}, ge::DT_FLOAT, inArena + 384);
+    ctx.Output({0}, ge::DT_FLOAT, outArena).Output({8}, ge::DT_FLOAT, outArena + 128);
+    ctx.Attr(0, "sum").Attr(1, static_cast<int64_t>(2)).Attr(2, static_cast<int64_t>(7));
+    ctx.Attr(3, "ut_group").Attr(4, static_cast<int64_t>(2));
+
+    EXPECT_EQ(ge::GRAPH_SUCCESS, op.Execute(ctx.Build()));
+    ASSERT_EQ(1U, g_stubRsCalls.size());
+    // slotBytes = 1024 (含空 op0 的 512B 占位) → count = 1024/4 = 256, 单迭代
+    EXPECT_EQ(256U, g_stubRsCalls[0].count);
+    EXPECT_EQ("UT_BASE_TAG_looptime_0", g_stubRsCalls[0].tag);
+}
+
+TEST_F(ExecuteTest, RsFusedFirstNullRejected)
+{
+    // RS 非刷新 + 首切片 null: contiguity 对 0 字节空切片放行, count 走到地址差垃圾值后
+    // 由 null 门控拦下 — 拦截分支回归 (垃圾 slotBytes 不得下发通信)
+    alignas(512) float inArena[1024] = {};
+    float out[8] = {};
+    HcomReduceScatterOp op;
+    hcut::CtxBuilder ctx;
+    ctx.Input({0}, ge::DT_FLOAT, nullptr).Input({8}, ge::DT_FLOAT, inArena + 128); // 首切片空且 null
+    ctx.Input({0}, ge::DT_FLOAT, inArena + 256).Input({8}, ge::DT_FLOAT, inArena + 384);
+    ctx.Output({0}, ge::DT_FLOAT, out).Output({8}, ge::DT_FLOAT, out);
+    ctx.Attr(0, "sum").Attr(1, static_cast<int64_t>(2)).Attr(2, static_cast<int64_t>(7));
+    ctx.Attr(3, "ut_group").Attr(4, static_cast<int64_t>(2));
+
+    EXPECT_EQ(ge::GRAPH_FAILED, op.Execute(ctx.Build()));
+    EXPECT_EQ(0U, g_stubRsCalls.size());
+}
+
+TEST_F(ExecuteTest, ReduceStaticMixedEmptyFirstNullRejected)
+{
+    // 同 AllReduce: 非刷新路径首空 null 拦截
     float data[8] = {};
     float out[8] = {};
     HcomReduceOp op;
@@ -344,6 +559,121 @@ TEST_F(ExecuteTest, ReduceStaticMixedEmptyAndNonEmptyRejected)
 
     EXPECT_EQ(ge::GRAPH_FAILED, op.Execute(ctx.Build()));
     EXPECT_EQ(0U, g_stubReduceCalls.size());
+}
+
+// ---------------------------------------------------------------------------
+// 融合含 0 元素 — 公式统一口径 (Reduce/Broadcast/AllGather, CalcFusedSlotBytes):
+// 0 元素占 512B, 非空 align512
+// ---------------------------------------------------------------------------
+TEST_F(ExecuteTest, ReduceStaticFusedZeroInputCountedByLayout)
+{
+    // 公式口径: 槽0 512 + 槽1(0元素)占 512 + 槽2 512
+    alignas(512) static uint8_t fusedBuf[1536];
+    float* d0 = reinterpret_cast<float*>(fusedBuf);        // 8 元素 FP32 (32B) @ 0
+    float* d1 = reinterpret_cast<float*>(fusedBuf + 512);  // 0 元素 (GE 占位 512B) @ 512
+    float* d2 = reinterpret_cast<float*>(fusedBuf + 1024); // 8 元素 FP32 (32B) @ 1024
+    float out[1] = {};
+    HcomReduceOp op;
+    hcut::CtxBuilder ctx;
+    ctx.Input({8}, ge::DT_FLOAT, d0).Input({0}, ge::DT_FLOAT, d1).Input({8}, ge::DT_FLOAT, d2);
+    ctx.Output({8}, ge::DT_FLOAT, out).Output({0}, ge::DT_FLOAT, out).Output({8}, ge::DT_FLOAT, out);
+    ctx.Attr(0, static_cast<int64_t>(0)).Attr(1, "sum").Attr(2, "ut_group");
+    ctx.Attr(3, static_cast<int64_t>(0)).Attr(4, static_cast<int64_t>(0));
+
+    EXPECT_EQ(ge::GRAPH_SUCCESS, op.Execute(ctx.Build()));
+    ASSERT_EQ(1U, g_stubReduceCalls.size());
+    // 三槽 512B → 1536B / 4B = 384 (旧公式 256, 差值即布局错位; 推导见 AllReduce 用例)
+    EXPECT_EQ(384U, g_stubReduceCalls[0].count);
+}
+
+TEST_F(ExecuteTest, ReduceStaticFusedZeroTailSlotCount)
+{
+    // 尾槽 0 元素: 槽0 align512(16B)=512 + 尾槽 512 → 1024B / 4B = 256
+    alignas(512) static uint8_t fusedBuf[1024];
+    float* d0 = reinterpret_cast<float*>(fusedBuf);       // 4 元素 (16B) @ 0
+    float* d1 = reinterpret_cast<float*>(fusedBuf + 512); // 0 元素 @ 512
+    float out[1] = {};
+    HcomReduceOp op;
+    hcut::CtxBuilder ctx;
+    ctx.Input({4}, ge::DT_FLOAT, d0).Input({0}, ge::DT_FLOAT, d1);
+    ctx.Output({4}, ge::DT_FLOAT, out).Output({0}, ge::DT_FLOAT, out);
+    ctx.Attr(0, static_cast<int64_t>(0)).Attr(1, "sum").Attr(2, "ut_group");
+    ctx.Attr(3, static_cast<int64_t>(0)).Attr(4, static_cast<int64_t>(0));
+
+    // 空槽有占位地址 (静态图 GE 预分配) → 公式计数放行, 同 AllReduce 尾槽用例
+    EXPECT_EQ(ge::GRAPH_SUCCESS, op.Execute(ctx.Build()));
+    ASSERT_EQ(1U, g_stubReduceCalls.size());
+    EXPECT_EQ(256U, g_stubReduceCalls[0].count);
+}
+
+TEST_F(ExecuteTest, BroadcastStaticFusedZeroInputCountedByLayout)
+{
+    // in-place 多 input 融合 (output[i] 引用 input[i]): 同款地址差口径
+    alignas(512) static uint8_t fusedBuf[1536];
+    float* d0 = reinterpret_cast<float*>(fusedBuf);        // 8 元素 @ 0
+    float* d1 = reinterpret_cast<float*>(fusedBuf + 512);  // 0 元素 (占位) @ 512
+    float* d2 = reinterpret_cast<float*>(fusedBuf + 1024); // 8 元素 @ 1024
+    float out[1] = {};
+    HcomBroadcastOp op;
+    hcut::CtxBuilder ctx;
+    ctx.Input({8}, ge::DT_FLOAT, d0).Input({0}, ge::DT_FLOAT, d1).Input({8}, ge::DT_FLOAT, d2);
+    ctx.Output({8}, ge::DT_FLOAT, out).Output({0}, ge::DT_FLOAT, out).Output({8}, ge::DT_FLOAT, out);
+    ctx.Attr(0, static_cast<int64_t>(0)).Attr(1, "ut_group");
+    ctx.Attr(2, static_cast<int64_t>(0)).Attr(3, static_cast<int64_t>(0));
+
+    EXPECT_EQ(ge::GRAPH_SUCCESS, op.Execute(ctx.Build()));
+    ASSERT_EQ(1U, g_stubBcastCalls.size());
+    // 三槽 512B → 1536B / 4B = 384 (旧公式 256, 差值即布局错位; 推导见 AllReduce 用例)
+    EXPECT_EQ(384U, g_stubBcastCalls[0].count);
+}
+
+TEST_F(ExecuteTest, AllGatherStaticFusedZeroInputCountedByLayout)
+{
+    // 融合 AG (inputCount>1 判据): N 输入 / N*rankSize 输出, 首地址 + 总 count 通信,
+    // count 须含 0 元素占位 — AG 无 crack (InfoStore crack 列表不含 AG), 仅 count 口径
+    alignas(512) static uint8_t fusedBuf[1536];
+    float* d0 = reinterpret_cast<float*>(fusedBuf);        // 8 元素 @ 0
+    float* d1 = reinterpret_cast<float*>(fusedBuf + 512);  // 0 元素 (占位) @ 512
+    float* d2 = reinterpret_cast<float*>(fusedBuf + 1024); // 8 元素 @ 1024
+    // 输出按 GE 融合布局注册: anchor(r,i) @ r*1536 + i*512 (镜像校验消费实际地址)
+    alignas(512) static uint8_t outArena[8 * 1536];
+    HcomAllGatherOp op;
+    hcut::CtxBuilder ctx;
+    ctx.Input({8}, ge::DT_FLOAT, d0).Input({0}, ge::DT_FLOAT, d1).Input({8}, ge::DT_FLOAT, d2);
+    for (size_t idx = 0; idx < 3 * 8; idx++) { // 输出 = inputCount * rankSize = 24
+        ctx.Output({8}, ge::DT_FLOAT, outArena + (idx / 3) * 1536 + (idx % 3) * 512);
+    }
+    ctx.Attr(0, static_cast<int64_t>(8)).Attr(1, "ut_group"); // rank_size 与 HcclGetRankSize 桩值一致
+    ctx.Attr(2, static_cast<int64_t>(0)).Attr(3, static_cast<int64_t>(0));
+
+    EXPECT_EQ(ge::GRAPH_SUCCESS, op.Execute(ctx.Build()));
+    ASSERT_EQ(1U, g_stubAgCalls.size());
+    // 三槽 512B → 1536B / 4B = 384 (旧公式 256, 差值即布局错位; 推导见 AllReduce 用例)
+    EXPECT_EQ(384U, g_stubAgCalls[0].count);
+}
+
+TEST_F(ExecuteTest, AllGatherStaticFusedZeroTailSlotCount)
+{
+    // 公式口径: 槽0 align512(32B)=512 + 尾槽 0 元素占 512 → 1024B / 4B = 256
+    alignas(512) static uint8_t fusedBuf[1024];
+    float* d0 = reinterpret_cast<float*>(fusedBuf);       // 8 元素 @ 0
+    float* d1 = reinterpret_cast<float*>(fusedBuf + 512); // 0 元素 (尾槽, 占位 512B) @ 512
+    // 输出 rank 周期 1024B = 数据锚点 512B + 尾空占位 512B (公式口径: 空/非空槽各占 512B)
+    alignas(512) static uint8_t outArena[8 * 1024];
+    HcomAllGatherOp op;
+    hcut::CtxBuilder ctx;
+    ctx.Input({8}, ge::DT_FLOAT, d0).Input({0}, ge::DT_FLOAT, d1);
+    for (size_t r = 0; r < 8; r++) {
+        ctx.Output({8}, ge::DT_FLOAT, outArena + r * 1024);       // (r,0)
+        ctx.Output({0}, ge::DT_FLOAT, outArena + r * 1024 + 512); // (r,1) 尾空占位
+    }
+    ctx.Attr(0, static_cast<int64_t>(8)).Attr(1, "ut_group");
+    ctx.Attr(2, static_cast<int64_t>(0)).Attr(3, static_cast<int64_t>(0));
+
+    EXPECT_EQ(ge::GRAPH_SUCCESS, op.Execute(ctx.Build()));
+    ASSERT_EQ(1U, g_stubAgCalls.size());
+    // 槽0 512 + 尾槽 512 (0 元素占位) → 1024B / 4B = 256
+    EXPECT_EQ(256U, g_stubAgCalls[0].count);
 }
 
 // ---------------------------------------------------------------------------
@@ -612,7 +942,8 @@ TEST_F(ExecuteTest, AgFusedAllEmptyInputsNoOp)
         .Attr(3, static_cast<int64_t>(0));
 
     EXPECT_EQ(ge::GRAPH_SUCCESS, op.Execute(ctx.Build()));
-    // 融合全空: count=(0+0) 对齐累加仍为 0, 逐输出空分支 (SetEmptyOutputTensor) 后正常下发
+    // 融合全空: CalcFusedSlotBytes 全空短路 → count=0 (单个 0 元素本占 512B, 全空才归 0),
+    // 逐输出空分支 (SetEmptyOutputTensor) 后正常下发
     ASSERT_EQ(1U, g_stubAgCalls.size());
     EXPECT_EQ(0U, g_stubAgCalls[0].count);
 }
@@ -650,6 +981,21 @@ TEST_F(ExecuteTest, AgDynamicEmptyInputNoOp)
     EXPECT_EQ(0U, g_stubAgCalls.size());
 }
 
+TEST_F(ExecuteTest, BroadcastStaticDirectSingleInput)
+{
+    // 非融合 (单输入) 不做 512B 对齐: count = 真实尺寸 (32B → 8 元素)
+    float data[8] = {};
+    HcomBroadcastOp op;
+    hcut::CtxBuilder ctx;
+    ctx.Input({8}, ge::DT_FLOAT, data).Output({8}, ge::DT_FLOAT, data);
+    ctx.Attr(0, static_cast<int64_t>(0)).Attr(1, "ut_group");
+    ctx.Attr(2, static_cast<int64_t>(0)).Attr(3, static_cast<int64_t>(0));
+
+    EXPECT_EQ(ge::GRAPH_SUCCESS, op.Execute(ctx.Build()));
+    ASSERT_EQ(1U, g_stubBcastCalls.size());
+    EXPECT_EQ(8U, g_stubBcastCalls[0].count);
+}
+
 TEST_F(ExecuteTest, BroadcastStaticAllEmptyInputsNoOp)
 {
     float out0[1] = {};
@@ -664,7 +1010,8 @@ TEST_F(ExecuteTest, BroadcastStaticAllEmptyInputsNoOp)
         .Attr(3, static_cast<int64_t>(0));
 
     EXPECT_EQ(ge::GRAPH_SUCCESS, op.Execute(ctx.Build()));
-    // 静态全空: 512B 对齐累加 count=0, 输出引用输入逐对建立后正常下发通信入口
+    // 静态全空: CalcFusedSlotBytes 全空短路 → count=0 (单个 0 元素本占 512B, 全空才归 0),
+    // 输出引用输入逐对建立后正常下发通信入口
     ASSERT_EQ(1U, g_stubBcastCalls.size());
     EXPECT_EQ(0U, g_stubBcastCalls[0].count);
     EXPECT_EQ(nullptr, g_stubBcastCalls[0].buf1);
@@ -686,7 +1033,7 @@ TEST_F(ExecuteTest, BroadcastStaticMixedEmptyAndNonEmptyRejected)
         .Attr(3, static_cast<int64_t>(0));
 
     EXPECT_EQ(ge::GRAPH_FAILED, op.Execute(ctx.Build()));
-    EXPECT_EQ(0U, g_stubBcastCalls.size()); // null buf + count>0 不得进通信
+    EXPECT_EQ(0U, g_stubBcastCalls.size());
 }
 
 TEST_F(ExecuteTest, BroadcastDynamicEmptyInputNoOp)
@@ -719,4 +1066,46 @@ TEST_F(ExecuteTest, BroadcastDynamicMixedEmptyAndNonEmptyRejected)
     // 动态路径 count 与通信地址只用首输入, 首空+余非空会静默跳过非空张量的广播 → 边界拒绝
     EXPECT_EQ(ge::GRAPH_FAILED, op.Execute(ctx.Build()));
     EXPECT_EQ(0U, g_stubBcastCalls.size());
+}
+
+// ---------------------------------------------------------------------------
+// RS SplitV 融合空切片: 全空短路 count=0 提前成功、混空占位按地址差计入槽位 (口径
+// 对齐四算子融合空处理; 原实现入口一刀切拒绝, 融合后空算子反而整图失败)
+// ---------------------------------------------------------------------------
+TEST_F(ExecuteTest, RsFusedAllEmptyInputsNoOp)
+{
+    float out[1] = {};
+    HcomReduceScatterOp op;
+    hcut::CtxBuilder ctx;
+    // SplitV 融合布局: inputNum = rankSize(2) × fusedOps(2) = 4, 全部空张量
+    ctx.Input({0}, ge::DT_FLOAT, nullptr).Input({0}, ge::DT_FLOAT, nullptr);
+    ctx.Input({0}, ge::DT_FLOAT, nullptr).Input({0}, ge::DT_FLOAT, nullptr);
+    ctx.Output({0}, ge::DT_FLOAT, out).Output({0}, ge::DT_FLOAT, out);
+    ctx.Attr(0, "sum").Attr(1, static_cast<int64_t>(2)).Attr(2, static_cast<int64_t>(7));
+    ctx.Attr(3, "ut_group").Attr(4, static_cast<int64_t>(2));
+
+    EXPECT_EQ(ge::GRAPH_SUCCESS, op.Execute(ctx.Build()));
+    // 融合全空: 无数据可通信, count=0 走引擎提前成功 (同单算子空输入口径)
+    ASSERT_EQ(1U, g_stubRsCalls.size());
+    EXPECT_EQ(0U, g_stubRsCalls[0].count);
+}
+
+TEST_F(ExecuteTest, RsFusedMixedEmptyPlaceholderCountedByAddressDelta)
+{
+    // 静态图 GE 对空张量给 512B 占位: 手工模拟行布局 — 每行 [op0 空 512B 占位,
+    // op1 32B 真实(对齐 512)], 行距 1024; count 应含空算子占位 (地址差口径)
+    alignas(512) float inArena[1024] = {}; // 4KB: 行0[op0@0, op1@512], 行1[op0@1024, op1@1536]
+    alignas(512) float outArena[256] = {}; // 1KB: op0 空输出占位@0, op1 输出@512 (镜像行内偏移)
+    HcomReduceScatterOp op;
+    hcut::CtxBuilder ctx;
+    ctx.Input({0}, ge::DT_FLOAT, inArena).Input({8}, ge::DT_FLOAT, inArena + 128);
+    ctx.Input({0}, ge::DT_FLOAT, inArena + 256).Input({8}, ge::DT_FLOAT, inArena + 384);
+    ctx.Output({0}, ge::DT_FLOAT, outArena).Output({8}, ge::DT_FLOAT, outArena + 128);
+    ctx.Attr(0, "sum").Attr(1, static_cast<int64_t>(2)).Attr(2, static_cast<int64_t>(7));
+    ctx.Attr(3, "ut_group").Attr(4, static_cast<int64_t>(2));
+
+    EXPECT_EQ(ge::GRAPH_SUCCESS, op.Execute(ctx.Build()));
+    ASSERT_EQ(1U, g_stubRsCalls.size());
+    // slotBytes = 1024 (含空 op0 的 512B 占位) → count = 1024/4 = 256
+    EXPECT_EQ(256U, g_stubRsCalls[0].count);
 }

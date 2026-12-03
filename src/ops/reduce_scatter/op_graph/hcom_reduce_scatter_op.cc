@@ -26,6 +26,7 @@
 
 #include "graph_mode_c_api.h"
 
+#include <algorithm>
 #include <cstddef>
 
 #include "acl/acl_rt.h"
@@ -124,11 +125,11 @@ HcomReduceScatterOp::AllocRsOutput(hccl::HcclOpState& st, size_t index, const ge
 
 void HcomReduceScatterOp::AccumulateCrackInfo(uint64_t inputSize, uint64_t& crackTotalSize, hccl::HcclOpState& st)
 {
-    constexpr uint64_t ALIGNED_SIZE = 512;
-    // 计算融合缝隙（crack）：对应 InfoStore Builder GetCrackParamsInfo (GE auto-padding → 512B 对齐)
+    // 融合缝隙 crack 对齐口径: hccl::HCCL_GE_LAYOUT_ALIGN_SIZE (GE auto-padding 同源)
     // crackOffset = 当前 tensor 在融合 buffer 中的偏移 + 实际数据大小
     // crackSize = 512B 对齐后大小 - 实际数据大小（padding 缝隙）
-    uint64_t crackBlockSize = (inputSize + ALIGNED_SIZE - 1) / ALIGNED_SIZE * ALIGNED_SIZE;
+    uint64_t crackBlockSize = (inputSize + hccl::HCCL_GE_LAYOUT_ALIGN_SIZE - 1) / hccl::HCCL_GE_LAYOUT_ALIGN_SIZE
+                              * hccl::HCCL_GE_LAYOUT_ALIGN_SIZE;
     if (crackBlockSize > inputSize) {
         st.crackOffsets.push_back(crackTotalSize + inputSize);
         st.crackSizes.push_back(crackBlockSize - inputSize);
@@ -297,11 +298,12 @@ ge::graphStatus HcomReduceScatterOp::CalcUniformSlotBytes(
 ge::graphStatus
 HcomReduceScatterOp::AllocFusedOutputs(hccl::HcclOpState& st, size_t fusedOps, std::vector<void*>& outAddrs)
 {
-    // 分配 N 个输出: shape = 切片 shape (不再除 rankSize), 收集输出地址
+    // 分配 N 个输出: shape = 切片 shape (不再除 rankSize), 收集输出地址。
+    // 空切片走 SetEmpty (静态图地址为 GE 预分配占位, 镜像校验按实际地址判;
+    // 0 字节 Malloc 会报错, 不可直连)
     for (size_t op = 0; op < fusedOps; op++) {
         const gert::Tensor* inTensor = st.ctx->GetInputTensor(op);
-        gert::Tensor* outTensor
-            = st.ctx->MallocOutputTensor(op, inTensor->GetShape(), inTensor->GetFormat(), inTensor->GetDataType());
+        gert::Tensor* outTensor = hccl::AllocFusedOutputTensor(st.ctx, op, inTensor);
         if (outTensor == nullptr) {
             HCCL_ERROR("[HcomReduceScatterOp][AllocFusedOutputs] failed to allocate output %zu.", op);
             return ge::GRAPH_FAILED;
@@ -377,17 +379,39 @@ ge::graphStatus HcomReduceScatterOp::ExtractParamsStaticFused(
             HCCL_ERROR("[HcomReduceScatterOp][ExtractParamsStaticFused] input[%zu] is null.", i);
             return ge::GRAPH_FAILED;
         }
-        uint64_t shapeSize = static_cast<uint64_t>(inTensor->GetShapeSize());
-        if (shapeSize == 0) {
-            HCCL_ERROR(
-                "[HcomReduceScatterOp][ExtractParamsStaticFused] input[%zu] is empty: SplitV integer-division "
-                "truncation produced"
-                "an empty slice (dim0 not divisible by rankSize), not supported.",
-                i);
-            return ge::GRAPH_FAILED;
-        }
+        // 空切片不拒绝: 合法空融合按全空/混空口径处理 (与四算子统一); dim0 被 rankSize 整除
+        // 是 RS 算子自身的语义要求 (非融合路径同款校验), 且融合输入由融合前置 (SplitV 按
+        // rank 拆分 dim0 再重拼) 构造恒满足 — 0 < dim0 < rankSize 的整除截断到 0 在融合
+        // 路径不可达, 非融合路径的 dim0 % rankSize 校验针对的是未经融合前置的直连输入
+        const uint64_t shapeSize = static_cast<uint64_t>(inTensor->GetShapeSize());
         inAddrs[i] = const_cast<void*>(inTensor->GetAddr());
         inBytes[i] = shapeSize * unitSize;
+    }
+
+    // 全空融合: 无数据可通信 — count=0 走引擎 recvCount==0 提前成功 (reduce_scatter.cc, 同单算子
+    // 空输入口径), 空输出只定形不分配; 按数据量判定与布局无关, 不再测均匀槽位
+    if (std::all_of(inBytes.begin(), inBytes.end(), [](uint64_t bytes) {
+            return bytes == 0;
+        })) {
+        st.count = 0;
+        st.inputPtrs.assign(inAddrs.begin(), inAddrs.end());
+        for (size_t op = 0; op < fusedOps; op++) {
+            const gert::Tensor* inTensor = st.ctx->GetInputTensor(op);
+            gert::Tensor* outTensor = hccl::SetEmptyOutputTensor(
+                st.ctx, op, inTensor->GetShape(), inTensor->GetFormat(), inTensor->GetDataType());
+            if (outTensor == nullptr) {
+                HCCL_ERROR("[HcomReduceScatterOp][ExtractParamsStaticFused] failed to set empty output %zu.", op);
+                return ge::GRAPH_FAILED;
+            }
+            st.outputPtrs.push_back(outTensor->GetAddr());
+        }
+        st.group = group;
+        st.stream = st.ctx->GetStream();
+        HCCL_INFO(
+            "[HcomReduceScatterOp][ExtractParamsStaticFused] all inputs empty, fusedOps=%zu rankSize=%lu "
+            "count=0 group=%s stream=%p.",
+            fusedOps, rankSize, group ? group : "(null)", st.stream);
+        return ge::GRAPH_SUCCESS;
     }
 
     HCCL_GE_CHK_RET(ValidateFusedSliceSizes(inBytes, fusedOps, rankSize));
@@ -397,6 +421,16 @@ ge::graphStatus HcomReduceScatterOp::ExtractParamsStaticFused(
 
     // count = 槽位元素数 (含槽内缝隙, 与 GenerateTagVec/LaunchRefresh 的 count*rankSize 膨胀语义同构)
     st.count = slotBytes / unitSize;
+
+    // 混空 (空切片占位 + 真实数据) 且行首为空: 基址 null 配 count>0 下发会在 HCCL 入口才被拒,
+    // 适配层 GE 输入边界先拦 (口径同四算子); 静态场景空切片为 GE 占位地址, 正常走地址差
+    if (!st.needRefresh && st.count > 0 && inAddrs[0] == nullptr) {
+        HCCL_ERROR(
+            "[HcomReduceScatterOp][ExtractParamsStaticFused] first input is empty (null buf) with count=%lu > 0, "
+            "mixed empty/non-empty inputs not supported.",
+            st.count);
+        return ge::GRAPH_FAILED;
+    }
 
     std::vector<void*> outAddrs(fusedOps, nullptr);
     HCCL_GE_CHK_RET(AllocFusedOutputs(st, fusedOps, outAddrs));
@@ -535,8 +569,9 @@ ge::graphStatus HcomReduceScatterOp::GenerateTagVec(hccl::HcclOpState& st)
                 st.cclBuffSize, st.rankSize, unitSize);
             return ge::GRAPH_FAILED;
         }
-        HCCL_GE_CHK_RET(hccl::CalcLoopMaxTime(
-            HCCL_KERNEL_OP_TYPE_REDUCESCATTER, st.count, unitSize, st.cclBuffSize, st.rankSize, loopMaxTime));
+        ge::graphStatus loopRet = hccl::CalcLoopMaxTime(
+            HCCL_KERNEL_OP_TYPE_REDUCESCATTER, st.count, unitSize, st.cclBuffSize, st.rankSize, loopMaxTime);
+        HCCL_GE_CHK_RET(loopRet);
     }
 
     // 对应 InfoStore GetTagVectorInfo: loopMaxTime==0 → {tag}; loopMaxTime>0 → {tag + "_looptime_" + i}
@@ -1019,8 +1054,10 @@ ge::graphStatus HcomReduceScatterOp::InferShape(gert::InferShapeContext* ctx)
 
         // 对照 reduce_scatter_proto.cc: 0 维输入首维非法, 先于 GetDim(0) 拦截 (GetDim 不校验 dim_num_)
         if (inputShape->GetDimNum() == 0) {
-            HCCL_ERROR("[HcomReduceScatterOp][InferShape] input tensor's first dim is illegal, expected: > 0, "
-                       "actual: 0.");
+            const char* illegalDimMsg
+                = "[HcomReduceScatterOp][InferShape] input tensor's first dim is illegal, expected: > 0, "
+                  "actual: 0.";
+            HCCL_ERROR("%s", illegalDimMsg);
             return ge::GRAPH_FAILED;
         }
         *outputShape = *inputShape;

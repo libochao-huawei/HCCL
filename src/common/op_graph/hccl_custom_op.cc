@@ -20,14 +20,8 @@
 
 #include "hccl/hcom.h"
 #include "hccl/hccl_res.h"
-// hcomm 资源接口弱声明: 老 toolkit (9.0.x/9.1.x) 缺符号时弱引用为 null 而非 dlopen 失败
-extern "C" HcclResult HcclDedicatedThreadAcquire(
-    HcclComm comm, HcclDedicatedThreadType useType, uint32_t notifyNumPerThread, ThreadHandle* thread)
-    __attribute__((weak));
-extern "C" HcclResult
-HcclThreadResGetInfo(HcclComm comm, ThreadHandle thread, ThreadResType resType, uint32_t infoLen, void** info)
-    __attribute__((weak));
 #include "acl/acl_rt.h"
+#include "hcomm_dlsym/hccl_dl.h"
 #include "log.h"
 #include "runtime/rt_external_model.h"
 #include "runtime/rt_external_stream.h"
@@ -35,7 +29,8 @@ HcclThreadResGetInfo(HcclComm comm, ThreadHandle thread, ThreadResType resType, 
 // ---- RTS 外部流注册接口弱声明 (旧 runtime 无此符号) ----
 // RTS 头的普通声明在前, 此处弱重声明把本 TU 的调用引用降为 WEAK UND (GCC 允许
 // 后置弱化); 旧运行时符号缺失时弱引用解析为 null。C 接口无 mangling, 弱重声明
-// 即可; 在位性探测与注册门控共用此判据, 通过则 Execute 侧调用必命中真实实现
+// 即可; 此两接口的在位性探测与注册门控共用弱引用判空 (hcomm 资源接口不走弱引用,
+// 由 HcclUnfoldStreamResApiAvailable 的 dlsym 查表门控)
 extern "C" rtError_t rtGetModelByStream(rtStream_t stm, rtModel_t* model) __attribute__((weak));
 extern "C" rtError_t rtModelAddHcclStream(rtStream_t stm, rtModel_t mdl) __attribute__((weak));
 
@@ -48,7 +43,7 @@ bool IsCustomOpTargetSoc()
 {
     // 判定结果缓存 (C++11 magic static): 12 个注册点各自调用, HAL 查询与日志只发生一次
     static const bool isTarget = []() {
-        // HAL 层查询, 不依赖 ACL 运行时与设备上下文 (dlopen 静态初始化期可用):
+        // HAL 层查询, 不依赖 ACL 运行时与设备上下文 (动态库加载在静态初始化期可用):
         // halGetSocVersion(deviceId, buf, bufLen) 直接读驱动侧 SoC 版本串;
         // 句柄不 dlclose — 注册对象进程存续, hal 保持加载
         void* hal = dlopen("libascend_hal.so", RTLD_NOW | RTLD_LOCAL);
@@ -92,18 +87,50 @@ bool HcclGeRuntimeInterfaceAvailable()
     return available;
 }
 
+// hcomm 资源接口动态符号查找指针表: -Bsymbolic 下弱符号会被本地桩劫持, 改用 HcclDlsym 取函数指针。
+namespace {
+    using HcclDedicatedThreadAcquireFn = HcclResult (*)(HcclComm, HcclDedicatedThreadType, uint32_t, ThreadHandle*);
+    using HcclThreadResGetInfoFn = HcclResult (*)(HcclComm, ThreadHandle, ThreadResType, uint32_t, void**);
+
+    struct HcommResApiTable {
+        HcclDedicatedThreadAcquireFn acquire = nullptr;
+        HcclThreadResGetInfoFn getInfo = nullptr;
+    };
+
+    const HcommResApiTable& GetHcommResApiTable()
+    {
+        // magic static: 12 个注册点各自触发, HcclDlsym 与日志只发生一次
+        static const HcommResApiTable table = []() {
+            HcommResApiTable t;
+            void* hcomm = HcclDlopen("libhcomm.so", RTLD_NOW);
+            if (hcomm == nullptr) {
+                HCCL_INFO("[Hccl][GeCustomOp][Register] HcclDlopen libhcomm.so failed, fallback to hccl_engine.");
+                return t;
+            }
+            t.acquire = reinterpret_cast<HcclDedicatedThreadAcquireFn>(HcclDlsym(hcomm, "HcclDedicatedThreadAcquire"));
+            t.getInfo = reinterpret_cast<HcclThreadResGetInfoFn>(HcclDlsym(hcomm, "HcclThreadResGetInfo"));
+            if (t.acquire == nullptr) {
+                HCCL_INFO("[Hccl][GeCustomOp][Register] HcclDedicatedThreadAcquire missing in libhcomm.so.");
+            }
+            if (t.getInfo == nullptr) {
+                HCCL_INFO("[Hccl][GeCustomOp][Register] HcclThreadResGetInfo missing in libhcomm.so.");
+            }
+            HCCL_INFO(
+                "[Hccl][GeCustomOp][Register] hcomm unfold-stream res apis %s.",
+                ((t.acquire != nullptr) && (t.getInfo != nullptr)) ?
+                    "available, register ge custom op" :
+                    "unavailable, skip registration, fallback to hccl_engine");
+            return t;
+        }();
+        return table;
+    }
+} // namespace
+
 // hcomm 资源接口在位判定: 缺符号时不注册、回退原引擎 (接管注册门控之一)
 bool HcclUnfoldStreamResApiAvailable()
 {
-    // magic static: 12 个注册点各自调用, 判空与日志只发生一次
-    static const bool available = []() {
-        const bool present = (&HcclDedicatedThreadAcquire != nullptr) && (&HcclThreadResGetInfo != nullptr);
-        HCCL_INFO(
-            "[Hccl][GeCustomOp][Register] hcomm unfold-stream res apis %s.",
-            present ? "available, register ge custom op" : "unavailable, skip registration, fallback to hccl_engine");
-        return present;
-    }();
-    return available;
+    const HcommResApiTable& table = GetHcommResApiTable();
+    return (table.acquire != nullptr) && (table.getInfo != nullptr);
 }
 
 ge::CustomOpCreatorRegister* CreateSocGatedRegister(const char* opType, ge::CustomOpCreateFunc creator)
@@ -297,7 +324,8 @@ static HcclResult GetHcclUnfoldStream(HcclComm comm, const char* group, const ch
             ctxName.c_str());
         ThreadHandle unfoldThread = 0;
         ctxSize = sizeof(ThreadHandle);
-        ret = HcclDedicatedThreadAcquire(comm, HCCL_DED_THREAD_TYPE_AICPU_LAUNCH, 1, &unfoldThread);
+        // 经动态符号查找指针表调用 (注册门控保证过则指针必非空, 调用点不重复判)
+        ret = GetHcommResApiTable().acquire(comm, HCCL_DED_THREAD_TYPE_AICPU_LAUNCH, 1, &unfoldThread);
         if (ret != HCCL_SUCCESS) {
             HCCL_ERROR(
                 "[GetHcclUnfoldStream] HcclDedicatedThreadAcquire failed, opType='%s', ret=%d.", opType,
@@ -358,7 +386,9 @@ static HcclResult GetHcclUnfoldStream(HcclComm comm, const char* group, const ch
     ThreadHandle unfoldThread = *threadPtr;
 
     void* stream = nullptr;
-    ret = HcclThreadResGetInfo(comm, unfoldThread, ThreadResType::THREAD_RES_TYPE_STREAM, sizeof(void*), &stream);
+    // 经动态符号查找指针表调用 (注册门控保证过则指针必非空, 调用点不重复判)
+    ret = GetHcommResApiTable().getInfo(
+        comm, unfoldThread, ThreadResType::THREAD_RES_TYPE_STREAM, sizeof(void*), &stream);
     if (ret != HCCL_SUCCESS) {
         HCCL_ERROR(
             "[GetHcclUnfoldStream] HcclThreadResGetInfo failed, opType='%s', ret=%d.", opType, static_cast<int>(ret));
@@ -385,7 +415,7 @@ ge::graphStatus HcclCustomOpBase::RegisterUnfoldStreamToModel(HcclOpState& st)
         return ge::GRAPH_FAILED;
     }
 
-    // ---- ② RTS 接口: 直接调用 (链接期符号未定义, dlopen 时由提供该接口的运行时解析) ----
+    // ---- ② RTS 接口: 直接调用 (链接期符号未定义, 动态加载时由提供该接口的运行时解析) ----
     // 签名 (与同族 rtStreamAddToModel(rtStream_t, rtModel_t) 同参序 — stream 首参):
     //   rtError_t rtGetModelByStream(rtStream_t stream, rtModel_t* model) — 未绑定流成功输出空 model
     //   rtError_t rtModelAddHcclStream(rtStream_t stream, rtModel_t model) — 去重登记, 不改变执行绑定
@@ -549,12 +579,6 @@ ge::graphStatus HcclCustomOpBase::Execute(gert::EagerOpExecutionContext* ctx)
     // aivCoreLimit 三级回退解析 + (graphId, nodeId) 缓存 — 独立函数 (回退链/缓存语义见其实现处)
     st.aivCoreLimit = ResolveAivCoreLimit(ctx);
 
-    // [CTXDBG] 路径信号与 aivCoreLimit 来源一行打全, 可据此判定信号源是否正确注入
-    HCCL_INFO(
-        "[CTXDBG][Execute] opType='%s' isDynamicShape=%d needRefresh=%d aivCoreLimit=%u, enter %s path.", st.opType,
-        static_cast<int>(st.isDynamicShape), static_cast<int>(st.needRefresh), st.aivCoreLimit,
-        st.isDynamicShape ? "dynamic" : "static");
-
     if (st.isDynamicShape) {
         HCCL_GE_CHK_RET(ExtractParamsDynamic(st));
         HCCL_GE_CHK_RET(GetCommunicator(st));
@@ -569,9 +593,15 @@ ge::graphStatus HcclCustomOpBase::Execute(gert::EagerOpExecutionContext* ctx)
         HcomSetLaunchKernelMode(false);
         return ret;
     }
-    HCCL_GE_CHK_RET(ExtractParamsStatic(st));
-    // 静态专属信号 (Refresh/Direct 分派 + crack 门控): 动态路径不消费, 见 ResolvePathSignals 注释
+    // 静态专属信号先于参数提取: 地址刷新路径下输入地址可能未就绪 (由刷新机制
+    // 在通信前经 D2D 地址更新填入), 提取/校验需据 needRefresh 决定是否跳过地址
+    // 相关防御 (非刷新路径拦截保护依旧生效)
     HCCL_GE_CHK_RET(ResolveStaticSignals(st));
+    // [CTXDBG] 信号解析后打全 (含 needRefresh), 可据此判定信号源是否正确注入
+    HCCL_INFO(
+        "[CTXDBG][Execute] opType='%s' isDynamicShape=%d needRefresh=%d aivCoreLimit=%u.", st.opType,
+        static_cast<int>(st.isDynamicShape), static_cast<int>(st.needRefresh), st.aivCoreLimit);
+    HCCL_GE_CHK_RET(ExtractParamsStatic(st));
     // crack 门控: policy != 1 时丢弃裂纹参数 — Clean 见空 no-op, 对齐旧路径"不清零"行为
     if (!st.needCleanSeparately) {
         st.crackOffsets.clear();

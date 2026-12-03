@@ -40,6 +40,11 @@ std::vector<StubCommCall> g_stubRecvCalls;
 bool g_stubLaunchKernelMode = false;
 bool g_stubArForceFail = false;
 
+// CCL buffer: 返回真实测试内存 (Execute 链路 D2D 拷贝真实落盘), 尺寸可配置 (Refresh 多迭代控制)
+static uint8_t g_stubCclInBuf[1U << 20];
+static uint8_t g_stubCclOutBuf[1U << 20];
+uint64_t g_stubCclBufSize = 1U << 20;
+
 extern "C" {
 
 // hcomm 通信域/CCL buffer 族
@@ -49,11 +54,6 @@ HcclResult HcomGetCommHandleByGroup(const char* group, HcclComm* comm)
     *comm = reinterpret_cast<HcclComm>(0x30);
     return HCCL_SUCCESS;
 }
-
-// CCL buffer: 返回真实测试内存 (Execute 链路 D2D 拷贝真实落盘), 尺寸可配置 (Refresh 多迭代控制)
-static uint8_t g_stubCclInBuf[1U << 20];
-static uint8_t g_stubCclOutBuf[1U << 20];
-uint64_t g_stubCclBufSize = 1U << 20;
 
 HcclResult HcomGetInCCLbuffer(const char* group, void** ptr, u64* size)
 {
@@ -99,6 +99,32 @@ HcclResult HcclAllReduceGraphMode(
     (void)scratchMemAddr;
     (void)scratchMemSize;
     g_stubArCalls.push_back({sendBuf, recvBuf, sendCount, tag != nullptr ? tag : "", g_stubLaunchKernelMode});
+    return HCCL_SUCCESS;
+}
+
+HcclResult HcclAllGatherGraphMode(
+    void* sendBuf, void* recvBuf, uint64_t sendCount, HcclDataType dataType, const char* group, aclrtStream stream,
+    const char* tag, void** streams, size_t streamCount, void* scratchMemAddr, uint64_t scratchMemSize)
+{
+    (void)dataType;
+    (void)group;
+    (void)stream;
+    (void)streams;
+    (void)streamCount;
+    (void)scratchMemAddr;
+    (void)scratchMemSize;
+    g_stubAgCalls.push_back({sendBuf, recvBuf, sendCount, tag != nullptr ? tag : "", g_stubLaunchKernelMode});
+    return HCCL_SUCCESS;
+}
+
+// AG 动态路径单算子接口 (LaunchHcclOpDynamic, 融合静态用例不触达, 供链接)
+HcclResult HcclAllGather(
+    void* sendBuf, void* recvBuf, uint64_t sendCount, HcclDataType dataType, HcclComm comm, aclrtStream stream)
+{
+    (void)dataType;
+    (void)comm;
+    (void)stream;
+    g_stubAgCalls.push_back({sendBuf, recvBuf, sendCount, "", g_stubLaunchKernelMode});
     return HCCL_SUCCESS;
 }
 
@@ -150,25 +176,12 @@ HcclResult HcclBroadcastGraphMode(
     g_stubBcastCalls.push_back({buf, nullptr, count, tag != nullptr ? tag : "", g_stubLaunchKernelMode});
     return HCCL_SUCCESS;
 }
-
-HcclResult HcclAllGatherGraphMode(
-    void* sendBuf, void* recvBuf, uint64_t sendCount, HcclDataType dataType, const char* group, aclrtStream stream,
-    const char* tag, void** streams, size_t streamCount, void* scratchMemAddr, uint64_t scratchMemSize)
-{
-    (void)dataType;
-    (void)group;
-    (void)stream;
-    (void)streams;
-    (void)streamCount;
-    (void)scratchMemAddr;
-    (void)scratchMemSize;
-    g_stubAgCalls.push_back({sendBuf, recvBuf, sendCount, tag != nullptr ? tag : "", g_stubLaunchKernelMode});
-    return HCCL_SUCCESS;
-}
 } // extern "C"
 
 // ---- 引擎 ctx / 专用线程 (GetHcclUnfoldStream 链路, 用例不触达) ----
 #include "hccl/hccl_res.h"
+// HcclDlsym 包装桩的权威签名来源 (extern "C" 链接, 下方 HcclDlopen/HcclDlsym 定义据此挂 C 符号名)
+#include "hcomm_dlsym/hccl_dl.h"
 
 static uint64_t g_stubCtxSlot = 0x70;
 static void* g_stubStream = nullptr;
@@ -193,12 +206,16 @@ HcclResult HcclEngineCtxCreate(HcclComm comm, const char* ctxTag, CommEngine eng
     return HCCL_SUCCESS;
 }
 
-// 注册门控缺符号 UT: 隐藏宏按接口独立 — HCCL_UT_HIDE_DEDICATED_ACQUIRE /
-// HCCL_UT_HIDE_THREAD_RES_INFO (部分缺符号矩阵: 两接口引入版本线不同, 只缺其一是真实
-// 部署形态); 旧 HCCL_UT_HIDE_HCOMM_RES_APIS = 双隐藏等价别名。hccl_custom_op.cc 弱引用
-// 对应解析为 null, 门控降级分支可被断言
-#if !defined(HCCL_UT_HIDE_HCOMM_RES_APIS) && !defined(HCCL_UT_HIDE_DEDICATED_ACQUIRE)
-HcclResult HcclDedicatedThreadAcquire(
+// 注册门控缺符号 UT (HcclDlsym 查表版): HcclDlopen 恒返回伪句柄, HcclDlsym 按名字查表 —
+// 隐藏宏按接口独立 (HCCL_UT_HIDE_DEDICATED_ACQUIRE / HCCL_UT_HIDE_THREAD_RES_INFO,
+// 部分缺符号矩阵: 两接口引入版本线不同, 只缺其一是真实部署形态);
+// 旧 HCCL_UT_HIDE_HCOMM_RES_APIS = 双隐藏等价别名。
+// hccl_custom_op.cc 经动态符号查找指针表判定+调用, 桩只控制表里
+// 填不填对应指针 → 门控降级分支可被断言。真 HcclDlopen/HcclDlsym 来自 libhccl 的
+// hccl_dl.cc, gate/execute 目标源列表均不含它, 此处桩定义无重复冲突。
+#ifndef HCCL_UT_HIDE_HCOMM_RES_APIS
+#ifndef HCCL_UT_HIDE_DEDICATED_ACQUIRE
+static HcclResult StubDedicatedThreadAcquire(
     HcclComm comm, HcclDedicatedThreadType useType, uint32_t notifyNumPerThread, ThreadHandle* thread)
 {
     (void)comm;
@@ -209,9 +226,9 @@ HcclResult HcclDedicatedThreadAcquire(
 }
 #endif
 
-#if !defined(HCCL_UT_HIDE_HCOMM_RES_APIS) && !defined(HCCL_UT_HIDE_THREAD_RES_INFO)
-HcclResult
-HcclThreadResGetInfo(HcclComm comm, ThreadHandle thread, ThreadResType resType, uint32_t infoLen, void** info)
+#ifndef HCCL_UT_HIDE_THREAD_RES_INFO
+static HcclResult
+StubThreadResGetInfo(HcclComm comm, ThreadHandle thread, ThreadResType resType, uint32_t infoLen, void** info)
 {
     (void)comm;
     (void)thread;
@@ -221,6 +238,34 @@ HcclThreadResGetInfo(HcclComm comm, ThreadHandle thread, ThreadResType resType, 
     return HCCL_SUCCESS;
 }
 #endif
+#endif // HCCL_UT_HIDE_HCOMM_RES_APIS
+
+void* HcclDlopen(const char* libName, int mode)
+{
+    (void)libName;
+    (void)mode;
+    // 伪句柄非空: 模拟 HcclDlopen libhcomm.so 成功 (缺符号由 HcclDlsym 查表体现)
+    return reinterpret_cast<void*>(0x1);
+}
+
+void* HcclDlsym(void* handle, const char* funcName)
+{
+    (void)handle;
+    if (funcName == nullptr) {
+        return nullptr;
+    }
+#if !defined(HCCL_UT_HIDE_HCOMM_RES_APIS) && !defined(HCCL_UT_HIDE_DEDICATED_ACQUIRE)
+    if (strcmp(funcName, "HcclDedicatedThreadAcquire") == 0) {
+        return reinterpret_cast<void*>(&StubDedicatedThreadAcquire);
+    }
+#endif
+#if !defined(HCCL_UT_HIDE_HCOMM_RES_APIS) && !defined(HCCL_UT_HIDE_THREAD_RES_INFO)
+    if (strcmp(funcName, "HcclThreadResGetInfo") == 0) {
+        return reinterpret_cast<void*>(&StubThreadResGetInfo);
+    }
+#endif
+    return nullptr;
+}
 
 extern "C" {
 HcclResult HcclSetAivCoreLimitGraphMode(const char* group, uint32_t aivCoreLimit)
@@ -412,16 +457,6 @@ HcclBroadcast(void* buf, uint64_t count, HcclDataType dataType, uint32_t root, H
     return HCCL_SUCCESS;
 }
 
-HcclResult HcclAllGather(
-    void* sendBuf, void* recvBuf, uint64_t sendCount, HcclDataType dataType, HcclComm comm, aclrtStream stream)
-{
-    (void)dataType;
-    (void)comm;
-    (void)stream;
-    g_stubAgCalls.push_back({sendBuf, recvBuf, sendCount, "", g_stubLaunchKernelMode});
-    return HCCL_SUCCESS;
-}
-
 HcclWorkflowMode HcomGetWorkflowMode() { return HcclWorkflowMode::HCCL_WORKFLOW_MODE_OP_BASE; }
 
 HcclResult HcomSetWorkflowMode(HcclWorkflowMode mode)
@@ -447,17 +482,15 @@ aclError aclrtFree(void* devPtr)
     return ACL_SUCCESS;
 }
 
-// broadcast 输出引用 (AllocRefOutputsDynamic/AllocRefOutputsAndCalcCount): CtxBuilder 的 Output
-// 声明经 g_stubOutputTensors 队列顺序弹出 (同 MallocOutputTensor 桩), 逐对 MakeOutputRefInput(i,i)
+// broadcast 输出引用 (AllocRefOutputsDynamic/AllocRefOutputsAndCalcCount): 按注册表
+// outputIndex 寻址 (与 MallocOutputTensor 桩同款 index 槽位口径), 逐对 MakeOutputRefInput(i,i)
 // 的"output 与 input 同址"由 Output 声明的 data 指针承载 (生产语义由 CtxBuilder 侧等价表达)
 extern std::vector<gert::Tensor*> g_stubOutputTensors; // op_deps_stub.cc 定义
-extern size_t g_stubOutputCursor;                      // op_deps_stub.cc 定义
 gert::Tensor* gert::EagerOpExecutionContext::MakeOutputRefInput(size_t outputIndex, size_t inputIndex) const
 {
-    (void)outputIndex;
     (void)inputIndex;
-    if (g_stubOutputCursor < g_stubOutputTensors.size()) {
-        return g_stubOutputTensors[g_stubOutputCursor++];
+    if (outputIndex < g_stubOutputTensors.size()) {
+        return g_stubOutputTensors[outputIndex];
     }
     return nullptr;
 }

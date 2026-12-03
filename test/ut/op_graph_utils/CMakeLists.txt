@@ -29,10 +29,10 @@ set(ut_src_list
     # 算子层 UT (M2/M10): 链接真实算子 TU, 外部依赖经 op_layer_stub.cc 桩化
     ${_repo_root}/src/common/op_graph/hccl_custom_op.cc
     ${_repo_root}/src/ops/all_reduce/op_graph/hcom_all_reduce_op.cc
+    ${_repo_root}/src/ops/all_gather/op_graph/hcom_all_gather_op.cc
     ${_repo_root}/src/ops/reduce_scatter/op_graph/hcom_reduce_scatter_op.cc
     ${_repo_root}/src/ops/send/op_graph/hcom_send_op.cc
     ${_repo_root}/src/ops/broadcast/op_graph/hcom_broadcast_op.cc
-    ${_repo_root}/src/ops/all_gather/op_graph/hcom_all_gather_op.cc
     ${_repo_root}/src/ops/all_to_all_v/op_graph/hcom_alltoallv_op.cc
     ${_repo_root}/src/ops/all_gather_v/op_graph/hcom_all_gather_v_op.cc
     ${_repo_root}/src/ops/recv/op_graph/hcom_receive_op.cc

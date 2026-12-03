@@ -130,9 +130,8 @@ HcclResult HcomGetRankSize(const char* group, uint32_t* rankSize)
 // 可配置零缓冲 (全局域供测试 extern 引用)
 void* g_stubMallocWsRet = nullptr;
 
-// 输出分配队列 (hcut::CtxBuilder 注册, 顺序弹出; 空 → nullptr 保持旧行为) — 全局域供测试 extern
+// 输出分配队列 (hcut::CtxBuilder 注册, 按 index 取; 空 → nullptr 保持旧行为) — 全局域供测试 extern
 std::vector<gert::Tensor*> g_stubOutputTensors;
-size_t g_stubOutputCursor = 0;
 
 namespace gert {
 
@@ -148,12 +147,14 @@ void* EagerOpExecutionContext::MallocWorkSpace(size_t size)
 Tensor* EagerOpExecutionContext::MallocOutputTensor(
     size_t outputIndex, const gert::StorageShape& shape, const gert::StorageFormat& format, ge::DataType dtype)
 {
-    (void)outputIndex;
+    // 按索引取注册张量 (模型真实现的 index 槽位语义: 静态预赋地址/eager 分配后共享进
+    // 同一对象)。弹队列版在 SetEmpty 锚点不消费队列时会错位 (融合空锚点场景), 按索引
+    // 恒对齐; 对按下标序全量分配的用例两者等价。
     (void)shape;
     (void)format;
     (void)dtype;
-    if (g_stubOutputCursor < g_stubOutputTensors.size()) {
-        return g_stubOutputTensors[g_stubOutputCursor++];
+    if (outputIndex < g_stubOutputTensors.size()) {
+        return g_stubOutputTensors[outputIndex];
     }
     return nullptr;
 }
@@ -175,6 +176,12 @@ aclError aclrtSynchronizeStream(aclrtStream stream)
 aclError g_stubAclMemcpyRet = ACL_SUCCESS;
 aclError g_stubAclMemcpyAsyncRet = ACL_SUCCESS;
 aclError g_stubAclAddrCopyRet = ACL_SUCCESS;
+
+// ADDR 桩空地址槽放行开关 (Refresh 重放语义模拟): 真实刷新路径下用户输入/输出地址在任务执行期
+// 已被 GE 的 UpdateHostArgs → H2D 链刷新为有效值 (加载期为 nil 是合法状态); UT 任务桩即时执行、
+// 无重放环节可模拟刷新, 用例按需打开本开关把空地址槽按"重放时已刷新"语义放行为 no-op。
+// 默认关闭: 空地址 + count>0 仍按参数错误返回 (与真实执行期语义一致)。
+bool g_stubAclAddrCopyNullAsNoop = false;
 
 // 同步拷贝: 真实 memcpy (D2H 用例依赖), 保留 count>destMax 防御 (桩层语义, 生产由驱动保证)
 aclError aclrtMemcpy(void* dst, size_t destMax, const void* src, size_t count, aclrtMemcpyKind kind)
@@ -220,7 +227,11 @@ aclError aclrtMemcpyAsyncWithOffset(
     if (g_stubAclAddrCopyRet != ACL_SUCCESS) {
         return g_stubAclAddrCopyRet;
     }
-    if (dst == nullptr || src == nullptr || *dst == nullptr || *src == nullptr || count > destMax) {
+    if (dst == nullptr || src == nullptr || *dst == nullptr || *src == nullptr) {
+        // 空地址槽 + 开关开: 按"重放时已刷新"语义 no-op 放行 (语义见开关定义处)
+        return g_stubAclAddrCopyNullAsNoop ? ACL_SUCCESS : ACL_ERROR_INVALID_PARAM;
+    }
+    if (count > destMax) {
         return ACL_ERROR_INVALID_PARAM;
     }
     if (count > 0) {

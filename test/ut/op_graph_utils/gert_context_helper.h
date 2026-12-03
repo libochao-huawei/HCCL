@@ -26,9 +26,8 @@
 
 // 桩层可注入项 (op_deps_stub.cc / op_layer_stub.cc 定义)
 extern const void* g_stubAttrs[16];                    // RuntimeAttrs 按 index
-extern std::vector<gert::Tensor*> g_stubOutputTensors; // MallocOutputTensor 顺序弹出
-extern size_t g_stubOutputCursor;
-extern uint64_t g_stubCclBufSize; // CCL buffer 桩尺寸 (Refresh 多迭代控制)
+extern std::vector<gert::Tensor*> g_stubOutputTensors; // MallocOutputTensor 按 index 取
+extern uint64_t g_stubCclBufSize;                      // CCL buffer 桩尺寸 (Refresh 多迭代控制)
 
 namespace hcut {
 
@@ -86,7 +85,6 @@ public:
         // builder 析构后即悬垂 — 不清则下个不经 fixture 复位的用例会经
         // MallocOutputTensor 桩弹出悬垂指针给生产代码 (无感知 use-after-free)
         g_stubOutputTensors.clear();
-        g_stubOutputCursor = 0;
     }
 
     CtxBuilder& Input(std::initializer_list<int64_t> shape, ge::DataType dt, const void* data)
@@ -131,7 +129,6 @@ public:
 
     gert::EagerOpExecutionContext* Build()
     {
-        g_stubOutputCursor = 0;
         runBuf_.assign(sizeof(StubRunCtx), 0);
         // ComputeNodeInfo: 头 + inputs 个 CompileTimeTensorDesc 占位 + 64B 属性区
         cniBuf_.assign(sizeof(StubCni) + inTensors_.size() * sizeof(gert::CompileTimeTensorDesc) + 64, 0);

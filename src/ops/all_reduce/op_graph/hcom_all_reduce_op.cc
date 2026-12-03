@@ -78,64 +78,70 @@ static ge::graphStatus ExtractCommonParams(
     return ge::GRAPH_SUCCESS;
 }
 
-// 静态路径 input 遍历: 每 input 分配输出张量, 按 512B 对齐累加总 count (InfoStore CalcCountForAlignedOp
-// 口径: GetSize() 向上对齐累加再除以 dataTypeSize), 并记录融合缝隙 (crack, Builder GetCrackParamsInfo 口径)
+// 静态路径 input 遍历: 每 input 分配输出张量; 非融合 (单输入) count = 真实尺寸不做
+// 512B 对齐, 融合 (多输入) 走槽位公式 (CalcFusedSlotBytes: 0 元素占 512B, 非空 align512)
+// 并记录融合缝隙 (crack): crack = 槽位字节 - 数据字节。
 static ge::graphStatus AllocOutputsAndCalcCracks(hccl::HcclOpState& st, size_t& inputCount)
 {
-    constexpr uint64_t ALIGNED_SIZE = 512;
     uint64_t unitSize = hccl::GetHcclDataTypeSize(st.dataType);
-    uint64_t totalAlignedSize = 0;
     inputCount = 0;
 
+    std::vector<uint64_t> dataBytes;
     for (size_t i = 0;; i++) {
         const gert::Tensor* inTensor = st.ctx->GetInputTensor(i);
         if (inTensor == nullptr) {
             break;
         }
         inputCount++;
-
-        // 0 元素输入: HcclAllReduce 对 count==0 提前成功 (all_reduce.cc), GE eager Malloc 不支持
-        // 0 字节申请 — 空输出只定形不分配 (与 AGV/RSV 同款 SetEmptyOutputTensor 口径)
-        gert::Tensor* outTensor = nullptr;
-        if (inTensor->GetShapeSize() == 0) {
-            outTensor = hccl::SetEmptyOutputTensor(
-                st.ctx, i, inTensor->GetShape(), inTensor->GetFormat(), inTensor->GetDataType());
-        } else {
-            outTensor
-                = st.ctx->MallocOutputTensor(i, inTensor->GetShape(), inTensor->GetFormat(), inTensor->GetDataType());
-        }
+        gert::Tensor* outTensor = hccl::AllocFusedOutputTensor(st.ctx, i, inTensor);
         if (outTensor == nullptr) {
             HCCL_ERROR("[HcomAllReduceOp][ExtractParamsStatic] failed to allocate output tensor %zu.", i);
             return ge::GRAPH_FAILED;
         }
-
-        // crackOffset = 当前 tensor 在融合 buffer 中的偏移 + 实际数据大小
-        // crackSize = 512B 对齐后大小 - 实际数据大小 (padding 缝隙)
-        uint64_t tensorSize = static_cast<uint64_t>(inTensor->GetSize());
-        uint64_t alignedSize = (tensorSize + ALIGNED_SIZE - 1) / ALIGNED_SIZE * ALIGNED_SIZE;
-        if (alignedSize > tensorSize) {
-            st.crackOffsets.push_back(totalAlignedSize + tensorSize);
-            st.crackSizes.push_back(alignedSize - tensorSize);
-        }
-
-        totalAlignedSize += alignedSize;
         st.inputPtrs.push_back(const_cast<void*>(inTensor->GetAddr()));
         st.outputPtrs.push_back(outTensor->GetAddr());
-
-        HCCL_INFO(
-            "[HcomAllReduceOp][ExtractParamsStatic] input[%zu] addr=%p output addr=%p tensorSize=%lu(B) "
-            "alignedSize=%lu(B).",
-            i, inTensor->GetAddr(), outTensor->GetAddr(), tensorSize, alignedSize);
+        dataBytes.push_back(static_cast<uint64_t>(inTensor->GetSize()));
     }
 
     if (inputCount == 0) {
         HCCL_ERROR("[HcomAllReduceOp][ExtractParamsStatic] no input tensors.");
         return ge::GRAPH_FAILED;
     }
-    st.count = totalAlignedSize / unitSize;
-    // 混合空+非空: 首输入空 → inputPtrs[0] 为 null 而 count>0 (含非空对齐量),
-    // null buf 配非零计数下发通信会在 HCCL 入口才被拒 — 适配层 GE 输入边界先拦
-    if (st.count > 0 && st.inputPtrs[0] == nullptr) {
+
+    // 非融合 (单输入): count = 真实尺寸, 不做 512B 对齐, 无 crack (padding 不参与通信);
+    // 0 元素 → count=0 由通信入口按零计数语义 no-op (不下算子)。
+    // 融合 (inputCount>1) 才按 GE 融合布局的槽位公式 (0 元素占 512B, 非空 align512) + crack
+    if (inputCount == 1) {
+        st.count = dataBytes[0] / unitSize;
+        HCCL_INFO(
+            "[HcomAllReduceOp][ExtractParamsStatic] single input (non-fused) addr=%p output addr=%p "
+            "tensorSize=%lu(B) count=%lu, no 512B alignment.",
+            st.inputPtrs[0], st.outputPtrs[0], dataBytes[0], st.count);
+    } else {
+        std::vector<uint64_t> slotBytes;
+        uint64_t totalAlignedSize = 0;
+        HCCL_GE_CHK_RET(hccl::CalcFusedSlotBytes(dataBytes, slotBytes, totalAlignedSize, "HcomAllReduceOp"));
+
+        // crackOffset = 当前 tensor 在融合 buffer 中的偏移 + 实际数据大小
+        // crackSize = 槽位字节数 - 实际数据大小 (padding 缝隙)
+        uint64_t slotOffset = 0;
+        for (size_t i = 0; i < inputCount; i++) {
+            if (slotBytes[i] > dataBytes[i]) {
+                st.crackOffsets.push_back(slotOffset + dataBytes[i]);
+                st.crackSizes.push_back(slotBytes[i] - dataBytes[i]);
+            }
+            slotOffset += slotBytes[i];
+
+            HCCL_INFO(
+                "[HcomAllReduceOp][ExtractParamsStatic] input[%zu] addr=%p output addr=%p tensorSize=%lu(B) "
+                "slotSize=%lu(B).",
+                i, st.inputPtrs[i], st.outputPtrs[i], dataBytes[i], slotBytes[i]);
+        }
+        st.count = totalAlignedSize / unitSize;
+    }
+    // 非刷新路径: 首输入 null 配 count>0 属地址异常 (混合空+非空), 适配层先拦;
+    // 刷新路径下地址尚未就绪, 不拦
+    if (!st.needRefresh && st.count > 0 && st.inputPtrs[0] == nullptr) {
         HCCL_ERROR(
             "[HcomAllReduceOp][ExtractParamsStatic] first input is empty (null buf) with count=%lu > 0, "
             "mixed empty/non-empty inputs not supported.",
