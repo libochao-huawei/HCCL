@@ -36,7 +36,6 @@ protected:
         ut_stub::g_tailAddr = 0x2000;
         ut_stub::g_addOneAddr = 0x3000;
         ut_stub::g_queryCalls = 0;
-        ut_stub::g_ccuTokenQueries = 0;
         ut_stub::g_eraseDuringQueryPhase = HCCL_COMM_STATE_PHASE_INVALID;
         ut_stub::ResetCommIdentity();
     }
@@ -44,9 +43,10 @@ protected:
     // 直接写缓存条目，用于构造“新鲜/过期/容量”等边界场景
     bool PutEntry(HcclComm comm, uint64_t headAddr, uint64_t lastQueryMs, const std::string& name = "")
     {
-        StuckDetectCounterEntry entry;
+        OpCounterInfo cachedCounter; // Get 只回传 POD，这里仅用于取当前代次
         uint64_t generation = 0;
-        (void)StuckDetectCounterCache::GetInstance().Get(comm, entry, generation); // 只为取当前代次
+        (void)StuckDetectCounterCache::GetInstance().Get(comm, cachedCounter, generation);
+        StuckDetectCounterEntry entry;
         entry = {};
         entry.isQuerySucceeded = true;
         entry.counter.headCountMem = headAddr;
@@ -126,87 +126,17 @@ TEST_F(StuckDetectCounterHelperTest, CacheHitAvoidsRequery)
     EXPECT_EQ(ut_stub::g_queryCalls, 1); // 身份一致且在时效窗口内：命中
 }
 
-TEST_F(StuckDetectCounterHelperTest, TokenQueriedWithAddressAndCached)
+TEST_F(StuckDetectCounterHelperTest, DisabledWhenAddrZeroIsCached)
 {
+    ut_stub::g_headAddr = 0; // 任一地址为 0 → 不使能
     OpCounterInfo counter;
-    HcclComm comm = MakeComm(0x2B);
-    uint64_t token = 0;
-    EXPECT_EQ(GetStuckDetectCounterInfo(comm, counter, &token), HCCL_SUCCESS);
-    EXPECT_EQ(token, 0xABCDu);
-    EXPECT_EQ(ut_stub::g_ccuTokenQueries, 1);
-
-    uint64_t cachedToken = 0;
-    EXPECT_EQ(GetStuckDetectCounterInfo(comm, counter, &cachedToken), HCCL_SUCCESS);
-    EXPECT_EQ(cachedToken, 0xABCDu);
-    EXPECT_EQ(ut_stub::g_ccuTokenQueries, 1); // 地址命中，token 随条目复用
-}
-
-TEST_F(StuckDetectCounterHelperTest, TokenZeroWhenDisabled)
-{
-    ut_stub::g_headAddr = 0; // 任一地址为 0 → 不使能，不查 token
-    OpCounterInfo counter;
-    uint64_t token = 0xFFFF;
-    EXPECT_EQ(GetStuckDetectCounterInfo(MakeComm(0x2C), counter, &token), HCCL_SUCCESS);
+    HcclComm comm = MakeComm(0x2C);
+    EXPECT_EQ(GetStuckDetectCounterInfo(comm, counter), HCCL_SUCCESS);
     EXPECT_FALSE(counter.isEnableCounter);
-    EXPECT_EQ(token, 0u);
-    EXPECT_EQ(ut_stub::g_ccuTokenQueries, 0);
-}
-
-TEST_F(StuckDetectCounterHelperTest, NonCcuCallerSkipsTokenQuery)
-{
-    OpCounterInfo counter;
-    HcclComm comm = MakeComm(0x2D);
-    EXPECT_EQ(GetStuckDetectCounterInfo(comm, counter), HCCL_SUCCESS);
-    EXPECT_TRUE(counter.isEnableCounter);
     EXPECT_EQ(ut_stub::g_queryCalls, 1);
-    EXPECT_EQ(ut_stub::g_ccuTokenQueries, 0); // 未传 token 出参：不查询 token
-}
 
-TEST_F(StuckDetectCounterHelperTest, CcuCallerQueriesTokenMissingFromNonCcuEntry)
-{
-    HcclComm comm = MakeComm(0x2E);
-    OpCounterInfo counter;
-    EXPECT_EQ(GetStuckDetectCounterInfo(comm, counter), HCCL_SUCCESS); // 非 CCU 先写入无 token 条目
-    EXPECT_EQ(ut_stub::g_ccuTokenQueries, 0);
-
-    uint64_t token = 0;
-    EXPECT_EQ(GetStuckDetectCounterInfo(comm, counter, &token), HCCL_SUCCESS);
-    EXPECT_EQ(token, 0xABCDu); // CCU 命中缺 token 条目：按 miss 重查，不能复用 0
-    EXPECT_EQ(ut_stub::g_queryCalls, 2);
-    EXPECT_EQ(ut_stub::g_ccuTokenQueries, 1);
-
-    uint64_t cachedToken = 0;
-    EXPECT_EQ(GetStuckDetectCounterInfo(comm, counter, &cachedToken), HCCL_SUCCESS);
-    EXPECT_EQ(cachedToken, 0xABCDu);
-    EXPECT_EQ(ut_stub::g_ccuTokenQueries, 1); // 已带 token：命中复用
-}
-
-TEST_F(StuckDetectCounterHelperTest, NonCcuCallerReusesCcuTokenEntry)
-{
-    HcclComm comm = MakeComm(0x2F);
-    OpCounterInfo counter;
-    uint64_t token = 0;
-    EXPECT_EQ(GetStuckDetectCounterInfo(comm, counter, &token), HCCL_SUCCESS);
-    ASSERT_EQ(ut_stub::g_ccuTokenQueries, 1);
-
-    // 非 CCU 调用方命中已带 token 的条目：不重复查询 token
+    // 未使能条目同样入库：再次查询命中缓存，不反复取址
     EXPECT_EQ(GetStuckDetectCounterInfo(comm, counter), HCCL_SUCCESS);
-    EXPECT_EQ(ut_stub::g_queryCalls, 1);
-    EXPECT_EQ(ut_stub::g_ccuTokenQueries, 1);
-}
-
-TEST_F(StuckDetectCounterHelperTest, CcuDisabledEntryDoesNotRequeryEveryHit)
-{
-    ut_stub::g_headAddr = 0; // 计数未使能
-    HcclComm comm = MakeComm(0x31);
-    OpCounterInfo counter;
-    uint64_t token = 0xFFFF;
-    EXPECT_EQ(GetStuckDetectCounterInfo(comm, counter, &token), HCCL_SUCCESS);
-    EXPECT_EQ(token, 0u);
-    EXPECT_EQ(ut_stub::g_ccuTokenQueries, 0);
-
-    // 未使能条目也标记 tokenQueried：CCU 再次调用应命中缓存，不反复重查
-    EXPECT_EQ(GetStuckDetectCounterInfo(comm, counter, &token), HCCL_SUCCESS);
     EXPECT_EQ(ut_stub::g_queryCalls, 1);
 }
 
@@ -237,10 +167,10 @@ TEST_F(StuckDetectCounterHelperTest, IdleEntrySweptOnPut)
     HcclComm activeComm = MakeComm(0x17);
     ASSERT_TRUE(PutEntry(idleComm, 0x7777, 0)); // 时间戳为 0：闲置过期
     ASSERT_TRUE(PutEntry(activeComm, 0x8888, StuckDetectCounterCache::NowMs()));
-    StuckDetectCounterEntry entry;
+    OpCounterInfo counter;
     uint64_t generation = 0;
-    EXPECT_FALSE(StuckDetectCounterCache::GetInstance().Get(idleComm, entry, generation)); // 已被清理
-    EXPECT_TRUE(StuckDetectCounterCache::GetInstance().Get(activeComm, entry, generation));
+    EXPECT_FALSE(StuckDetectCounterCache::GetInstance().Get(idleComm, counter, generation)); // 已被清理
+    EXPECT_TRUE(StuckDetectCounterCache::GetInstance().Get(activeComm, counter, generation));
 }
 
 TEST_F(StuckDetectCounterHelperTest, IdentityMismatchByNameTriggersRequery)
@@ -289,11 +219,11 @@ TEST_F(StuckDetectCounterHelperTest, CacheCapacityBounded)
         ASSERT_TRUE(PutEntry(MakeComm(base + i), 0x9000 + i, nowMs - 500 + i));
     }
     EXPECT_LE(StuckDetectCounterCache::GetInstance().Size(), ops_hccl::STUCK_DETECT_CACHE_MAX_ENTRIES);
-    StuckDetectCounterEntry entry;
+    OpCounterInfo counter;
     uint64_t generation = 0;
-    EXPECT_FALSE(StuckDetectCounterCache::GetInstance().Get(MakeComm(base), entry, generation)); // 最旧被淘汰
+    EXPECT_FALSE(StuckDetectCounterCache::GetInstance().Get(MakeComm(base), counter, generation)); // 最旧被淘汰
     EXPECT_TRUE(StuckDetectCounterCache::GetInstance().Get(
-        MakeComm(base + ops_hccl::STUCK_DETECT_CACHE_MAX_ENTRIES + 43), entry, generation)); // 最新保留
+        MakeComm(base + ops_hccl::STUCK_DETECT_CACHE_MAX_ENTRIES + 43), counter, generation)); // 最新保留
 }
 
 TEST_F(StuckDetectCounterHelperTest, CallbackRegisteredOnce)

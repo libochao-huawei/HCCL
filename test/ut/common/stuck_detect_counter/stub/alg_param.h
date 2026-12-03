@@ -15,23 +15,6 @@
 
 namespace ops_hccl {
 
-// 仅保留 CCU 卡死计数需要的字段（真实定义见 op_common/inc/alg_param.h）
-struct CcuKernelArgBase {
-    bool stuckCounterEnabled{false};
-    uint64_t stuckHeadAddr{0};
-    uint64_t stuckTailAddr{0};
-    uint64_t stuckAddOneAddr{0};
-    uint64_t stuckCounterToken{0};
-    void* stuckOrigKernelFunc{nullptr};
-};
-
-// 仅保留 CCU 注册期选择 trampoline 需要的字段
-struct CcuKernelInfo {
-    char kernelFuncName[64]{};
-    void* kernelFunc{nullptr};
-    void* kernelArg{nullptr};
-};
-
 // 仅保留 AICPU 卡死计数需要的字段（真实定义见 op_common/inc/alg_param.h）
 struct OpParam {
     uint64_t counterHeadAddr{0};

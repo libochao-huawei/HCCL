@@ -310,33 +310,20 @@ bool HcommIsSupportHcclCommRegCommStateCallback(void) { return g_resources.callb
 bool IsHcommDefaultTimeoutSupported(void) { return false; }
 // stuck-detect helper 依赖（本 UT 不链接 hccl_res_dl.cc / hcomm_dlsym.cc），按“不支持”降级
 void HcommDlInit(void) {}
-bool HcommIsSupportHcclStuckDetectGetCounterAddr(void) { return g_resources.stuckDetectSupported; }
+bool HcommIsSupportHcclStuckDetectGetCounterAddr(void) { return false; }
 HcclResult HcclStuckDetectGetCounterAddr(
     HcclComm, uint64_t* headOpCounterAddr, uint64_t* tailOpCounterAddr, uint64_t* addOneMemAddr)
 {
+    // 仅提供链接符号：能力位恒为 false，运行期不会走到这里
     if (headOpCounterAddr != nullptr) {
-        *headOpCounterAddr = g_resources.stuckHeadAddr;
+        *headOpCounterAddr = 0;
     }
     if (tailOpCounterAddr != nullptr) {
-        *tailOpCounterAddr = g_resources.stuckTailAddr;
+        *tailOpCounterAddr = 0;
     }
     if (addOneMemAddr != nullptr) {
-        *addOneMemAddr = g_resources.stuckAddOneAddr;
+        *addOneMemAddr = 0;
     }
     return HCCL_SUCCESS;
-}
-
-// CCU 计数槽 token：接口不再返回 token，由 hccl 通过 HcommCcuGetMemToken 获取
-CcuResult HcommCcuGetMemToken(uint64_t srcVa, uint64_t size, uint64_t* tokenInfo)
-{
-    ++g_resources.ccuTokenQueries;
-    if (tokenInfo == nullptr) {
-        return CCU_E_PTR;
-    }
-    if (g_resources.ccuTokenFail || srcVa == 0 || size == 0) {
-        return CCU_E_INTERNAL;
-    }
-    *tokenInfo = g_resources.stuckToken;
-    return CCU_SUCCESS;
 }
 } // extern "C"

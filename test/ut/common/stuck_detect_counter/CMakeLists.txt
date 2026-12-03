@@ -67,28 +67,26 @@ target_link_libraries(aicpu_stuck_counter_test PRIVATE
 )
 run_llt_test(TARGET aicpu_stuck_counter_test TASK_NUM 1)
 
-# CCU 卡死检测计数：LocalReduce + EventWait 下发（被测头文件为 header-only）
-add_executable(ccu_stuck_counter_test
-    ${CMAKE_CURRENT_SOURCE_DIR}/ccu_stuck_counter_test.cc
-    ${CMAKE_CURRENT_SOURCE_DIR}/stub/ccu_stub.cc
+# CCU 算子级卡死计数：head/tail 成对语义（被测头文件为 header-only）
+add_executable(ccu_inline_counter_test
+    ${CMAKE_CURRENT_SOURCE_DIR}/ccu_inline_counter_test.cc
 )
-target_include_directories(ccu_stuck_counter_test PRIVATE
+target_include_directories(ccu_inline_counter_test PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/stub
     ${PROJECT_SOURCE_DIR}/src/ops/op_common
-    ${PROJECT_SOURCE_DIR}/src/ops/op_common/algorithm/template/ccu
 )
-target_compile_options(ccu_stuck_counter_test PRIVATE
+target_compile_options(ccu_inline_counter_test PRIVATE
     -g --coverage -fprofile-arcs -ftest-coverage -U_FORTIFY_SOURCE
     $<$<COMPILE_LANGUAGE:CXX>:-std=c++17>
 )
-target_link_libraries(ccu_stuck_counter_test PRIVATE
+target_link_libraries(ccu_inline_counter_test PRIVATE
     $<BUILD_INTERFACE:intf_llt_pub>
     GTest::gtest
     GTest::gtest_main
     -lpthread
     -lgcov
 )
-run_llt_test(TARGET ccu_stuck_counter_test TASK_NUM 1)
+run_llt_test(TARGET ccu_inline_counter_test TASK_NUM 1)
 
 # AIV 卡死检测计数：FillAivStuckCounter 参数映射（被测头文件为 header-only）
 add_executable(aiv_stuck_counter_test

@@ -12,7 +12,6 @@
 
 #include <cstdio>
 
-#include "ccu_res_dl.h"
 #include "hccl_res_dl.h"
 #include "hcomm_dlsym.h"
 #include "hcomm_primitives.h"
@@ -25,7 +24,6 @@ uint64_t g_headAddr = 0x1000;
 uint64_t g_tailAddr = 0x2000;
 uint64_t g_addOneAddr = 0x3000;
 int g_queryCalls = 0;
-int g_ccuTokenQueries = 0;
 
 #ifdef UT_SCENARIO_UNSUPPORTED
 bool g_supportStateCallback = false;
@@ -143,18 +141,4 @@ int32_t HcommLocalReduceOnThread(
         return HCCL_E_INTERNAL;
     }
     return ut_stub::g_reduceRet;
-}
-
-// CCU 计数槽 token 桩：计数槽固定 16B，按 (va, size) 返回固定 token
-extern "C" CcuResult HcommCcuGetMemToken(uint64_t srcVa, uint64_t size, uint64_t* tokenInfo)
-{
-    ++ut_stub::g_ccuTokenQueries;
-    if (tokenInfo == nullptr) {
-        return 1;
-    }
-    if (srcVa == 0 || size == 0) {
-        return 1;
-    }
-    *tokenInfo = 0xABCD;
-    return 0;
 }

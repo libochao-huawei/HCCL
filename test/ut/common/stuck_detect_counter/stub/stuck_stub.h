@@ -27,7 +27,6 @@ extern uint64_t g_headAddr;
 extern uint64_t g_tailAddr;
 extern uint64_t g_addOneAddr;
 extern int g_queryCalls;
-extern int g_ccuTokenQueries; // HcommCcuGetMemToken 调用次数（验证 token 随地址缓存）
 
 // 通信域状态回调桩的可注入状态
 extern bool g_supportStateCallback;

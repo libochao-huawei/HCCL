@@ -465,13 +465,6 @@ struct TopoInfoWithNetLayerDetails : public TopoInfo { // 通信域拓扑ctx
 struct CcuKernelArgBase {
     ChannelHandle channels[CCU_MAX_RANK_SIZE];
     uint32_t channelCount;
-    bool stuckCounterEnabled = false;
-    // 三地址跨层同义：OpParam counter*Addr（AICPU）、AIV headCountMem/tailCountMem/addOneMem
-    uint64_t stuckHeadAddr = 0;
-    uint64_t stuckTailAddr = 0;
-    uint64_t stuckAddOneAddr = 0;
-    uint64_t stuckCounterToken = 0;
-    void* stuckOrigKernelFunc = nullptr;
 };
 
 // ccu kernel register所需信息
@@ -871,7 +864,7 @@ struct OpParam { // 不申请ctx，每个算子单独下发
 #ifdef HCCL_ALGO_PLUGIN_ENABLE
     bool pluginSelected = false;
 #endif
-    // AICPU 插桩计数；三地址跨层同义：AIV headCountMem/tailCountMem/addOneMem、CCU stuck*Addr
+    // AICPU 插桩计数；三地址跨层同义：AIV headCountMem/tailCountMem/addOneMem
     u64 counterHeadAddr{0};
     u64 counterTailAddr{0};
     u64 counterAddOneAddr{0};

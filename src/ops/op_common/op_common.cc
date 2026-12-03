@@ -53,9 +53,8 @@
 #include "ccu_fallback.h"
 #include "ccu_fallback_c.h"
 #include "hostdpu_inline_reduce.h"
-#include "algorithm/template/ccu/ccu_stuck_counter.h"
-#include "algorithm/template/ccu/ccu_stuck_counter_trampoline.h"
 #include "stuck_detect_counter_helper.h"
+#include "ccu_stuck_counter_emit.h"
 #include "aicpu_timeout.h"
 #include "exec_timeout_manager.h"
 #include "hccl_aiv_utils.h"
@@ -872,7 +871,13 @@ HcclResult HcclExecOpCcuFastLaunch(HcclComm comm, OpParam& param, const CcuFastL
     }
 
     HCCL_INFO("[HcclExecOpCcuFastLaunch] FastLaunch start");
-    CHK_RET(executor->FastLaunch(param, ccuFastLaunchCtx));
+    // 卡死计数：fast launch 重放同样只在主流成对打点，避免同 tag 的后续调用完全不计数
+    OpCounterInfo stuckCounter = {};
+    (void)GetStuckDetectCounterInfo(comm, stuckCounter);
+    const bool stuckHeadPosted = CcuStuckCounterHead(threadTemps, stuckCounter.headCountMem, stuckCounter.addOneMem);
+    HcclResult fastLaunchRet = executor->FastLaunch(param, ccuFastLaunchCtx);
+    (void)CcuStuckCounterTail(threadTemps, stuckCounter.tailCountMem, stuckCounter.addOneMem, stuckHeadPosted);
+    CHK_RET(fastLaunchRet);
     CHK_RET(HcclProfilingReportOp(comm, beginTime));
     HCCL_INFO("[HcclExecOpCcuFastLaunch] HcclExecOpCcuFastLaunch end");
     return HCCL_SUCCESS;
@@ -1483,7 +1488,16 @@ HcclResult HcclExecOp(
             CHK_RET(CaptureSlaveStreams(comm, param.stream, resCtxHost->threads, param.isCapture));
         }
         // CCU引擎Host侧展开
-        CHK_RET(executor->Orchestrate(param, *resCtxHost));
+        // 卡死计数：只在主流（threads[0]）发一对 head/tail，主流的 tail 覆盖全部子线程；失败也补 tail
+        OpCounterInfo stuckCounter = {};
+        (void)GetStuckDetectCounterInfo(comm, stuckCounter);
+        const bool stuckHeadPosted
+            = CcuStuckCounterHead(resCtxHost->threads, stuckCounter.headCountMem, stuckCounter.addOneMem);
+        HcclResult orchestrateRet = executor->Orchestrate(param, *resCtxHost);
+        // 失败也补 tail，避免 head/tail 单边偏移
+        (void)CcuStuckCounterTail(
+            resCtxHost->threads, stuckCounter.tailCountMem, stuckCounter.addOneMem, stuckHeadPosted);
+        CHK_RET(orchestrateRet);
     } else {
         if (isResourceReused) {
             // 复用资源，则需从engineCtx取得res，进行反序列化
@@ -3038,15 +3052,6 @@ HcclResult HcclGetChannelForCcu(HcclComm comm, const OpParam& param, AlgResource
     // OpParam.userRank 并非所有算子路径都会赋值（仅 Reduce 赋值），这里直接从 comm 查询本端全局 rank
     u32 userRank = INVALID_VALUE_RANKID;
     CHK_RET(HcclGetRankId(comm, &userRank));
-    OpCounterInfo stuckCounter{};
-    uint64_t stuckToken = 0;
-    (void)GetStuckDetectCounterInfo(comm, stuckCounter, &stuckToken);
-
-    bool ccuCounterEnabled = stuckCounter.isEnableCounter;
-    if (ccuCounterEnabled && stuckToken == 0) {
-        HCCL_DEBUG("[HcclGetChannelForCcu] CCU counter token unavailable, disable CCU stuck counter.");
-        ccuCounterEnabled = false;
-    }
     // 以kernel为粒度申请channel
     for (CcuKernelInfo& kernelInfo : resRequest.ccuKernelInfos) {
         u32 channelNum = kernelInfo.channels.size();
@@ -3071,9 +3076,6 @@ HcclResult HcclGetChannelForCcu(HcclComm comm, const OpParam& param, AlgResource
             kernelArgBase->channels[i] = kernelChannels[i];
         }
         kernelArgBase->channelCount = channelNum;
-        FillCcuStuckCounter(
-            *kernelArgBase, ccuCounterEnabled, stuckCounter.headCountMem, stuckCounter.tailCountMem,
-            stuckCounter.addOneMem, stuckToken);
         HCCL_INFO("[HcclGetChannelForCcu] Get [%lu] channels, dieId[%u]", channelNum, kernelInfo.dieId);
     }
     return HCCL_SUCCESS;
@@ -3248,9 +3250,7 @@ static HcclResult AccumulateKernelRes(
 
     const void* kernelArgs[] = {kernelInfo.kernelArg};
     constexpr uint32_t kernelArgNum = 1;
-    InstallCcuStuckTrampoline(kernelInfo);
-    CcuResult queryRet
-        = HcommCcuKernelQueryResReq(GetCcuRegisteredKernelFunc(kernelInfo), kernelArgs, kernelArgNum, kernelDesc);
+    CcuResult queryRet = HcommCcuKernelQueryResReq(kernelInfo.kernelFunc, kernelArgs, kernelArgNum, kernelDesc);
     if (queryRet != CCU_SUCCESS) {
         HCCL_ERROR("[AccumulateKernelRes] HcommCcuKernelQueryResReq failed: ccuRet -> %d", queryRet);
         HcommCcuInsResDescDestroy(kernelDesc);
@@ -3427,10 +3427,9 @@ static HcclResult RegisterCcuKernels(
                 continue;
             CcuKernelHandle kernelHandle;
             const void* kernelArgs[] = {kernelInfo.kernelArg};
-            InstallCcuStuckTrampoline(kernelInfo);
             CcuResult regRet = HcommCcuKernelRegister(
-                insHandle, kernelInfo.dieId, kernelInfo.kernelFuncName, GetCcuRegisteredKernelFunc(kernelInfo),
-                kernelArgs, 1, &kernelHandle);
+                insHandle, kernelInfo.dieId, kernelInfo.kernelFuncName, kernelInfo.kernelFunc, kernelArgs, 1,
+                &kernelHandle);
             if (regRet == CCU_E_UNAVAIL) {
                 HCCL_WARNING("[RegisterCcuKernels] kernel[%s] unavailable, fallback.", kernelInfo.kernelFuncName);
                 return HCCL_E_UNAVAIL;
