@@ -392,7 +392,7 @@ Analyzing the orchestration modes of these 53 Executors, three fundamentally dif
 | --- | --- | --- |
 | `SEQUENCE` | Children execute in order; the output state of the preceding Child becomes the input state of the succeeding Child | SoleExecutor, SequenceExecutor, TwoShotSoleExecutor |
 | `PARALLEL` | Parent data is split to multiple Children by `dataSplitRatio`; each Child processes different data sub-slices | ParallelExecutor, ConcurrentExecutor |
-| `OMNIPIPE` | Two axes execute in pipeline by Step; a specialized pipeline extension of Parallel | OmniPipeExecutor, OmniPipe2dExecutor |
+| `OMNIPIPE` | Two axes execute in pipeline by Step; a specialized pipeline extension of Parallel | OmniPipeExecutor, OmniPipe2DExecutor |
 
 In the current architecture, Sole, Sequence, and TwoShot all map to `SEQUENCE`: Sole is a Sequence with a single algorithm template, TwoShot is a Sequence with two algorithm templates; the difference is only in children count and type. Parallel and Concurrent both map to `PARALLEL`: Concurrent is a special case of Parallel (each Child uses a different sub-communicator). OrderPreserved is an algorithm semantic constraint, guaranteed by the Template layer, and does not affect the Executor orchestration policy.
 
@@ -686,7 +686,7 @@ Ownership propagation rules: when the Parent has only one group of input ownersh
 
 ##### OmniPipe Orchestration (OrchestrateOmniPipeLoop)
 
-OmniPipe (cross-layer pipeline) is an orchestration mode on a 2D grid where "the slow axis/fast axis alternate communication by Step to overlap transfer time". The old architecture maintained a specialized executor for each operator (e.g., `InsV2AllGatherOmniPipeExecutor`/`InsV2AllGatherOmniPipe2dExecutor`), with hardcoded 3-level topology, per-axis slicing, and multi-thread scheduling. In the refactored architecture, **OmniPipe no longer requires a specialized executor**: it is simply an `execPolicy` (`HcclAlgExecPolicy::OMNIPIPE`) of `AlgoExecDesc`, interpreted by the universal `OpsExecutor`; the two axes correspond to the 2 Children of the algorithm tree, reusing the same set of Template/CommPlanner and synchronization primitives.
+OmniPipe (cross-layer pipeline) is an orchestration mode on a 2D grid where "the slow axis/fast axis alternate communication by Step to overlap transfer time". The old architecture maintained a specialized executor for each operator (e.g., `InsV2AllGatherOmniPipeExecutor`/`InsV2AllGatherOmniPipe2DExecutor`), with hardcoded 3-level topology, per-axis slicing, and multi-thread scheduling. In the refactored architecture, **OmniPipe no longer requires a specialized executor**: it is simply an `execPolicy` (`HcclAlgExecPolicy::OMNIPIPE`) of `AlgoExecDesc`, interpreted by the universal `OpsExecutor`; the two axes correspond to the 2 Children of the algorithm tree, reusing the same set of Template/CommPlanner and synchronization primitives.
 
 ###### OmniPipe Algorithm Expression
 

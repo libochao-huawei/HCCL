@@ -391,7 +391,7 @@ public:
 | ---------- | ---------------------------------------------------------- | ------------------------------------------------- |
 | `SEQUENCE` | Children 按顺序执行，前一 Child 的输出状态成为后一 Child 的输入状态              | SoleExecutor、SequenceExecutor、TwoShotSoleExecutor |
 | `PARALLEL` | Parent 数据按 `dataSplitRatio` 切给多个 Children，各 Child 处理不同数据子片 | ParallelExecutor、ConcurrentExecutor               |
-| `OMNIPIPE` | 两个轴按 Step 流水执行，属于 Parallel 的专用流水扩展                         | OmniPipeExecutor、OmniPipe2dExecutor               |
+| `OMNIPIPE` | 两个轴按 Step 流水执行，属于 Parallel 的专用流水扩展                         | OmniPipeExecutor、OmniPipe2DExecutor               |
 
 现状中的 Sole、Sequence、TwoShot 三种 Executor 都映射到 `SEQUENCE`：Sole 是单算法模板的 Sequence，TwoShot 是两个算法模板的 Sequence，区别仅在 children 数量和类型。Parallel 和 Concurrent 都映射到 `PARALLEL`：Concurrent 是 Parallel 的特例（各 Child 使用不同子通信域）。OrderPreserved 作为算法语义约束，由 Template 层保证，不影响 Executor 编排策略。
 
@@ -685,7 +685,7 @@ Parallel 切分改变的是 Slot 内部 Offset 和 Count，**不改变** **`stri
 
 ##### OmniPipe 编排（OrchestrateOmniPipeLoop）
 
-OmniPipe（跨层流水）是 2D 网格上"慢轴/快轴按 Step 交替通信以重叠传输时间"的编排方式。旧架构为每个算子维护一个专用执行器（如 `InsV2AllGatherOmniPipeExecutor`/`InsV2AllGatherOmniPipe2dExecutor`），内部硬编码 3 层拓扑、逐轴切片与多线程调度。在重构架构中，**OmniPipe 不再需要专用执行器**：它只是 `AlgoExecDesc` 的一种 `execPolicy`（`HcclAlgExecPolicy::OMNIPIPE`），由通用 `OpsExecutor` 解释，两个轴对应算法树的 2 个 Child，复用同一套 Template/CommPlanner 与同步原语。
+OmniPipe（跨层流水）是 2D 网格上"慢轴/快轴按 Step 交替通信以重叠传输时间"的编排方式。旧架构为每个算子维护一个专用执行器（如 `InsV2AllGatherOmniPipeExecutor`/`InsV2AllGatherOmniPipe2DExecutor`），内部硬编码 3 层拓扑、逐轴切片与多线程调度。在重构架构中，**OmniPipe 不再需要专用执行器**：它只是 `AlgoExecDesc` 的一种 `execPolicy`（`HcclAlgExecPolicy::OMNIPIPE`），由通用 `OpsExecutor` 解释，两个轴对应算法树的 2 个 Child，复用同一套 Template/CommPlanner 与同步原语。
 
 ###### OmniPipe 算法表达
 
