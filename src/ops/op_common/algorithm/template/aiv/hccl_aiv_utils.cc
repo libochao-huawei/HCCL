@@ -31,6 +31,7 @@
 #include "config_log.h"
 #include "dlsym_common.h"
 #include "dlhcomm_function.h"
+#include "hcomm_dlsym.h"
 #include "hccl/hccl_res.h"
 #include "adapter_error_manager_pub.h"
 #include "stuck_detect_counter_helper.h"
@@ -229,6 +230,14 @@ thread_local std::string g_aivCurrentCommName;
 static std::string GetAivUdiInfo(HcclComm hcclComm)
 {
     if (hcclComm == nullptr) {
+        return "";
+    }
+    int32_t hcommVersion = 0;
+    if (GetHcommVersion(&hcommVersion) != HCCL_SUCCESS) {
+        return "";
+    }
+    if (hcommVersion <= CANN_VERSION(9, 3, 0, 1)) {
+        HCCL_INFO("[GetAivUdiInfo] HCOMM version[%d] does not support udi query.", hcommVersion);
         return "";
     }
     auto& hcommFunction = DlHcommFunction::GetInstance();
