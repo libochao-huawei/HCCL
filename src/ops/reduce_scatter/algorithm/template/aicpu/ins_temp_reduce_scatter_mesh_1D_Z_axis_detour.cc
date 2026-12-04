@@ -175,6 +175,17 @@ HcclResult InsTempReduceScatterMesh1DZAxisDetour::CalcDataSplitByPortGroup(
 HcclResult
 InsTempReduceScatterMesh1DZAxisDetour::SetchannelsPerRank(const std::map<u32, std::vector<ChannelInfo>>& channels)
 {
+    // 单 rank 无对端通道，由主线程完成本地拷贝；提前返回避免命中下方空通道校验。
+    if (templateRankSize_ == 1 && channels.empty()) {
+        channelsPerRank_ = 0;
+        level0ChannelNumPerRank_ = 0;
+        level1ChannelNumPerRank_ = 0;
+        HCCL_INFO(
+            "[InsTempReduceScatterMesh1DZAxisDetour][SetchannelsPerRank] single rank without peer channel, "
+            "skip channel derivation, templateRankSize_[%u]",
+            templateRankSize_);
+        return HCCL_SUCCESS;
+    }
     CHK_PRT_RET(
         channels.empty(), HCCL_ERROR("[InsTempReduceScatterMesh1DZAxisDetour][SetchannelsPerRank] channels is empty."),
         HCCL_E_INTERNAL);
