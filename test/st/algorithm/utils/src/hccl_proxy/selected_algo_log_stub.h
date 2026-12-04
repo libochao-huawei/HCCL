@@ -12,6 +12,7 @@
 #define SELECTED_ALGO_LOG_STUB_H
 
 #include <cstring>
+#include <string>
 
 #include "gtest/gtest.h"
 
@@ -46,6 +47,29 @@ static inline void ExpectAlgoHit(const char* expectedSubstr)
     EXPECT_TRUE(strstr(recordedAlgoNames, expectedSubstr) != nullptr)
         << "selected algo never hit [" << expectedSubstr << "], actual recorded algName(s): ["
         << ((recordedAlgoNames[0] == '\0') ? "(none)" : recordedAlgoNames) << "]";
+}
+
+// 精确匹配记录集合中的某个完整算法名，避免二级名作为三级名前缀时被错误命中。
+static inline void ExpectAlgoHitExact(const char* expectedAlgo)
+{
+    const char* recordedAlgoNames = GetSelectedAlgoLog();
+    const std::string recorded(recordedAlgoNames);
+    bool hit = false;
+    size_t begin = 0;
+    while (begin <= recorded.size()) {
+        const size_t end = recorded.find(';', begin);
+        const std::string algoName = recorded.substr(begin, end == std::string::npos ? end : end - begin);
+        if (algoName == expectedAlgo) {
+            hit = true;
+            break;
+        }
+        if (end == std::string::npos) {
+            break;
+        }
+        begin = end + 1;
+    }
+    EXPECT_TRUE(hit) << "selected algo never hit exactly [" << expectedAlgo << "], actual recorded algName(s): ["
+                     << (recorded.empty() ? "(none)" : recorded) << "]";
 }
 
 #endif // SELECTED_ALGO_LOG_STUB_H

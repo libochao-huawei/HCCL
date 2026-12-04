@@ -154,13 +154,11 @@ HcclResult BroadcastSequenceMesh1dNHRNHRExecutor<
         "[%u]",
         rankSizeLevel0_, rankSizeLevel1_, rankSizeLevel2_);
 
-    // L0/L1 模板必创建
+    // L0 的 Scatter/AllGather 模板始终创建；L1 只有 1 个 rank 时无需层间通信。
     std::shared_ptr<InsAlgTemplate0> ScatterL0TempAlg
         = std::make_shared<InsAlgTemplate0>(param, myRank_, algHierarchyInfo.infos[0]);
-    std::shared_ptr<InsAlgTemplate1> ScatterL1TempAlg
-        = std::make_shared<InsAlgTemplate1>(param, myRank_, algHierarchyInfo.infos[1]);
-    std::shared_ptr<InsAlgTemplate4> agL1TempAlg
-        = std::make_shared<InsAlgTemplate4>(param, myRank_, algHierarchyInfo.infos[1]);
+    std::shared_ptr<InsAlgTemplate1> ScatterL1TempAlg;
+    std::shared_ptr<InsAlgTemplate4> agL1TempAlg;
     std::shared_ptr<InsAlgTemplate5> agL0TempAlg
         = std::make_shared<InsAlgTemplate5>(param, myRank_, algHierarchyInfo.infos[0]);
 
@@ -174,10 +172,14 @@ HcclResult BroadcastSequenceMesh1dNHRNHRExecutor<
     AlgResourceRequest resReqAGL1;
     AlgResourceRequest resReqAGL0;
 
-    // L0/L1 必走层级计算资源
+    // 先计算 L0 资源；L1 参与多个 rank 时，再创建 L1 模板并计算资源。
     CHK_RET(ScatterL0TempAlg->CalcRes(comm, param, topoInfo, resReqScatterL0));
-    CHK_RET(ScatterL1TempAlg->CalcRes(comm, param, topoInfo, resReqScatterL1));
-    CHK_RET(agL1TempAlg->CalcRes(comm, param, topoInfo, resReqAGL1));
+    if (!skipLevel1_) {
+        ScatterL1TempAlg = std::make_shared<InsAlgTemplate1>(param, myRank_, algHierarchyInfo.infos[1]);
+        agL1TempAlg = std::make_shared<InsAlgTemplate4>(param, myRank_, algHierarchyInfo.infos[1]);
+        CHK_RET(ScatterL1TempAlg->CalcRes(comm, param, topoInfo, resReqScatterL1));
+        CHK_RET(agL1TempAlg->CalcRes(comm, param, topoInfo, resReqAGL1));
+    }
     CHK_RET(agL0TempAlg->CalcRes(comm, param, topoInfo, resReqAGL0));
 
     // 仅三层拓扑才创建L2模板、计算资源
@@ -188,10 +190,13 @@ HcclResult BroadcastSequenceMesh1dNHRNHRExecutor<
         CHK_RET(agL2TempAlg->CalcRes(comm, param, topoInfo, resReqAGL2));
     }
 
-    // slaveThreadNum：先取必选层级最大值，L2存在再合并
-    resourceRequest.slaveThreadNum = std::max(
-        {resReqScatterL0.slaveThreadNum, resReqScatterL1.slaveThreadNum, resReqAGL1.slaveThreadNum,
-         resReqAGL0.slaveThreadNum});
+    // 各层顺序复用同一批线程，slaveThreadNum 取所有实际执行层的最大值；
+    // 被跳过的层不参与资源合并。
+    resourceRequest.slaveThreadNum = std::max(resReqScatterL0.slaveThreadNum, resReqAGL0.slaveThreadNum);
+    if (!skipLevel1_) {
+        resourceRequest.slaveThreadNum
+            = std::max({resourceRequest.slaveThreadNum, resReqScatterL1.slaveThreadNum, resReqAGL1.slaveThreadNum});
+    }
     if (!skipLevel2_) {
         resourceRequest.slaveThreadNum
             = std::max({resourceRequest.slaveThreadNum, resReqScatterL2.slaveThreadNum, resReqAGL2.slaveThreadNum});
@@ -201,11 +206,13 @@ HcclResult BroadcastSequenceMesh1dNHRNHRExecutor<
     broadcast_sequence_executor::MergeNotifyNumPerThread(
         resourceRequest.notifyNumPerThread, resReqScatterL0.notifyNumPerThread);
     broadcast_sequence_executor::MergeNotifyNumPerThread(
-        resourceRequest.notifyNumPerThread, resReqScatterL1.notifyNumPerThread);
-    broadcast_sequence_executor::MergeNotifyNumPerThread(
-        resourceRequest.notifyNumPerThread, resReqAGL1.notifyNumPerThread);
-    broadcast_sequence_executor::MergeNotifyNumPerThread(
         resourceRequest.notifyNumPerThread, resReqAGL0.notifyNumPerThread);
+    if (!skipLevel1_) {
+        broadcast_sequence_executor::MergeNotifyNumPerThread(
+            resourceRequest.notifyNumPerThread, resReqScatterL1.notifyNumPerThread);
+        broadcast_sequence_executor::MergeNotifyNumPerThread(
+            resourceRequest.notifyNumPerThread, resReqAGL1.notifyNumPerThread);
+    }
     if (!skipLevel2_) {
         broadcast_sequence_executor::MergeNotifyNumPerThread(
             resourceRequest.notifyNumPerThread, resReqScatterL2.notifyNumPerThread);
@@ -215,9 +222,13 @@ HcclResult BroadcastSequenceMesh1dNHRNHRExecutor<
     resourceRequest.notifyNumPerThread.resize(resourceRequest.slaveThreadNum, 0);
 
     // notifyNumOnMainThread
-    resourceRequest.notifyNumOnMainThread = std::max(
-        {resReqScatterL0.notifyNumOnMainThread, resReqScatterL1.notifyNumOnMainThread, resReqAGL1.notifyNumOnMainThread,
-         resReqAGL0.notifyNumOnMainThread});
+    resourceRequest.notifyNumOnMainThread
+        = std::max(resReqScatterL0.notifyNumOnMainThread, resReqAGL0.notifyNumOnMainThread);
+    if (!skipLevel1_) {
+        resourceRequest.notifyNumOnMainThread = std::max(
+            {resourceRequest.notifyNumOnMainThread, resReqScatterL1.notifyNumOnMainThread,
+             resReqAGL1.notifyNumOnMainThread});
+    }
     if (!skipLevel2_) {
         resourceRequest.notifyNumOnMainThread = std::max(
             {resourceRequest.notifyNumOnMainThread, resReqScatterL2.notifyNumOnMainThread,
@@ -236,14 +247,16 @@ HcclResult BroadcastSequenceMesh1dNHRNHRExecutor<
                 "[BroadcastSequenceMesh1dNHRNHRExecutor][CalcRes] mode[RHD] L0 Scatter/AllGather channel requests "
                 "conflict."),
             HCCL_E_PARA);
-        CHK_PRT_RET(
-            broadcast_sequence_executor::ValidateChannelRequestCompatible(
-                resReqScatterL1.channels[0], resReqAGL1.channels[0])
-                != HCCL_SUCCESS,
-            HCCL_ERROR(
-                "[BroadcastSequenceMesh1dNHRNHRExecutor][CalcRes] mode[RHD] L1 Scatter/AllGather channel requests "
-                "conflict."),
-            HCCL_E_PARA);
+        if (!skipLevel1_) {
+            CHK_PRT_RET(
+                broadcast_sequence_executor::ValidateChannelRequestCompatible(
+                    resReqScatterL1.channels[0], resReqAGL1.channels[0])
+                    != HCCL_SUCCESS,
+                HCCL_ERROR(
+                    "[BroadcastSequenceMesh1dNHRNHRExecutor][CalcRes] mode[RHD] L1 Scatter/AllGather channel requests "
+                    "conflict."),
+                HCCL_E_PARA);
+        }
         if (!skipLevel2_) {
             CHK_PRT_RET(
                 broadcast_sequence_executor::ValidateChannelRequestCompatible(
@@ -256,8 +269,10 @@ HcclResult BroadcastSequenceMesh1dNHRNHRExecutor<
         }
         CHK_RET(broadcast_sequence_executor::MergeChannelRequest(
             resReqScatterL0.channels[0], resReqAGL0.channels[0], resourceRequest.channels[0]));
-        CHK_RET(broadcast_sequence_executor::MergeChannelRequest(
-            resReqScatterL1.channels[0], resReqAGL1.channels[0], resourceRequest.channels[1]));
+        if (!skipLevel1_) {
+            CHK_RET(broadcast_sequence_executor::MergeChannelRequest(
+                resReqScatterL1.channels[0], resReqAGL1.channels[0], resourceRequest.channels[1]));
+        }
         if (!skipLevel2_) {
             CHK_RET(broadcast_sequence_executor::MergeChannelRequest(
                 resReqScatterL2.channels[0], resReqAGL2.channels[0], resourceRequest.channels[2]));
@@ -267,8 +282,14 @@ HcclResult BroadcastSequenceMesh1dNHRNHRExecutor<
         }
     } else {
         resourceRequest.channels[0] = resReqScatterL0.channels[0];
-        resourceRequest.channels[1] = resReqScatterL1.channels[0];
-        resourceRequest.channels[2] = skipLevel2_ ? resReqScatterL1.channels[0] : resReqScatterL2.channels[0];
+        if (!skipLevel1_) {
+            resourceRequest.channels[1] = resReqScatterL1.channels[0];
+        }
+        if (skipLevel2_) {
+            resourceRequest.channels[2] = resourceRequest.channels[1];
+        } else {
+            resourceRequest.channels[2] = resReqScatterL2.channels[0];
+        }
     }
     HCCL_INFO(
         "[BroadcastSequenceMesh1dNHRNHRExecutor][CalcRes] mode[%s] channelPolicy[%s] L0[%zu] L1[%zu] L2[%zu]",
@@ -529,9 +550,9 @@ HcclResult BroadcastSequenceMesh1dNHRNHRExecutor<
     tempAlgParamsScatterL1.buffInfo.outBuffType = BufferType::HCCL_BUFFER;
     tempAlgParamsScatterL1.buffInfo.hcclBuffType = BufferType::HCCL_BUFFER;
     tempAlgParamsScatterL1.dataType = param.DataDes.dataType;
-    std::shared_ptr<InsAlgTemplate1> algTemplateScatterL1
-        = std::make_shared<InsAlgTemplate1>(param, myRank_, algHierarchyInfo_.infos[1]);
+    std::shared_ptr<InsAlgTemplate1> algTemplateScatterL1;
     if (!skipLevel1_) {
+        algTemplateScatterL1 = std::make_shared<InsAlgTemplate1>(param, myRank_, algHierarchyInfo_.infos[1]);
         CHK_RET(broadcast_sequence_executor::SetChannelsPerRankIfNotEmpty(
             algTemplateScatterL1, remoteRankToChannelInfo_[1]));
     }
@@ -573,9 +594,9 @@ HcclResult BroadcastSequenceMesh1dNHRNHRExecutor<
     tempAlgParamsAllGatherL1.buffInfo.hcclBuffType = BufferType::HCCL_BUFFER;
     tempAlgParamsAllGatherL1.dataType = param.DataDes.dataType;
 
-    std::shared_ptr<InsAlgTemplate4> algTemplateAllGatherL1
-        = std::make_shared<InsAlgTemplate4>(param, myRank_, algHierarchyInfo_.infos[1]);
+    std::shared_ptr<InsAlgTemplate4> algTemplateAllGatherL1;
     if (!skipLevel1_) {
+        algTemplateAllGatherL1 = std::make_shared<InsAlgTemplate4>(param, myRank_, algHierarchyInfo_.infos[1]);
         CHK_RET(broadcast_sequence_executor::SetChannelsPerRankIfNotEmpty(
             algTemplateAllGatherL1, remoteRankToChannelInfo_[1]));
     }
@@ -600,9 +621,11 @@ HcclResult BroadcastSequenceMesh1dNHRNHRExecutor<
     CHK_RET(GenTempResource(resCtx, 0, algTemplateScatterL0, templateScatterResourceL0));
     // 构造Scatter L1 template资源
     TemplateResource templateScatterResourceL1;
-    templateScatterResourceL1.channels = remoteRankToChannelInfo_[1];
-    templateScatterResourceL1.threads = resCtx.threads;
-    CHK_RET(GenTempResource(resCtx, 1, algTemplateScatterL1, templateScatterResourceL1));
+    if (!skipLevel1_) {
+        templateScatterResourceL1.channels = remoteRankToChannelInfo_[1];
+        templateScatterResourceL1.threads = resCtx.threads;
+        CHK_RET(GenTempResource(resCtx, 1, algTemplateScatterL1, templateScatterResourceL1));
+    }
     // 构造Scatter L2 template资源
     TemplateResource templateScatterResourceL2;
     // 构造Allgather L2 template资源
@@ -618,9 +641,11 @@ HcclResult BroadcastSequenceMesh1dNHRNHRExecutor<
 
     // 构造Allgather L1 template资源
     TemplateResource templateAllgatherResourceL1;
-    templateAllgatherResourceL1.channels = remoteRankToChannelInfo_[1];
-    templateAllgatherResourceL1.threads = resCtx.threads;
-    CHK_RET(GenTempResource(resCtx, 1, algTemplateAllGatherL1, templateAllgatherResourceL1));
+    if (!skipLevel1_) {
+        templateAllgatherResourceL1.channels = remoteRankToChannelInfo_[1];
+        templateAllgatherResourceL1.threads = resCtx.threads;
+        CHK_RET(GenTempResource(resCtx, 1, algTemplateAllGatherL1, templateAllgatherResourceL1));
+    }
 
     // 构造Allgather L0 template资源
     TemplateResource templateAllgatherResourceL0;
@@ -717,7 +742,9 @@ HcclResult BroadcastSequenceMesh1dNHRNHRExecutor<
         } else {
             GenTempAlgParamsScatterL1(l1TotalCnt, l1SliceByte, tempAlgParamsScatterL1);
         }
-        algTemplateScatterL1->SetRoot(root);
+        if (!skipLevel1_) {
+            algTemplateScatterL1->SetRoot(root);
+        }
         rootIdx0 = root % rankSizeLevel0_;
         rootIdx1 = (root / rankSizeLevel0_) % rankSizeLevel1_;
         rootIdx2 = root / (rankSizeLevel0_ * rankSizeLevel1_);
@@ -967,9 +994,8 @@ REGISTER_ALG_ATTRS(AicpuBroadcastSequenceMeshNHR, topo.supportLevel0Topos = LEVE
                    topo.isSupportLevel1Nhr = true; topo.topoPrecondCheck = IsAicpuRailTopology;);
 
 REGISTER_ALG_ATTRS(
-    AicpuBroadcastSequenceMeshConcurRHD, topo.minTopoLevelNum = TOPO_LEVEL_NUM_2;
-    topo.maxTopoLevelNum = TOPO_LEVEL_NUM_2; topo.isHostDpuOnly = false; topo.supportLevel0Topos = LEVEL0_TOPO_MESH_1D;
-    topo.isSupportLevel1Nhr = false; topo.topoCustomCheck = [](const TopoInfoWithNetLayerDetails*) -> bool {
+    AicpuBroadcastSequenceMeshConcurRHD, topo.isHostDpuOnly = false; topo.supportLevel0Topos = LEVEL0_TOPO_MESH_1D;
+    topo.topoCustomCheck = [](const TopoInfoWithNetLayerDetails*) -> bool {
         return false;
     };);
 REGISTER_EXEC_V2_MULTI(
@@ -983,9 +1009,8 @@ REGISTER_EXEC_V2_MULTI(
     InsTempAllGatherMesh1D1DZAxisDetour); // AllGather L0 (框内, Z轴绕路)
 
 REGISTER_ALG_ATTRS(
-    AicpuBroadcastSequenceMeshConcurRHDRHD, topo.minTopoLevelNum = TOPO_LEVEL_NUM_3;
-    topo.maxTopoLevelNum = TOPO_LEVEL_NUM_3; topo.isHostDpuOnly = false; topo.supportLevel0Topos = LEVEL0_TOPO_MESH_1D;
-    topo.isSupportLevel1Nhr = false; topo.topoCustomCheck = [](const TopoInfoWithNetLayerDetails*) -> bool {
+    AicpuBroadcastSequenceMeshConcurRHDRHD, topo.isHostDpuOnly = false; topo.supportLevel0Topos = LEVEL0_TOPO_MESH_1D;
+    topo.topoCustomCheck = [](const TopoInfoWithNetLayerDetails*) -> bool {
         return false;
     };);
 REGISTER_EXEC_V2_MULTI(

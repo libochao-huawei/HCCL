@@ -16,6 +16,7 @@
 #include "hccl_verifier.h"
 #include "check_utils.h"
 #include <thread>
+#include <string>
 #include "alg_env_config.h"
 #include "selected_algo_log_stub.h"
 
@@ -25,6 +26,13 @@ using namespace ops_hccl;
 namespace {
 constexpr uint64_t SIM_CCL_BUFFER_SIZE = 200ULL * 1024 * 1024;
 constexpr uint64_t MultiLoopCount(uint64_t dataTypeSize) { return SIM_CCL_BUFFER_SIZE / dataTypeSize + 1; }
+const char* GetExpectedAicpuRhdAlgo(const char* hcclAlgo)
+{
+    if (std::string(hcclAlgo).find("level2=rhd") != std::string::npos) {
+        return "AicpuBroadcastSequenceMeshConcurRHDRHD";
+    }
+    return "AicpuBroadcastSequenceMeshConcurRHD";
+}
 static_assert(
     MultiLoopCount(sizeof(int8_t)) * sizeof(int8_t) > SIM_CCL_BUFFER_SIZE,
     "multi-loop ST count must exceed one simulated CCL buffer");
@@ -53,7 +61,7 @@ protected:
         // TopoMeta topoMeta {{{0, 1, 2, 3}}};  // 三维数组指定超节点-Server-Device信息
         SimWorld::Global()->Init(topoMeta, HcclDevType::DEV_TYPE_950);
 
-        // 显式 HCCL_ALGO 只提供优先级；执行后断言 RHD 真实命中，防止静默回退导致假绿。
+        // 显式配置 HCCL_ALGO 后，校验实际选中的算法名与期望完全一致，避免静默回退时用例仍通过。
         if (hcclAlgo != nullptr) {
             setenv("HCCL_ALGO", hcclAlgo, 1);
         } else {
@@ -107,7 +115,7 @@ protected:
         HcclResult res = CheckBroadcast(taskQueues, rankSize, dataType, count, root);
         EXPECT_TRUE(res == HCCL_SUCCESS);
         if (hcclAlgo != nullptr) {
-            ExpectAlgoHit("RHD");
+            ExpectAlgoHitExact(GetExpectedAicpuRhdAlgo(hcclAlgo));
         }
 
         // 资源清理
@@ -588,4 +596,20 @@ TEST_F(ST_BROADCAST_TEST, st_broadcast_rhd_aicpu_2level_nonpower_bfp16)
     TopoMeta topoMeta;
     GenTopoMeta(topoMeta, 1, 6, 2);
     RunBroadcastTest(topoMeta, 12, 257, HcclDataType::HCCL_DATA_TYPE_BFP16, 2, sizeof(uint16_t), BROADCAST_RHD_2LEVEL);
+}
+
+// 二级 RHD 运行在三级物理拓扑上：TopoMatchTwoLevel 将物理层压缩为两级后应命中二级算法。
+TEST_F(ST_BROADCAST_TEST, st_broadcast_rhd_aicpu_2level_on_3level_topo)
+{
+    TopoMeta topoMeta;
+    GenTopoMeta(topoMeta, 2, 2, 2);
+    RunBroadcastTest(topoMeta, 8, 257, HcclDataType::HCCL_DATA_TYPE_INT32, 7, sizeof(int32_t), BROADCAST_RHD_2LEVEL);
+}
+
+// d1=1（L1 只有 1 个 rank）时命中 AICPU 三级 RHD：跳过 L1 模板和资源，保留 L0/L2 数据路径。
+TEST_F(ST_BROADCAST_TEST, st_broadcast_rhd_aicpu_3level_d1_one)
+{
+    TopoMeta topoMeta;
+    GenTopoMeta(topoMeta, 2, 1, 4);
+    RunBroadcastTest(topoMeta, 8, 257, HcclDataType::HCCL_DATA_TYPE_INT8, 5, sizeof(int8_t), BROADCAST_RHD_3LEVEL);
 }

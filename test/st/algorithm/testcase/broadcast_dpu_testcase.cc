@@ -16,6 +16,7 @@
 #include "hccl_verifier.h"
 #include "check_utils.h"
 #include <thread>
+#include <string>
 #include "alg_env_config.h"
 #include "selected_algo_log_stub.h"
 
@@ -25,6 +26,13 @@ using namespace ops_hccl;
 namespace {
 constexpr uint64_t SIM_CCL_BUFFER_SIZE = 200ULL * 1024 * 1024;
 constexpr uint64_t MultiLoopCount(uint64_t dataTypeSize) { return SIM_CCL_BUFFER_SIZE / dataTypeSize + 1; }
+const char* GetExpectedDpuRhdAlgo(const char* hcclAlgo)
+{
+    if (std::string(hcclAlgo).find("level2=rhd") != std::string::npos) {
+        return "DpuBroadcastSequenceMeshConcurRHDRHD";
+    }
+    return "DpuBroadcastSequenceMeshConcurRHD";
+}
 static_assert(
     MultiLoopCount(sizeof(int32_t)) * sizeof(int32_t) > SIM_CCL_BUFFER_SIZE,
     "multi-loop ST count must exceed one simulated CCL buffer");
@@ -56,7 +64,7 @@ protected:
         // TopoMeta topoMeta {{{0, 1, 2, 3}}};  // 三维数组指定超节点-Server-Device信息
         SimWorld::Global()->Init(topoMeta, HcclDevType::DEV_TYPE_950);
 
-        // 显式 HCCL_ALGO 只提供优先级；执行后断言 RHD 真实命中，防止静默回退导致假绿。
+        // 显式配置 HCCL_ALGO 后，校验实际选中的算法名与期望完全一致，避免静默回退时用例仍通过。
         if (hcclAlgo != nullptr) {
             setenv("HCCL_ALGO", hcclAlgo, 1);
         } else {
@@ -116,7 +124,7 @@ protected:
         HcclResult res = CheckBroadcast(taskQueues, rankSize, dataType, count, root);
         EXPECT_TRUE(res == HCCL_SUCCESS);
         if (hcclAlgo != nullptr) {
-            ExpectAlgoHit("RHD");
+            ExpectAlgoHitExact(GetExpectedDpuRhdAlgo(hcclAlgo));
         }
 
         // 资源清理
@@ -559,4 +567,51 @@ TEST_F(DPU_BROADCAST_TEST, st_broadcast_rhd_dpu_3level_multiloop_root_high)
     RunBroadcastTest(
         topoMeta, 12, MultiLoopCount(sizeof(int8_t)), HcclDataType::HCCL_DATA_TYPE_INT8, 11, sizeof(int8_t),
         BROADCAST_RHD_DPU_3LEVEL, true);
+}
+
+// 二级 RHD 运行在三级物理拓扑上：TopoMatchTwoLevel 将物理层压缩为两级后应命中二级算法。
+TEST_F(DPU_BROADCAST_TEST, st_broadcast_rhd_dpu_2level_on_3level_topo)
+{
+    TopoMeta topoMeta;
+    GenTopoMeta(topoMeta, 2, 2, 2);
+    RunBroadcastTest(
+        topoMeta, 8, 257, HcclDataType::HCCL_DATA_TYPE_INT32, 7, sizeof(int32_t), BROADCAST_RHD_DPU_2LEVEL, true);
+}
+
+// d0=1（L0 只有 1 个 rank）时命中 DPU 二级 RHD：跳过 L0 模板，验证 root 输入到 CCL、
+// CCL 结果到 output 的本地拷贝。
+TEST_F(DPU_BROADCAST_TEST, st_broadcast_rhd_dpu_2level_d0_one)
+{
+    TopoMeta topoMeta;
+    GenTopoMeta(topoMeta, 2, 4, 1);
+    RunBroadcastTest(
+        topoMeta, 8, 257, HcclDataType::HCCL_DATA_TYPE_INT32, 5, sizeof(int32_t), BROADCAST_RHD_DPU_2LEVEL);
+}
+
+// d0=1 且逻辑 L1 非 2 次幂：2x3x1 共 6 个 rank，覆盖 root 本地拷贝后进入框间 Scatter σ 置换。
+TEST_F(DPU_BROADCAST_TEST, st_broadcast_rhd_dpu_2level_d0_one_nonpower)
+{
+    TopoMeta topoMeta;
+    GenTopoMeta(topoMeta, 2, 3, 1);
+    RunBroadcastTest(
+        topoMeta, 6, 257, HcclDataType::HCCL_DATA_TYPE_INT32, 5, sizeof(int32_t), BROADCAST_RHD_DPU_2LEVEL);
+}
+
+// d0=1 且数据跨多个 loop：每轮都验证 input、CCL、output 的偏移计算。
+TEST_F(DPU_BROADCAST_TEST, st_broadcast_rhd_dpu_2level_d0_one_multiloop)
+{
+    TopoMeta topoMeta;
+    GenTopoMeta(topoMeta, 2, 4, 1);
+    RunBroadcastTest(
+        topoMeta, 8, MultiLoopCount(sizeof(int8_t)), HcclDataType::HCCL_DATA_TYPE_INT8, 1, sizeof(int8_t),
+        BROADCAST_RHD_DPU_2LEVEL);
+}
+
+// d1=1（L1 只有 1 个 rank）时命中 DPU 三级 RHD：跳过 L1 模板和资源，保留 L0/L2 数据路径。
+TEST_F(DPU_BROADCAST_TEST, st_broadcast_rhd_dpu_3level_d1_one)
+{
+    TopoMeta topoMeta;
+    GenTopoMeta(topoMeta, 2, 1, 4);
+    RunBroadcastTest(
+        topoMeta, 8, 257, HcclDataType::HCCL_DATA_TYPE_INT8, 5, sizeof(int8_t), BROADCAST_RHD_DPU_3LEVEL, true);
 }

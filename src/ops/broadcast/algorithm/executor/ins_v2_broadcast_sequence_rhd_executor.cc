@@ -20,6 +20,7 @@
 #include "broadcast_sequence_executor_utils.h"
 #include "alg_attrs_registry.h"
 #include "op_common.h"
+#include "alg_data_trans_wrapper.h"
 
 namespace ops_hccl {
 
@@ -83,9 +84,13 @@ InsV2BroadcastSequenceRhdExecutor<AlgTopoMatch, InsAlgTemplate0, InsAlgTemplate1
     CalcCostCoeff(HcclComm comm, TopoInfoWithNetLayerDetails* topoInfo, const char* algName, const OpParam& param)
 {
     (void)comm;
-    (void)topoInfo;
-    (void)algName;
     (void)param;
+    AlgHierarchyInfoForAllLevel algHierarchyInfo;
+    if (!MatchTopoForProbe<AlgTopoMatch>(
+            topoInfo, algHierarchyInfo, algName, "[InsV2BroadcastSequenceRhdExecutor][CalcCostCoeff]",
+            TopoProbeScene::PROBE_CALC_COST_COEFF)) {
+        return {};
+    }
     return {{0.0f, 0.0f, 1.0f, 0.0f}};
 }
 
@@ -118,55 +123,72 @@ InsV2BroadcastSequenceRhdExecutor<AlgTopoMatch, InsAlgTemplate0, InsAlgTemplate1
     CHK_RET(InitCommInfo(comm, param, topoInfo, algHierarchyInfo));
     rankSizeLevel0_ = algHierarchyInfo.infos[0][0].size();
     rankSizeLevel1_ = algHierarchyInfo.infos[1][0].size();
+    skipLevel0_ = (rankSizeLevel0_ == 1);
     HCCL_INFO(
         "[InsV2BroadcastSequenceRhdExecutor][CalcRes] rankSizeLevel0 [%u], rankSizeLevel1 [%u]", rankSizeLevel0_,
         rankSizeLevel1_);
 
-    std::shared_ptr<InsAlgTemplate0> intraScatterTempAlg
-        = std::make_shared<InsAlgTemplate0>(param, myRank_, algHierarchyInfo.infos[0]);
+    std::shared_ptr<InsAlgTemplate0> intraScatterTempAlg;
     std::shared_ptr<InsAlgTemplate1> interScatterTempAlg
         = std::make_shared<InsAlgTemplate1>(param, myRank_, algHierarchyInfo.infos[1]);
     std::shared_ptr<InsAlgTemplate2> interAllGatherTempAlg
         = std::make_shared<InsAlgTemplate2>(param, myRank_, algHierarchyInfo.infos[1]);
-    std::shared_ptr<InsAlgTemplate3> intraAllGatherTempAlg
-        = std::make_shared<InsAlgTemplate3>(param, myRank_, algHierarchyInfo.infos[0]);
+    std::shared_ptr<InsAlgTemplate3> intraAllGatherTempAlg;
 
     AlgResourceRequest resReqScatterIntra;
     AlgResourceRequest resReqAllGatherIntra;
     AlgResourceRequest resReqScatterInter;
     AlgResourceRequest resReqAllGatherInter;
 
-    CHK_RET(intraScatterTempAlg->CalcRes(comm, param, topoInfo, resReqScatterIntra));
-    CHK_RET(intraAllGatherTempAlg->CalcRes(comm, param, topoInfo, resReqAllGatherIntra));
+    if (!skipLevel0_) {
+        intraScatterTempAlg = std::make_shared<InsAlgTemplate0>(param, myRank_, algHierarchyInfo.infos[0]);
+        intraAllGatherTempAlg = std::make_shared<InsAlgTemplate3>(param, myRank_, algHierarchyInfo.infos[0]);
+        CHK_RET(intraScatterTempAlg->CalcRes(comm, param, topoInfo, resReqScatterIntra));
+        CHK_RET(intraAllGatherTempAlg->CalcRes(comm, param, topoInfo, resReqAllGatherIntra));
+    } else {
+        HCCL_INFO("[InsV2BroadcastSequenceRhdExecutor][CalcRes] level0 rankSize is 1, skip level0 template resources.");
+    }
     CHK_RET(interScatterTempAlg->CalcRes(comm, param, topoInfo, resReqScatterInter));
     CHK_RET(interAllGatherTempAlg->CalcRes(comm, param, topoInfo, resReqAllGatherInter));
 
     // 各层 Scatter/AllGather 顺序复用同一批线程与 notify，因此按层取并集语义合并。
-    resourceRequest.slaveThreadNum = std::max(
-        {resReqScatterIntra.slaveThreadNum, resReqAllGatherIntra.slaveThreadNum, resReqScatterInter.slaveThreadNum,
-         resReqAllGatherInter.slaveThreadNum});
+    resourceRequest.slaveThreadNum = std::max(resReqScatterInter.slaveThreadNum, resReqAllGatherInter.slaveThreadNum);
+    if (!skipLevel0_) {
+        resourceRequest.slaveThreadNum = std::max(
+            {resourceRequest.slaveThreadNum, resReqScatterIntra.slaveThreadNum, resReqAllGatherIntra.slaveThreadNum});
+    }
     resourceRequest.notifyNumPerThread.clear();
-    broadcast_sequence_executor::MergeNotifyNumPerThread(
-        resourceRequest.notifyNumPerThread, resReqScatterIntra.notifyNumPerThread);
-    broadcast_sequence_executor::MergeNotifyNumPerThread(
-        resourceRequest.notifyNumPerThread, resReqAllGatherIntra.notifyNumPerThread);
     broadcast_sequence_executor::MergeNotifyNumPerThread(
         resourceRequest.notifyNumPerThread, resReqScatterInter.notifyNumPerThread);
     broadcast_sequence_executor::MergeNotifyNumPerThread(
         resourceRequest.notifyNumPerThread, resReqAllGatherInter.notifyNumPerThread);
+    if (!skipLevel0_) {
+        broadcast_sequence_executor::MergeNotifyNumPerThread(
+            resourceRequest.notifyNumPerThread, resReqScatterIntra.notifyNumPerThread);
+        broadcast_sequence_executor::MergeNotifyNumPerThread(
+            resourceRequest.notifyNumPerThread, resReqAllGatherIntra.notifyNumPerThread);
+    }
     resourceRequest.notifyNumPerThread.resize(resourceRequest.slaveThreadNum, 0);
-    resourceRequest.notifyNumOnMainThread = std::max(
-        {resReqScatterIntra.notifyNumOnMainThread, resReqAllGatherIntra.notifyNumOnMainThread,
-         resReqScatterInter.notifyNumOnMainThread, resReqAllGatherInter.notifyNumOnMainThread});
+    resourceRequest.notifyNumOnMainThread
+        = std::max(resReqScatterInter.notifyNumOnMainThread, resReqAllGatherInter.notifyNumOnMainThread);
+    if (!skipLevel0_) {
+        resourceRequest.notifyNumOnMainThread = std::max(
+            {resourceRequest.notifyNumOnMainThread, resReqScatterIntra.notifyNumOnMainThread,
+             resReqAllGatherIntra.notifyNumOnMainThread});
+    }
 
     resourceRequest.channels.resize(2);
-    CHK_PRT_RET(
-        broadcast_sequence_executor::ValidateChannelRequestCompatible(
-            resReqScatterIntra.channels[0], resReqAllGatherIntra.channels[0])
-            != HCCL_SUCCESS,
-        HCCL_ERROR(
-            "[InsV2BroadcastSequenceRhdExecutor][CalcRes] intra-level Scatter/AllGather channel requests conflict."),
-        HCCL_E_PARA);
+    if (!skipLevel0_) {
+        CHK_PRT_RET(
+            broadcast_sequence_executor::ValidateChannelRequestCompatible(
+                resReqScatterIntra.channels[0], resReqAllGatherIntra.channels[0])
+                != HCCL_SUCCESS,
+            HCCL_ERROR("[InsV2BroadcastSequenceRhdExecutor][CalcRes] intra-level Scatter/AllGather channel requests "
+                       "conflict."),
+            HCCL_E_PARA);
+        CHK_RET(broadcast_sequence_executor::MergeChannelRequest(
+            resReqScatterIntra.channels[0], resReqAllGatherIntra.channels[0], resourceRequest.channels[0]));
+    }
     CHK_PRT_RET(
         broadcast_sequence_executor::ValidateChannelRequestCompatible(
             resReqScatterInter.channels[0], resReqAllGatherInter.channels[0])
@@ -174,8 +196,6 @@ InsV2BroadcastSequenceRhdExecutor<AlgTopoMatch, InsAlgTemplate0, InsAlgTemplate1
         HCCL_ERROR(
             "[InsV2BroadcastSequenceRhdExecutor][CalcRes] inter-level Scatter/AllGather channel requests conflict."),
         HCCL_E_PARA);
-    CHK_RET(broadcast_sequence_executor::MergeChannelRequest(
-        resReqScatterIntra.channels[0], resReqAllGatherIntra.channels[0], resourceRequest.channels[0]));
     CHK_RET(broadcast_sequence_executor::MergeChannelRequest(
         resReqScatterInter.channels[0], resReqAllGatherInter.channels[0], resourceRequest.channels[1]));
 
@@ -227,6 +247,7 @@ InsV2BroadcastSequenceRhdExecutor<AlgTopoMatch, InsAlgTemplate0, InsAlgTemplate1
 
     rankSizeLevel0_ = algHierarchyInfo_.infos[0][0].size();
     rankSizeLevel1_ = algHierarchyInfo_.infos[1][0].size();
+    skipLevel0_ = (rankSizeLevel0_ == 1);
     dataCount_ = param.DataDes.count;
     dataTypeSize_ = HCCL_SIZE_TABLE[param.DataDes.dataType];
 
@@ -256,8 +277,7 @@ InsV2BroadcastSequenceRhdExecutor<AlgTopoMatch, InsAlgTemplate0, InsAlgTemplate1
     tempAlgParamsScatterIntra.buffInfo.hcclBuffType = BufferType::HCCL_BUFFER;
 
     // 构建框内Scatter template
-    std::shared_ptr<InsAlgTemplate0> algTemplateScatterIntra
-        = std::make_shared<InsAlgTemplate0>(param, myRank_, algHierarchyInfo_.infos[0]);
+    std::shared_ptr<InsAlgTemplate0> algTemplateScatterIntra;
 
     // 声明框间Scatter templateargs
     TemplateDataParams tempAlgParamsScatterInter;
@@ -295,8 +315,12 @@ InsV2BroadcastSequenceRhdExecutor<AlgTopoMatch, InsAlgTemplate0, InsAlgTemplate1
     tempAlgParamsAllGatherIntra.buffInfo.hcclBuffType = BufferType::HCCL_BUFFER;
 
     // 构建框内AllGather template
-    std::shared_ptr<InsAlgTemplate3> algTemplateAllGatherIntra
-        = std::make_shared<InsAlgTemplate3>(param, myRank_, algHierarchyInfo_.infos[0]);
+    std::shared_ptr<InsAlgTemplate3> algTemplateAllGatherIntra;
+
+    if (!skipLevel0_) {
+        algTemplateScatterIntra = std::make_shared<InsAlgTemplate0>(param, myRank_, algHierarchyInfo_.infos[0]);
+        algTemplateAllGatherIntra = std::make_shared<InsAlgTemplate3>(param, myRank_, algHierarchyInfo_.infos[0]);
+    }
 
     auto PrepareTemplateResource
         = [&](TemplateResource& resource, const auto& scatterTemplate, const auto& allGatherTemplate, const u32 level) {
@@ -312,7 +336,9 @@ InsV2BroadcastSequenceRhdExecutor<AlgTopoMatch, InsAlgTemplate0, InsAlgTemplate1
           };
     // 构造框内template资源
     TemplateResource templateResourceIntra;
-    CHK_RET(PrepareTemplateResource(templateResourceIntra, algTemplateScatterIntra, algTemplateAllGatherIntra, 0));
+    if (!skipLevel0_) {
+        CHK_RET(PrepareTemplateResource(templateResourceIntra, algTemplateScatterIntra, algTemplateAllGatherIntra, 0));
+    }
     // 构造框间template资源
     TemplateResource templateResourceInter;
     CHK_RET(PrepareTemplateResource(templateResourceInter, algTemplateScatterInter, algTemplateAllGatherInter, 1));
@@ -321,10 +347,22 @@ InsV2BroadcastSequenceRhdExecutor<AlgTopoMatch, InsAlgTemplate0, InsAlgTemplate1
     templateResourceInter.dpuThreadNotifyIdxOnMain = resCtx.notifyNumOnMainThread + 1;
     templateResourceInter.isHcommChannelDrainSupported = resCtx.isHcommChannelDrainSupported;
     // Scatter/AllGather 复用同层通道资源；两套模板都必须按实际 peer 通道数切分数据。
-    CHK_RET(broadcast_sequence_executor::SetChannelsPerRankIfNotEmpty(
-        algTemplateAllGatherIntra, remoteRankToChannelInfo_[0]));
+    if (!skipLevel0_) {
+        CHK_RET(broadcast_sequence_executor::SetChannelsPerRankIfNotEmpty(
+            algTemplateAllGatherIntra, remoteRankToChannelInfo_[0]));
+    }
     CHK_RET(broadcast_sequence_executor::SetChannelsPerRankIfNotEmpty(
         algTemplateAllGatherInter, remoteRankToChannelInfo_[1]));
+    CHK_PRT_RET(
+        templateResourceInter.threads.empty(),
+        HCCL_ERROR(
+            "[InsV2BroadcastSequenceRhdExecutor][OrchestrateLoop] no thread for level1 template, myRank[%u], "
+            "rankSize[%u], level0RankSize[%u], level1RankSize[%u], tag[%s], algTag[%s], resCtxThreadNum[%zu], "
+            "level1ThreadNum[%zu].",
+            myRank_, rankSize_, rankSizeLevel0_, rankSizeLevel1_, param.tag, param.algTag, resCtx.threads.size(),
+            templateResourceInter.threads.size()),
+        HCCL_E_INTERNAL);
+    const ThreadHandle localCopyThread = templateResourceInter.threads.front();
 
     // 中转内存单次最多能够接受的output count，注意是count不是size
     dataTypeSize_ = HCCL_SIZE_TABLE[param.DataDes.dataType];
@@ -367,16 +405,26 @@ InsV2BroadcastSequenceRhdExecutor<AlgTopoMatch, InsAlgTemplate0, InsAlgTemplate1
         tempAlgParamsScatterIntra.repeatNum = 1;
         tempAlgParamsScatterIntra.inputRepeatStride = 0;
         tempAlgParamsScatterIntra.outputRepeatStride = 0;
-        // 因为只考虑执行0级算法，所以传进template里面的channels就是channels_的第一个vector
-        CHK_RET(algTemplateScatterIntra->KernelRun(param, tempAlgParamsScatterIntra, templateResourceIntra));
+        if (!skipLevel0_) {
+            // L0 内含多个 rank，执行框内 Scatter。
+            CHK_RET(algTemplateScatterIntra->KernelRun(param, tempAlgParamsScatterIntra, templateResourceIntra));
+        } else if (myRank_ == param.root) {
+            // L0 退化为单 rank，跳过通信；root 将本轮输入写入 CCL，供框间 Scatter 使用。
+            const u64 copySize = currDataCount * dataTypeSize_;
+            CHK_RET(LocalCopy(
+                localCopyThread, DataSlice(param.inputPtr, processedDataCount * dataTypeSize_, copySize, currDataCount),
+                DataSlice(resCtx.cclMem.addr, 0, copySize, currDataCount)));
+        }
 
         // ----------- 框间Scatter数据搬运 -----------
         // 框间的数据偏移和搬运计算
         tempAlgParamsScatterInter.count = tempAlgParamsScatterIntra.allRankProcessedDataCount.at(rankIdxLevel0_);
+        const u64 l0SliceOffset = tempAlgParamsScatterIntra.allRankDispls.at(rankIdxLevel0_);
         tempAlgParamsScatterInter.buffInfo.inBuffBaseOff = 0;
-        tempAlgParamsScatterInter.buffInfo.outBuffBaseOff = 0;
-        tempAlgParamsScatterInter.buffInfo.hcclBuffBaseOff
-            = tempAlgParamsScatterIntra.allRankDispls.at(rankIdxLevel0_); // 将框内的切片偏移传到框间
+        // 框间 Scatter 继续写入 CCL 中当前 L0 分片槽位：outBuffBaseOff 与 hcclBuffBaseOff
+        // 使用同一偏移，后续框间 AllGather 从该槽位读取。
+        tempAlgParamsScatterInter.buffInfo.outBuffBaseOff = l0SliceOffset;
+        tempAlgParamsScatterInter.buffInfo.hcclBuffBaseOff = l0SliceOffset;
         tempAlgParamsScatterInter.root = (param.root / rankSizeLevel0_) * rankSizeLevel0_ + (myRank_ % rankSizeLevel0_);
 
         tempAlgParamsScatterInter.sliceSize = 0;
@@ -419,10 +467,9 @@ InsV2BroadcastSequenceRhdExecutor<AlgTopoMatch, InsAlgTemplate0, InsAlgTemplate1
         // 框间的数据偏移和搬运计算
         tempAlgParamsAllGatherInter.count
             = tempAlgParamsScatterIntra.allRankProcessedDataCount.at(rankIdxLevel0_); // 沿用框间Scatter的切片结果
-        const u64 l0SliceOffset = tempAlgParamsScatterIntra.allRankDispls.at(rankIdxLevel0_);
         tempAlgParamsAllGatherInter.buffInfo.inBuffBaseOff = l0SliceOffset;
         tempAlgParamsAllGatherInter.buffInfo.outBuffBaseOff = 0;
-        // AG L1 的输入与输出均为 CCL：本 rank 数据从对应 L0 槽位出发，网络落到同基址网格。
+        // AG L1 的输入与输出均为 CCL
         tempAlgParamsAllGatherInter.buffInfo.hcclBuffBaseOff = l0SliceOffset;
         tempAlgParamsAllGatherInter.root
             = (param.root / rankSizeLevel0_) * rankSizeLevel0_ + (myRank_ % rankSizeLevel0_);
@@ -456,7 +503,7 @@ InsV2BroadcastSequenceRhdExecutor<AlgTopoMatch, InsAlgTemplate0, InsAlgTemplate1
             "[%llu]",
             loop, tempAlgParamsAllGatherInter.repeatNum, tempAlgParamsAllGatherInter.inputRepeatStride,
             tempAlgParamsAllGatherInter.outputRepeatStride);
-        // 因为只考虑执行0级算法，所以传进template里面的channels就是channels_的第一个vector
+        // 非零拷贝路径不具备远端用户内存直写能力，框间 AllGather 必须读取 Scatter 写入 CCL 的分片。
         CHK_RET(algTemplateAllGatherInter->KernelRun(param, tempAlgParamsAllGatherInter, templateResourceInter));
 
         // ----------- 框内AllGather数据搬运 -----------
@@ -496,8 +543,16 @@ InsV2BroadcastSequenceRhdExecutor<AlgTopoMatch, InsAlgTemplate0, InsAlgTemplate1
             "[%llu]",
             loop, tempAlgParamsAllGatherIntra.repeatNum, tempAlgParamsAllGatherIntra.inputRepeatStride,
             tempAlgParamsAllGatherIntra.outputRepeatStride);
-        // 因为只考虑执行0级算法，所以传进template里面的channels就是channels_的第一个vector
-        CHK_RET(algTemplateAllGatherIntra->KernelRun(param, tempAlgParamsAllGatherIntra, templateResourceIntra));
+        // 非零拷贝路径中，框内 AllGather 从 CCL 读取框间 AllGather 的结果；
+        // L0 退化为单 rank 时改为本地拷贝到输出。
+        if (!skipLevel0_) {
+            CHK_RET(algTemplateAllGatherIntra->KernelRun(param, tempAlgParamsAllGatherIntra, templateResourceIntra));
+        } else {
+            const u64 copySize = currDataCount * dataTypeSize_;
+            CHK_RET(LocalCopy(
+                localCopyThread, DataSlice(resCtx.cclMem.addr, 0, copySize, currDataCount),
+                DataSlice(param.outputPtr, processedDataCount * dataTypeSize_, copySize, currDataCount)));
+        }
 
         processedDataCount += currDataCount;
     }
@@ -529,8 +584,10 @@ REGISTER_EXECUTOR_BY_FOUR_TEMPS(
     TopoMatchTwoLevel, AicpuTempScatterMesh1DZAxisDetour, InsTempScatterRhdDpuInterNode, InsTempAllGatherRHDDPU,
     InsTempAllGatherMesh1D1DZAxisDetour);
 REGISTER_ALG_ATTRS(
-    DpuBroadcastSequenceMeshConcurRHD, topo.minTopoLevelNum = TOPO_LEVEL_NUM_2; topo.maxTopoLevelNum = TOPO_LEVEL_NUM_2;
-    topo.isHostDpuOnly = true; topo.supportLevel0Topos = LEVEL0_TOPO_MESH_1D; topo.isSupportLevel1Nhr = false;
+    DpuBroadcastSequenceMeshConcurRHD, topo.isHostDpuOnly = true; topo.supportLevel0Topos = LEVEL0_TOPO_MESH_1D;
+    // 声明支持 Level1Nhr 场景（L0 可能退化为单 rank），避免选路阶段被硬过滤；
+    // executor 在 skipLevel0_ 分支中改为本地拷贝。
+    topo.isSupportLevel1Nhr = true;
     topo.topoCustomCheck = [](const TopoInfoWithNetLayerDetails*) -> bool {
         return false;
     };);
@@ -540,8 +597,7 @@ REGISTER_EXEC_V2_MULTI(
     TopoMatchThreeLevel, AicpuTempScatterMesh1DZAxisDetour, InsTempScatterRHD, InsTempScatterRhdDpuInterNode,
     InsTempAllGatherRHDDPU, InsTempAllGatherRHD, InsTempAllGatherMesh1D1DZAxisDetour);
 REGISTER_ALG_ATTRS(
-    DpuBroadcastSequenceMeshConcurRHDRHD, topo.minTopoLevelNum = TOPO_LEVEL_NUM_3;
-    topo.maxTopoLevelNum = TOPO_LEVEL_NUM_3; topo.isHostDpuOnly = true; topo.supportLevel0Topos = LEVEL0_TOPO_MESH_1D;
+    DpuBroadcastSequenceMeshConcurRHDRHD, topo.isHostDpuOnly = true; topo.supportLevel0Topos = LEVEL0_TOPO_MESH_1D;
     topo.topoCustomCheck = [](const TopoInfoWithNetLayerDetails*) -> bool {
         return false;
     };);

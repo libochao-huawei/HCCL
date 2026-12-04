@@ -74,6 +74,7 @@ protected:
     u64 rankSize_{0};
     u64 dataCount_{0};
     u64 dataTypeSize_{0};
+    bool skipLevel0_{false};
 };
 } // namespace ops_hccl
 
