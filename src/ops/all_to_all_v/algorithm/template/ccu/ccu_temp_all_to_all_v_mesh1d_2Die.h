@@ -29,6 +29,11 @@ struct Mesh2DieCacheCtx {
     std::vector<RankId> rankGroup[MAX_KERNEL_NUM_2DIE];
     std::set<RankId> closPeers;
     double dieSplitRatio = 1.0;
+    // 固定槽位语义(FULLMESH本地拷贝+CLOS_MAJOR/CLOS_MINOR, 本模板不按拓扑重算;
+    // 缓存字段仅为跨实例一致):
+    // kernelWithMyRank[i]=槽i是否含本地拷贝(影响taskArgs的goSize排布); kernelType[i]=槽i的CLOS角色
+    std::array<bool, MAX_KERNEL_NUM_2DIE> kernelWithMyRank = {true, false, false};
+    std::array<uint32_t, MAX_KERNEL_NUM_2DIE> kernelType = {KERNEL_FULLMESH, KERNEL_CLOS_MAJOR, KERNEL_CLOS_MINOR};
 
     std::vector<char> Serialize() const
     {
@@ -62,6 +67,8 @@ struct Mesh2DieCacheCtx {
         }
         appendSet(closPeers);
         append(&dieSplitRatio, sizeof(double));
+        append(kernelWithMyRank.data(), kernelWithMyRank.size() * sizeof(bool));
+        append(kernelType.data(), kernelType.size() * sizeof(uint32_t));
         return buf;
     }
 
@@ -130,6 +137,11 @@ struct Mesh2DieCacheCtx {
         }
         CHK_SAFETY_FUNC_RET(readSet(closPeers));
         CHK_SAFETY_FUNC_RET(read(&dieSplitRatio, sizeof(double)));
+        // 兼容旧缓存(字段不足时保留默认槽位语义): 仅原语义布局需此防御
+        if (off + kernelWithMyRank.size() * sizeof(bool) + kernelType.size() * sizeof(uint32_t) <= len) {
+            CHK_SAFETY_FUNC_RET(read(kernelWithMyRank.data(), kernelWithMyRank.size() * sizeof(bool)));
+            CHK_SAFETY_FUNC_RET(read(kernelType.data(), kernelType.size() * sizeof(uint32_t)));
+        }
         return HcclResult::HCCL_SUCCESS;
     }
 };
@@ -167,6 +179,9 @@ private:
         std::vector<uint64_t>& taskArgs);
     HcclResult SaveCacheCtx(HcclComm comm, const OpParam& param);
     HcclResult LoadCacheCtx(const OpParam& param, Mesh2DieCacheCtx& cacheCtx);
+    // 按dieSplitRatio计算peer级切分大小, 以splitAlignUnit_(元素粒度)对齐;
+    // 返回值: major份大小(≤size), minor=size-major
+    uint64_t CalcMajorSliceSize(uint64_t size) const;
 
     const uint32_t DIE_NUM = 2;
 
@@ -174,6 +189,9 @@ private:
     uint32_t kernelCount_ = 2;
     uint32_t fullmeshDieId_ = 0;
     double dieSplitRatio_ = 1.0;
+    // 按带宽比切分per-peer数据时的对齐粒度(字节): send/recv类型大小的较大值,
+    // 保证切分点不落在数据元素中间; 侧大小为0由kernel侧按sendSize==0跳过该peer搬运。
+    uint64_t splitAlignUnit_ = 1;
 
     std::array<std::vector<HcclChannelDesc>, MAX_KERNEL_NUM_2DIE> kernelChannels_;
     std::array<RankGroup, MAX_KERNEL_NUM_2DIE> kernelRankGroup_;

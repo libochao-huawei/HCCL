@@ -50,6 +50,7 @@ private:
     uint64_t GetTokenWithFallback(const BuffInfo& buffInfo, uint64_t& token);
 
     uint32_t mySubCommRank_ = 0;
+    uint32_t kernelCount_ = 1; // 双die分组时为2(每die一个kernel), 其余为1
 };
 
 } // namespace ops_hccl

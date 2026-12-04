@@ -86,6 +86,7 @@ HcclResult InsV2ReduceScatterVSoleExecutor<AlgTopoMatch, InsAlgTemplate>::Orches
     TemplateResource templateAlgRes;
     if (param.engine == COMM_ENGINE_CCU) {
         templateAlgRes.ccuKernels = resCtx.ccuKernels;
+        templateAlgRes.dieSplitRatio = resCtx.dieSplitRatio;
     }
     if (param.engine != CommEngine::COMM_ENGINE_AIV && remoteRankToChannelInfo_.size() > 0) {
         templateAlgRes.channels = remoteRankToChannelInfo_[0];
@@ -296,9 +297,22 @@ REGISTER_EXEC_V2(
     HcclCMDType::HCCL_CMD_REDUCE_SCATTER_V, CcuSchedReduceScatterVSoleMesh, InsV2ReduceScatterVSoleExecutor,
     TopoMatchOneLevel, CcuTempReduceScatterVMesh1DMem2Mem);
 REGISTER_ALG_ATTRS(
-    CcuSchedReduceScatterVSoleMesh, topo.maxSupportRankSize = CCU_SCHED_MAX_RANK_SIZE; topo.maxTopoLevelNum = 1;
-    topo.supportLevel0Topos = LEVEL0_TOPO_MESH_1D | LEVEL0_TOPO_MESH_1D_CLOS; topo.isSupportLevel0PcieMix = true;
-    topo.topoPrecondCheck = [](const TopoInfoWithNetLayerDetails* t) -> bool {
+    // rankSize上限对齐GroupLocalReduce引擎硬限(count<=8, 输入总数含本地);
+    // >8p回退AICPU(分组mesh两级归约方案在翻译器侧存在restCount阻塞, 暂缓)
+    CcuSchedReduceScatterVSoleMesh, topo.maxSupportRankSize = 8; topo.maxTopoLevelNum = 1;
+    topo.supportLevel0Topos = LEVEL0_TOPO_MESH_1D | LEVEL0_TOPO_MESH_1D_CLOS | LEVEL0_TOPO_CLOS;
+    topo.isSupportLevel0PcieMix = true; topo.topoPrecondCheck = [](const TopoInfoWithNetLayerDetails* t) -> bool {
+        // 硬前提: 纯CLOS level0(960 POD CLOS双平面)允许单层; CLOS分支同A2AV口径携带
+        // level2UbRtp排除(与ins_all_to_all_v_sole_executor.cc一致, 避免三算子准入口径分叉);
+        // 其余形态按原单层语义
+        if (t->level0Topo == Level0Shape::CLOS) {
+            return !t->level2UbRtp;
+        }
+        if (t->topoLevelNums > 1) {
+            return false;
+        }
+        // 上游daa50f8a将原topoCustomCheck整体迁移为硬前提(强制指定/tuner不可绕过),
+        // 与上游新口径对齐: level2UbRtp/2DieFullMesh/MESH_1D_CLOS非全互连均归硬检查
         if (t->level2UbRtp) {
             return false;
         }

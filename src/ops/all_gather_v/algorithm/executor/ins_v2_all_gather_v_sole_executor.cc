@@ -93,6 +93,7 @@ HcclResult InsV2AllGatherVSoleExecutor<AlgTopoMatch, InsAlgTemplate>::Orchestrat
 
     if (param.engine == COMM_ENGINE_CCU) {
         templateAlgRes.ccuKernels = resCtx.ccuKernels;
+        templateAlgRes.dieSplitRatio = resCtx.dieSplitRatio;
     }
     if (param.engine != CommEngine::COMM_ENGINE_AIV && remoteRankToChannelInfo_.size() > 0) {
         templateAlgRes.channels = remoteRankToChannelInfo_[0];
@@ -300,9 +301,19 @@ REGISTER_EXEC_V2(
     CcuTempAllGatherVMesh1DMem2Mem);
 REGISTER_ALG_ATTRS(
     CcuSchedAllGatherVSoleMesh, topo.maxSupportRankSize = CCU_SCHED_MAX_RANK_SIZE; topo.maxTopoLevelNum = 1;
-    topo.supportLevel0Topos = LEVEL0_TOPO_MESH_1D;
+    topo.supportLevel0Topos = LEVEL0_TOPO_MESH_1D | LEVEL0_TOPO_CLOS;
     topo.supportLevel0MeshTypes = MESH_TYPE_NOT_MESH | MESH_TYPE_SINGLE_DIE | MESH_TYPE_TWO_DIE_REGULAR;
     topo.isSupport2DieFullMesh = true; topo.topoPrecondCheck = [](const TopoInfoWithNetLayerDetails* t) -> bool {
+        // 硬前提: 纯CLOS level0(960 POD CLOS双平面)layer0为POD级单实例交换网时topoLevelNums可为1,
+        // 允许单层(模板按die分组两kernel并行); CLOS分支同A2AV口径携带level2UbRtp排除
+        // (与ins_all_to_all_v_sole_executor.cc保持一致, 避免三算子准入口径分叉); 其余形态按原单层语义
+        if (t->level0Topo == Level0Shape::CLOS) {
+            return !t->level2UbRtp;
+        }
+        if (t->topoLevelNums > 1) {
+            return false;
+        }
+        // 上游daa50f8a将原topoCustomCheck(!level2UbRtp)迁移为硬前提, 与上游新口径对齐
         return !t->level2UbRtp;
     };
     op.isSupportInplace = false;);

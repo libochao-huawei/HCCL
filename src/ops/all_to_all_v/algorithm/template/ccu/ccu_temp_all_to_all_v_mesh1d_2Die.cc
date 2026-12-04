@@ -61,6 +61,9 @@ HcclResult CcuTempAlltoAllVMesh1D2Die::CalcRes(
         comm, myRank_, is2Plus6_, kernelChannels_[KERNEL_CLOS_MAJOR], kernelChannels_[KERNEL_CLOS_MINOR], ratio));
     resourceRequest.dieSplitRatio = ratio;
     dieSplitRatio_ = ratio;
+    // 纯CLOS(如960 POD CLOS双平面): FULLMESH槽位无远端channel, 仅承载本地拷贝
+    // (kernel侧channelCount==0且withMyRank=true时只执行GroupCopy本地路径),
+    // 维持3 kernel形态与950 1dpod64语义一致; 数据仍按两die端口比例切分。
 
     uint32_t slaveThreadNum = kernelCount_ - 1;
     resourceRequest.notifyNumOnMainThread = slaveThreadNum;
@@ -137,6 +140,8 @@ HcclResult CcuTempAlltoAllVMesh1D2Die::SaveCacheCtx(HcclComm comm, const OpParam
     }
     cacheCtx.closPeers = closPeers_;
     cacheCtx.dieSplitRatio = dieSplitRatio_;
+    cacheCtx.kernelWithMyRank = kernelWithMyRank_;
+    cacheCtx.kernelType = kernelType_;
 
     std::vector<char> buf = cacheCtx.Serialize();
 
@@ -193,12 +198,25 @@ HcclResult CcuTempAlltoAllVMesh1D2Die::LoadCacheCtx(const OpParam& param, Mesh2D
     return HcclResult::HCCL_SUCCESS;
 }
 
+// 按dieSplitRatio计算peer级major切分大小, 以splitAlignUnit_(元素粒度)对齐, 不把元素切两半;
+// 不足一个粒度时major承担全量, minor为0由kernel侧sendSize==0跳过该peer的CLOS搬运。
+uint64_t CcuTempAlltoAllVMesh1D2Die::CalcMajorSliceSize(uint64_t size) const
+{
+    if (size == 0 || splitAlignUnit_ == 0 || splitAlignUnit_ >= size) {
+        return size;
+    }
+    uint64_t ideal = static_cast<uint64_t>(static_cast<double>(size) * dieSplitRatio_ + 0.5);
+    uint64_t aligned = (ideal + splitAlignUnit_ / 2) / splitAlignUnit_ * splitAlignUnit_;
+    return std::min(std::max(aligned, splitAlignUnit_), size);
+}
+
 void CcuTempAlltoAllVMesh1D2Die::FillRankGroupTaskArgs(
     uint32_t kernelIdx, const Mesh2DieCacheCtx& cacheCtx, const LoopGroupConfig& config,
     std::vector<uint64_t>& taskArgs)
 {
-    // 与kernel侧LoadArgs对齐: goSize仅FULLMESH(withMyRank=true, 自拷贝路径)排布, CLOS kernel跳过
-    bool withMyRank = kernelWithMyRank_[kernelIdx];
+    // 与kernel侧LoadArgs对齐: goSize仅含本地拷贝的kernel(withMyRank=true, 自拷贝路径)排布, 其余跳过
+    bool withMyRank = cacheCtx.kernelWithMyRank[kernelIdx];
+    uint32_t kernelType = cacheCtx.kernelType[kernelIdx];
     for (auto peerId : cacheCtx.rankGroup[kernelIdx]) {
         uint64_t sendSize = localSendRecvInfo_.sendLength[peerId];
         uint64_t sendOffset = localSendRecvInfo_.sendOffset[peerId];
@@ -207,15 +225,16 @@ void CcuTempAlltoAllVMesh1D2Die::FillRankGroupTaskArgs(
 
         if (cacheCtx.is2Plus6 && cacheCtx.closPeers.count(peerId) > 0) {
             uint64_t recvLength = localSendRecvInfo_.recvLength[peerId];
-            uint64_t majorSendSize = static_cast<uint64_t>(sendSize * dieSplitRatio_);
+            // 按端口带宽比切分per-peer数据, 元素粒度对齐(与A2A的CalcMajorSliceSize同语义)
+            uint64_t majorSendSize = CalcMajorSliceSize(sendSize);
             uint64_t minorSendSize = sendSize - majorSendSize;
-            uint64_t majorRecvSize = static_cast<uint64_t>(recvLength * dieSplitRatio_);
+            uint64_t majorRecvSize = CalcMajorSliceSize(recvLength);
             uint64_t minorRecvSize = recvLength - majorRecvSize;
-            if (kernelIdx == KERNEL_CLOS_MAJOR) {
+            if (kernelType == KERNEL_CLOS_MAJOR) {
                 sendOffset += minorSendSize;
                 recvOffset += minorRecvSize;
                 sendSize = majorSendSize;
-            } else if (kernelIdx == KERNEL_CLOS_MINOR) {
+            } else if (kernelType == KERNEL_CLOS_MINOR) {
                 sendSize = minorSendSize;
             }
             HCCL_DEBUG(
@@ -269,9 +288,22 @@ HcclResult CcuTempAlltoAllVMesh1D2Die::KernelRun(
     Mesh2DieCacheCtx cacheCtx;
     CHK_RET(LoadCacheCtx(param, cacheCtx));
 
+    // 先从缓存恢复ratio(CalcRes落存), 再由executor透传值覆盖(A2AV executor暂未
+    // 透传时保持缓存值); 不恢复则OrchestrateLoop每次新建实例的成员默认1.0,
+    // KernelRun路径双die按带宽切分失效(与FastLaunch:377恢复口径对齐)
+    dieSplitRatio_ = cacheCtx.dieSplitRatio;
     if (templateResource.dieSplitRatio > 0.0) {
         dieSplitRatio_ = templateResource.dieSplitRatio;
     }
+    // 恢复槽位语义(CalcRes落存), 纯CLOS时FULLMESH槽仅本地拷贝
+    is2Plus6_ = cacheCtx.is2Plus6;
+    kernelCount_ = cacheCtx.kernelCount;
+    kernelWithMyRank_ = cacheCtx.kernelWithMyRank;
+    kernelType_ = cacheCtx.kernelType;
+    // 切分对齐粒度: send/recv类型大小的较大值(数据类型字节数均为2的幂, 较大值即最小公倍数)
+    splitAlignUnit_ = std::max(
+        DATATYPE_SIZE_TABLE[param.all2AllVDataDes.sendType], DATATYPE_SIZE_TABLE[param.all2AllVDataDes.recvType]);
+    splitAlignUnit_ = std::max<uint64_t>(splitAlignUnit_, 1);
 
     uint32_t kernelCount = cacheCtx.kernelCount;
     uint32_t subThreadCount = kernelCount - 1;
@@ -292,7 +324,7 @@ HcclResult CcuTempAlltoAllVMesh1D2Die::KernelRun(
         taskArgs.push_back(inputAddr);
         taskArgs.push_back(outputAddr);
         taskArgs.push_back(token);
-        // 与kernel侧LoadArgs对齐: goSize仅FULLMESH排布
+        // 与kernel侧LoadArgs对齐: goSize仅含本地拷贝的kernel排布
         if (kernelWithMyRank_[i]) {
             for (auto val : xnMaxTransportGoSize) {
                 taskArgs.push_back(val);
@@ -347,10 +379,25 @@ HcclResult CcuTempAlltoAllVMesh1D2Die::FastLaunch(const OpParam& param, const Te
     Mesh2DieCacheCtx cacheCtx;
     CHK_RET(LoadCacheCtx(param, cacheCtx));
     dieSplitRatio_ = cacheCtx.dieSplitRatio;
+    // 恢复槽位语义(本模板为固定3槽: FULLMESH本地拷贝+CLOS_MAJOR/CLOS_MINOR,
+    // 无按拓扑重算; 缓存仅为跨实例一致)
+    kernelWithMyRank_ = cacheCtx.kernelWithMyRank;
+    kernelType_ = cacheCtx.kernelType;
+    // 切分对齐粒度: send/recv类型大小的较大值
+    splitAlignUnit_ = std::max(
+        DATATYPE_SIZE_TABLE[param.all2AllVDataDes.sendType], DATATYPE_SIZE_TABLE[param.all2AllVDataDes.recvType]);
+    splitAlignUnit_ = std::max<uint64_t>(splitAlignUnit_, 1);
 
     HcclDataType dataType = param.all2AllVDataDes.sendType;
     uint64_t dataTypeSize = HCCL_SIZE_TABLE[dataType];
-    uint32_t rankSize = static_cast<uint32_t>(param.varMemSize / (ALL_TO_ALL_V_VECTOR_NUM * sizeof(u64)));
+    // rankSize取各kernel分组并集(权威缓存), 不能从varMemSize反推: VC+对称内存时varMemSize
+    // 含第5向量(对端rdispls, 见all_to_all_v.cc申请与ParseAlltoAllVarData的max校验),
+    // 按固定向量数反推会算错(4向量得1.25倍, 5向量在无对称内存的VC下得0.8倍)
+    std::set<u32> allRanks;
+    for (uint32_t i = 0; i < kernelCount; i++) {
+        allRanks.insert(cacheCtx.rankGroup[i].begin(), cacheCtx.rankGroup[i].end());
+    }
+    uint32_t rankSize = static_cast<uint32_t>(allRanks.size());
     CHK_PRT_RET(
         rankSize == 0,
         HCCL_ERROR("[CcuTempAlltoAllVMesh1D2Die][FastLaunch] rankSize is 0, varMemSize[%llu]", param.varMemSize),
@@ -405,7 +452,7 @@ HcclResult CcuTempAlltoAllVMesh1D2Die::FastLaunch(const OpParam& param, const Te
         taskArgs.push_back(inputAddr);
         taskArgs.push_back(outputAddr);
         taskArgs.push_back(token);
-        // 与kernel侧LoadArgs对齐: goSize仅FULLMESH(withMyRank=true)排布
+        // 与kernel侧LoadArgs对齐: goSize仅含本地拷贝的kernel(withMyRank=true)排布
         bool withMyRank = kernelWithMyRank_[i];
         if (withMyRank) {
             for (uint32_t j = 0; j < CACHED_GO_SIZE_NUM; j++) {
@@ -420,9 +467,10 @@ HcclResult CcuTempAlltoAllVMesh1D2Die::FastLaunch(const OpParam& param, const Te
 
             if (cacheCtx.is2Plus6 && cacheCtx.closPeers.count(peerId) > 0) {
                 uint64_t recvLength = sendRecvInfo.recvLength[peerId];
-                uint64_t majorSendSize = static_cast<uint64_t>(sendSize * dieSplitRatio_);
+                // 按端口带宽比切分per-peer数据, 元素粒度对齐
+                uint64_t majorSendSize = CalcMajorSliceSize(sendSize);
                 uint64_t minorSendSize = sendSize - majorSendSize;
-                uint64_t majorRecvSize = static_cast<uint64_t>(recvLength * dieSplitRatio_);
+                uint64_t majorRecvSize = CalcMajorSliceSize(recvLength);
                 uint64_t minorRecvSize = recvLength - majorRecvSize;
                 if (kernelType_[i] == KERNEL_CLOS_MAJOR) {
                     sendOffset += minorSendSize;

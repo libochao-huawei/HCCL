@@ -45,6 +45,7 @@ public:
 
 private:
     uint32_t mySubCommRank_ = 0;
+    uint32_t kernelCount_ = 1; // 双die分组时为2(每die一个kernel), 其余为1(原单kernel语义)
 };
 
 } // namespace ops_hccl

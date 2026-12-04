@@ -1,23 +1,25 @@
 /**
  * Copyright (c) 2025 Huawei Technologies Co., Ltd.
- * This program is free software, you can redistribute it and/or modify it under the terms and conditions of
- * CANN Open Software License Agreement Version 2.0 (the "License").
- * Please refer to the License for details. You may not use this file except in compliance with the License.
- * THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
- * INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
- * See LICENSE in the root of the software repository for the full text of the License.
+ * This program is free software, you can redistribute it and/or modify it under
+ * the terms and conditions of CANN Open Software License Agreement Version 2.0
+ * (the "License"). Please refer to the License for details. You may not use
+ * this file except in compliance with the License. THIS SOFTWARE IS PROVIDED ON
+ * AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+ * INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS
+ * FOR A PARTICULAR PURPOSE. See LICENSE in the root of the software repository
+ * for the full text of the License.
  */
 
-#include "template_utils.h"
 #include "ins_all_to_all_v_sole_executor.h"
 #include "alg_attrs_registry.h"
 #include "auto_selector_base.h"
+#include "template_utils.h"
 #ifndef AICPU_COMPILE
 #if !defined(HCCL_CANN_COMPAT_850)
-#include "ccu_temp_all_to_all_v_mesh_1D.h"
-#include "ccu_temp_all_to_all_v_mesh2die.h"
-#include "ccu_temp_all_to_all_v_mesh_1D_multi_jetty.h"
 #include "ccu_temp_all_to_all_v_mesh1d_2Die.h"
+#include "ccu_temp_all_to_all_v_mesh2die.h"
+#include "ccu_temp_all_to_all_v_mesh_1D.h"
+#include "ccu_temp_all_to_all_v_mesh_1D_multi_jetty.h"
 #endif // CANN_VERSION_NUM >= CANN_VERSION(9, 0, 0)
 #endif
 
@@ -30,7 +32,8 @@
 #include "auto_selector_base.h"
 
 namespace ops_hccl {
-// 与 alltoallv_auto_selector.cc 保持一致：4P 且 mesh 数等于 clos 数时走并发算法的卡数上限
+// 与 alltoallv_auto_selector.cc 保持一致：4P 且 mesh 数等于 clos
+// 数时走并发算法的卡数上限
 constexpr uint32_t CONCURRENT_RANK_LIMIT = 4;
 
 template <typename AlgTopoMatch, typename InsAlgTemplate>
@@ -56,8 +59,9 @@ HcclResult InsAlltoAllVSoleExecutor<AlgTopoMatch, InsAlgTemplate>::InitCommInfo(
     dataTypeSize_ = HCCL_SIZE_TABLE[dataType_];
 
     HCCL_INFO(
-        "[InsAlltoAllVSoleExecutor][InitCommInfo] myRank [%u], rankSize [%u], devType [%u], dataType_ [%u]", myRank_,
-        rankSize_, devType_, dataType_);
+        "[InsAlltoAllVSoleExecutor][InitCommInfo] myRank [%u], rankSize "
+        "[%u], devType [%u], dataType_ [%u]",
+        myRank_, rankSize_, devType_, dataType_);
     return HCCL_SUCCESS;
 }
 
@@ -112,7 +116,8 @@ HcclResult InsAlltoAllVSoleExecutor<AlgTopoMatch, InsAlgTemplate>::Orchestrate(
     CHK_PRT_RET(
         ret != HCCL_SUCCESS,
         HCCL_ERROR(
-            "[InsAlltoAllVSoleExecutor][Orchestrate]errNo[0x%016llx] All to All executor kernel run failed",
+            "[InsAlltoAllVSoleExecutor][Orchestrate]errNo[0x%"
+            "016llx] All to All executor kernel run failed",
             HCCL_ERROR_CODE(ret)),
         ret);
     return HCCL_SUCCESS;
@@ -183,7 +188,9 @@ HcclResult InsAlltoAllVSoleExecutor<AlgTopoMatch, InsAlgTemplate>::FastLaunchSav
         return HCCL_SUCCESS;
     }
     HCCL_INFO(
-        "[InsAlltoAllVSoleExecutor][HcclEngineCtxCreate] threadNum[%u], ccuKernelNum[%u]", threadNum, ccuKernelNum);
+        "[InsAlltoAllVSoleExecutor][HcclEngineCtxCreate] threadNum[%u], "
+        "ccuKernelNum[%u]",
+        threadNum, ccuKernelNum);
 
     u64 size = CcuFastLaunchCtx::GetCtxSize(threadNum, ccuKernelNum);
     // 申请ctx
@@ -254,7 +261,10 @@ std::vector<CostModelParam> InsAlltoAllVSoleExecutor<AlgTopoMatch, InsAlgTemplat
     const AlgAttrs* attrs = nullptr;
 #endif
     if (attrs == nullptr) {
-        HCCL_WARNING("[InsAlltoAllVSoleExecutor][CalcCostCoeff] algName=%s attrs not found, skip.", algName);
+        HCCL_WARNING(
+            "[InsAlltoAllVSoleExecutor][CalcCostCoeff] algName=%s attrs "
+            "not found, skip.",
+            algName);
         return {};
     }
     // AllToAllV和AllToAllVC获取不到其他rank间的通信量，不实现costmodel
@@ -349,14 +359,36 @@ REGISTER_EXEC_V2(
     CcuTempAlltoAllVMesh1D2Die);
 REGISTER_ALG_ATTRS(
     CcuSchedAllToAllVSoleMeshMultiLink, topo.maxSupportRankSize = A2AV_CCU_MAX_RANK_SIZE;
-    topo.supportLevel0Topos = LEVEL0_TOPO_MESH_1D | LEVEL0_TOPO_MESH_1D_CLOS; topo.minTopoLevelNum = TOPO_LEVEL_NUM_2;
-    topo.maxTopoLevelNum = TOPO_LEVEL_NUM_2;
-    // 硬前提(强制指定/tuner均不可绕过): UBX机型(350L)由MultiJetty家族承接, 本算法排除
-    // (机型为拓扑属性, 归硬检查, 与非V版 CcuSchedAllToAllSoleMeshMultiLink 同口径);
-    // 链路形态与rank让位窗口(大rank场景由本算法承接);
-    // rank上限与注册属性 maxSupportRankSize 重复, 不在谓词内重复
+    topo.supportLevel0Topos = LEVEL0_TOPO_MESH_1D | LEVEL0_TOPO_MESH_1D_CLOS | LEVEL0_TOPO_CLOS;
+    topo.minTopoLevelNum = 1; topo.maxTopoLevelNum = TOPO_LEVEL_NUM_2; op.isSupportInplace = false;
     topo.topoPrecondCheck = [](const TopoInfoWithNetLayerDetails* t) -> bool {
-        return !t->isUBX && !t->level2UbRtp && t->level0Topo != Level0Shape::CLOS
+        // 硬前提(强制指定/tuner均不可绕过): 纯CLOS level0(960 POD CLOS双平面)layer0为
+        // POD级单实例交换网时topoLevelNums可为1, 两die均有CLOS链路可达全部对端, 允许
+        // 单层; MESH_1D必须两层拓扑(单层mesh如1dpod64单board内8p, 无跨board对端,
+        // CLOS槽位无链路, 不支持);
+        // 上游daa50f8a口径合并: UBX机型(350L)由MultiJetty家族承接本算法排除(机型为
+        // 拓扑属性归硬检查, 与非V版同口径); level2UbRtp排除; rank让位窗口(大rank场景
+        // 由本算法承接); rank上限与maxSupportRankSize重复不在谓词内重复
+        if (t->level0Topo == Level0Shape::CLOS) {
+            return !t->isUBX && !t->level2UbRtp && t->userRankSize > A2AV_CCU_RANK_THRESHOLD;
+        }
+        return !t->isUBX && !t->level2UbRtp && t->topoLevelNums >= TOPO_LEVEL_NUM_2
+               && t->userRankSize > A2AV_CCU_RANK_THRESHOLD;
+    };);
+REGISTER_EXEC_V2(
+    HcclCMDType::HCCL_CMD_ALLTOALLVC, CcuSchedAllToAllVCSoleMeshMultiLink, InsAlltoAllVSoleExecutor, TopoMatchOneLevel,
+    CcuTempAlltoAllVMesh1D2Die);
+REGISTER_ALG_ATTRS(
+    CcuSchedAllToAllVCSoleMeshMultiLink, topo.maxSupportRankSize = A2AV_CCU_MAX_RANK_SIZE;
+    topo.supportLevel0Topos = LEVEL0_TOPO_MESH_1D | LEVEL0_TOPO_MESH_1D_CLOS | LEVEL0_TOPO_CLOS;
+    topo.minTopoLevelNum = 1; topo.maxTopoLevelNum = TOPO_LEVEL_NUM_2; op.isSupportInplace = false;
+    topo.topoPrecondCheck = [](const TopoInfoWithNetLayerDetails* t) -> bool {
+        // 硬前提(同A2AV, 含上游daa50f8a迁移口径): CLOS level0允许单层; 其余形态要求
+        // 两层拓扑; UBX/level2UbRtp排除, rank让位窗口(大rank场景由本算法承接)
+        if (t->level0Topo == Level0Shape::CLOS) {
+            return !t->isUBX && !t->level2UbRtp && t->userRankSize > A2AV_CCU_RANK_THRESHOLD;
+        }
+        return !t->isUBX && !t->level2UbRtp && t->topoLevelNums >= TOPO_LEVEL_NUM_2
                && t->userRankSize > A2AV_CCU_RANK_THRESHOLD;
     };);
 REGISTER_EXEC_V2(
