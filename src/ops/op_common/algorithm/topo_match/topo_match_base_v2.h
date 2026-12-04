@@ -68,6 +68,19 @@ inline bool IsAicpuRailTopology(const TopoInfoWithNetLayerDetails* topoInfo)
     return ResolveAicpuRailNetLayer(topoInfo) != INVALID_UINT;
 }
 
+// L0（server 内 rank 数）对称性判定，三级算法不支持非对称：executor 注册 attrs 挂此
+// 函数，使点名在不支持拓扑上回退而非运行期报错。仅当最底层为有效 1DMESH 层（对齐锚点
+// 选择口径）时判定，锚点可能在更高层的组网保守放行交 matcher 裁决。
+inline bool IsLevel0Symmetric(const TopoInfoWithNetLayerDetails* topoInfo)
+{
+    const auto& levels = topoInfo->physicalLevels;
+    if (levels.empty() || !levels[0].hasTopoInst || levels[0].topoType != COMM_TOPO_1DMESH
+        || levels[0].instSizeListByLayer.empty()) {
+        return true;
+    }
+    return IsInstListSymmetric(levels[0].instSizeListByLayer);
+}
+
 // 判断算法是否属于 Mesh 类
 bool IsMeshAlgo(AlgoType algo);
 

@@ -47,7 +47,7 @@ TEST(ScatterRhdRegistrationTest, AicpuRhdAttrsRegisteredFromProduction)
     EXPECT_EQ(a2->topo.minTopoLevelNum, 1u);
     EXPECT_EQ(a2->topo.maxTopoLevelNum, 3u);
     EXPECT_EQ(a2->topo.supportLevel0Topos, LEVEL0_TOPO_MESH_1D);
-    EXPECT_TRUE(a2->topo.isSupportLevel1Nhr); // Level1Nhr（GCD=1）拓扑准入开关（本PR核心位）
+    EXPECT_FALSE(a2->topo.isSupportLevel1Nhr); // d0=1 不支持：Level1Nhr 检查拒绝，点名走回退
     ASSERT_NE(a2->topo.topoCustomCheck, nullptr);
     EXPECT_FALSE(a2->topo.topoCustomCheck(nullptr)); // preferred-only：软策略恒过滤
     EXPECT_EQ(a2->op.opCustomCheck, nullptr);        // 二级形态无 4GB 数据量门槛

@@ -456,7 +456,7 @@ REGISTER_EXEC_V2_MULTI(
     TopoMatchThreeLevel, AicpuTempScatterMesh1DZAxisDetour, InsTempScatterRHD, InsTempScatterRhdDpuInterNode);
 REGISTER_ALG_ATTRS(
     DpuScatterSequenceMeshConcurRHDRHD, topo.isHostDpuOnly = true; topo.supportLevel0Topos = LEVEL0_TOPO_MESH_1D;
-    topo.topoCustomCheck = [](const TopoInfoWithNetLayerDetails*) -> bool {
+    topo.topoPrecondCheck = IsLevel0Symmetric; topo.topoCustomCheck = [](const TopoInfoWithNetLayerDetails*) -> bool {
         return false;
     };);
 

@@ -678,20 +678,15 @@ REGISTER_ALG_ATTRS(AicpuScatterSequenceMeshNHR, topo.minTopoLevelNum = TOPO_LEVE
 
 // Scatter RHD（AICPU 家族，preferred-only）：L0 绕路 + L1/L2 设备侧 RHD 模板。
 // topoCustomCheck 恒 false：未配置 HCCL_ALGO 时被默认选路（软策略）过滤，显式配置后软策略
-// 检查让位（needSoftPolicyCheck=false）、准入交由 min/maxTopoLevelNum 硬 attrs 完成；
-// CalcCostCoeff 固定占位非空（空系数会使算法在 cost 表注册阶段被跳过，显式配置也无法选中）。
-// 二级无 4GB 数据量门槛（区别于 NHR 二级：preferred-only 用户点名即用）。
+// 检查让位（needSoftPolicyCheck=false）。CalcCostCoeff 固定占位非空（空系数会使算法在
+// cost 表注册阶段被跳过，显式配置也无法选中）。二级无 4GB 数据量门槛（区别于 NHR 二级：
+// preferred-only 用户点名即用）。GCD=1（即 d0=1）拓扑不支持：不声明 isSupportLevel1Nhr，
+// Level1Nhr 检查直接拒绝、点名走回退；Dpu 二级（HOSTCPU 引擎）d0=1 真支持。
 REGISTER_EXEC_V2_MULTI(
     HcclCMDType::HCCL_CMD_SCATTER, AicpuScatterSequenceMeshConcurRHD, ScatterSequenceAicpu3LevelExecutor,
     TopoMatchTwoLevel, AicpuTempScatterMesh1DZAxisDetour, InsTempScatterRHD, InsTempScatterRHD);
 REGISTER_ALG_ATTRS(
     AicpuScatterSequenceMeshConcurRHD, topo.supportLevel0Topos = LEVEL0_TOPO_MESH_1D;
-    // Level1Nhr flag 放行（attrs 层不走一刀切，移交 matcher 裁决）：Level0 GCD=1（对称
-    // 每 server 单卡，或非对称混合尺寸如 [1,2]）均置位；两条 GCD=1 路径对非 HOSTCPU 引擎
-    // 均被 TopoMatchTwoLevel 拒（对称 d0=1 走引擎门、非对称走 CalcLevel0Dim GCD 打平门）——
-    // 本变体实际兑现范围=Level1Nhr=false（GCD>=2）拓扑，Level1Nhr=true 拓扑的净效果仅是
-    // 出局位置后移至 CalcCostCoeff skip（软回退不挂作业）
-    topo.isSupportLevel1Nhr = true;
     topo.topoCustomCheck = [](const TopoInfoWithNetLayerDetails*) -> bool {
         return false;
     };);
@@ -701,7 +696,7 @@ REGISTER_EXEC_V2_MULTI(
     TopoMatchThreeLevel, AicpuTempScatterMesh1DZAxisDetour, InsTempScatterRHD, InsTempScatterRHD);
 REGISTER_ALG_ATTRS(
     AicpuScatterSequenceMeshConcurRHDRHD, topo.supportLevel0Topos = LEVEL0_TOPO_MESH_1D;
-    topo.topoCustomCheck = [](const TopoInfoWithNetLayerDetails*) -> bool {
+    topo.topoPrecondCheck = IsLevel0Symmetric; topo.topoCustomCheck = [](const TopoInfoWithNetLayerDetails*) -> bool {
         return false;
     };);
 } // namespace ops_hccl

@@ -265,3 +265,31 @@ TEST_F(ST_SCATTER_RHD_DPU_TEST, st_scatter_rhd_dpu_2level_2x4x1_root5_int32_smal
     RunScatterTest(5, topoMeta, 100, HcclDataType::HCCL_DATA_TYPE_INT32);
     ExpectAlgoHit("DpuScatterSequenceMeshConcurRHD");
 }
+
+// 三级 RHD 显式点名遇 L0 非对称（[2,4] 混合 server 尺寸）→ 选路期拒绝 → 回退自动
+// 选路，用例不挂（钉住"配错回退而非运行期报错"）；对称三级不受影响（对照 2x6x2）
+TEST_F(ST_SCATTER_RHD_DPU_TEST, st_scatter_rhd_dpu_3level_l0asym_24x2_fallback_int32_small_data)
+{
+    // 2 pod × [2,4] server（非对称）× 12 rank，三层拓扑
+    TopoMeta topoMeta{{{{0, 1}, {0, 1, 2, 3}}, {{0, 1}, {0, 1, 2, 3}}}};
+    setenv("HCCL_ALGO", "scatter:sequence{level0=meshconcur,level1=rhd,level2=rhd}", 1);
+    RunScatterTest(0, topoMeta, 100, HcclDataType::HCCL_DATA_TYPE_INT32);
+    // 回退自证：三级 RHD 未被选中
+    EXPECT_TRUE(strstr(GetSelectedAlgoLog(), "RHDRHD") == nullptr)
+        << "3level RHD should be rejected by L0-asym precond and fall back, actual: [" << GetSelectedAlgoLog() << "]";
+}
+
+// Aicpu 二级 RHD 显式点名遇 d0=1（4x1，GCD=1）→ Level1Nhr 检查拒绝 → 回退自动选路
+// （非 HOSTCPU 引擎不吃 d0=1；DPU 二级 HOSTCPU 豁免不受影响）
+TEST_F(ST_SCATTER_RHD_DPU_TEST, st_scatter_rhd_aicpu_2level_4x1_fallback_int32_small_data)
+{
+    TopoMeta topoMeta;
+    GenTopoMeta(topoMeta, 1, 4, 1);
+    setenv("ENABLE_HOSTDPU_FOR_LLT", "0", 1); // AICPU 形态：点名链解析到 Aicpu 变体
+    setenv("HCCL_ALGO", "scatter:sequence{level0=meshconcur,level1=rhd}", 1);
+    RunScatterTest(0, topoMeta, 100, HcclDataType::HCCL_DATA_TYPE_INT32);
+    // 回退自证：aicpu 二级 RHD 未被选中
+    EXPECT_TRUE(strstr(GetSelectedAlgoLog(), "AicpuScatterSequenceMeshConcurRHD") == nullptr)
+        << "aicpu 2level RHD should be rejected by GCD=1 precond and fall back, actual: [" << GetSelectedAlgoLog()
+        << "]";
+}
