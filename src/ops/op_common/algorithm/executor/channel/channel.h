@@ -48,6 +48,11 @@ HcclResult CalcChannelRequestNhr(
 HcclResult CalcChannelRequestNhrHighestHostRoce(
     HcclComm comm, const OpParam& param, const TopoInfoWithNetLayerDetails* topoInfo,
     const std::vector<std::vector<u32>>& subcommInfo, std::vector<HcclChannelDesc>& channels);
+// RHD 精确建链：对端集取 CalcRhdConnectRanks 全 root 并集（与运行时同源口径），
+// 2 幂退化时与 NHR ±2^k 连接集一致（建链请求逐字节等同）
+HcclResult CalcChannelRequestRhdHighestHostRoce(
+    HcclComm comm, const OpParam& param, const TopoInfoWithNetLayerDetails* topoInfo,
+    const std::vector<std::vector<u32>>& subcommInfo, std::vector<HcclChannelDesc>& channels);
 HcclResult CalcChannelRequestMesh2D(
     HcclComm comm, const OpParam& param, const TopoInfoWithNetLayerDetails* topoInfo,
     const std::vector<std::vector<u32>>& subcommInfo, std::vector<HcclChannelDesc>& channels);

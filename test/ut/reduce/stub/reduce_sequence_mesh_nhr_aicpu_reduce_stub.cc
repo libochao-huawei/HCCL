@@ -776,6 +776,45 @@ HcclResult CalcChannelRequestMesh1DHighestHostRoce(
     return HCCL_SUCCESS;
 }
 
+// RHD 设备模板 CalcRes 补齐建链对端时调用（真实实现位于未链接进本 UT 的 channel.cc），
+// 口径对齐真实实现：成功返回并清空入参向量（补齐循环零命中）。
+HcclResult CreateChannelRequestByRankId(
+    HcclComm comm, const OpParam& param, u32 myRank, u32 remoteRank, std::vector<HcclChannelDesc>& channels,
+    u32 channelRepeatNum)
+{
+    (void)comm;
+    (void)param;
+    (void)myRank;
+    (void)remoteRank;
+    (void)channelRepeatNum;
+    channels.clear();
+    return HCCL_SUCCESS;
+}
+
+// Fix B 引入的 RHD 建链对端全集计算（真实实现在未链接进本 UT 的 template_utils.cc），
+// 空集口径：补齐循环零命中，模板行为与补齐路径未启用一致。
+HcclResult CalcRhdConnectRanks(u32 rankSize, u32 myAlgRank, std::set<u32>& connectRanks)
+{
+    (void)rankSize;
+    (void)myAlgRank;
+    connectRanks.clear();
+    return HCCL_SUCCESS;
+}
+
+// RHD DPU inter 模板 CalcRes 调用的 RHD 精确口径建链（真实实现在未链接进本 UT 的
+// channel.cc；上方 Mesh1D 桩保留：本目标编入的 AllGatherRHD DPU 模板仍在调用）
+HcclResult CalcChannelRequestRhdHighestHostRoce(
+    HcclComm comm, const OpParam& param, const TopoInfoWithNetLayerDetails* topoInfo,
+    const std::vector<std::vector<u32>>& subcommInfo, std::vector<HcclChannelDesc>& channels)
+{
+    (void)comm;
+    (void)param;
+    (void)topoInfo;
+    (void)subcommInfo;
+    channels.clear();
+    return HCCL_SUCCESS;
+}
+
 InsAlgTemplateRegistry& InsAlgTemplateRegistry::Instance()
 {
     static InsAlgTemplateRegistry instance;

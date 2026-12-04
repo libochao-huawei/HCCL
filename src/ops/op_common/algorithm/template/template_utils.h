@@ -17,6 +17,7 @@
 #include <string>
 #include <sstream>
 #include <list>
+#include <set>
 #include <cmath>
 #include <algorithm>
 #include "alg_param.h"
@@ -687,6 +688,13 @@ HcclResult GenRhdAllGatherSteps(const RhdPart1Info& info, std::vector<RhdStepInf
 enum class RhdSegMode : u8 { SHARE, FULL };
 HcclResult GenRhdPrePostSteps(
     const RhdPart1Info& info, RhdStepInfo& pre, RhdStepInfo& post, RhdSegMode preSegMode, RhdSegMode postSegMode);
+
+// RHD 二级/三级（非 root 算子族：RS/AG/AR/Reduce 复用）建链对端全集（全 root 并集）：
+// = PRE/POST 配对对端（t↔t+r）∪ MAIN 各步承载对端（phys(v⊕dist)，配对槽两侧并取）。
+// 通道建立为双侧握手，全 root 并集按构造对称；运行时（root=INVALID）对端集为其子集。
+// 2^N 时退化为 ±2^k（与 NHR 连接集一致）；调用方以既有建链结果为底，仅对集外对端补齐
+// （InsTempScatterRHD 先例），补齐循环零命中时行为零变化。
+HcclResult CalcRhdConnectRanks(u32 rankSize, u32 myAlgRank, std::set<u32>& connectRanks);
 
 // ---- 支撑辅助 ----
 // σ：algRank → 自身份额槽位；越界返回 INVALID_VALUE_RANKID

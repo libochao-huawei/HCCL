@@ -69,9 +69,12 @@ private:
     HcclResult SingleRankCopy(const std::vector<ThreadHandle>& threads, u64 rpt);
     HcclResult LocalDataCopy(const std::vector<ThreadHandle>& threads, u32 channelIdx); // p 槽全量镜像（σ 布局）
     HcclResult RunPre(const std::vector<ThreadHandle>& threads, u32 channelIdx);        // 前处理（仅非 2 幂）
-    HcclResult RunMain(const std::vector<ThreadHandle>& threads, u32 channelIdx);       // 主体（合并发送）
+    HcclResult RunMainStep(const std::vector<ThreadHandle>& threads, u32 channelIdx, u32 stepIdx); // 主体单步
     HcclResult RunPost(const std::vector<ThreadHandle>& threads, u32 channelIdx);       // 后处理（仅非 2 幂）
     HcclResult PostLocalCopy(const std::vector<ThreadHandle>& threads, u32 channelIdx); // 份额槽终态回搬
+    // 交换相位跨线程屏障（Sub→Main→Sub；threadNum==1 时空操作）：入向写完成通知只在
+    // 「持有该对端通道」的线程上等待，后续相位/步在其它通道线程上读写同一区段
+    HcclResult BarrierInterThreads(const std::vector<ThreadHandle>& threads);
     u64 RptScratchBase(u64 rpt) const;
     // σ unit 变长前缀偏移（[检视预留 AllReduce 复用] tailSize != sliceSize 时末 unit 更大）；
     // 均匀退化（tailSize == sliceSize）时 unitOffsets_[u] == u*sliceSize，与原行为逐字节一致

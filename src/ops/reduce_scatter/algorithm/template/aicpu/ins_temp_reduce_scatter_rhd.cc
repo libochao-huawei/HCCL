@@ -9,6 +9,7 @@
  */
 
 #include "ins_temp_reduce_scatter_rhd.h"
+#include <set>
 
 namespace ops_hccl {
 
@@ -50,6 +51,44 @@ HcclResult InsTempReduceScatterRHD::CalcRes(
             if (channel.channelProtocol != CommProtocol::COMM_PROTOCOL_ROCE) {
                 channels.push_back(channel);
             }
+        }
+    }
+    // RHD 非 2 幂补齐（InsTempScatterRHD 先例）：物理对端经 v→phys 平移会落在 ±2^k 之外（PRE/POST
+    // 配对 ±r 与 MAIN 跨界对端），RunPre/RunMain/RunPost 查链报 "link missing" 并致算子失败；
+    // 用 CalcRhdConnectRanks（与运行时同源口径）补齐缺失对端。2^N 时补齐循环零命中、行为零变化。
+    // 非 UBX 分支沿用本模板"过滤 ROCE"口径，补齐通道同滤；UBX 分支不加滤（对齐原分支口径）。
+    u32 myAlgIdxRes = 0;
+    CHK_RET(GetAlgRank(myRank_, subCommRanks_[0], myAlgIdxRes));
+    std::set<u32> connectRanks;
+    CHK_RET(CalcRhdConnectRanks(subCommRanks_[0].size(), myAlgIdxRes, connectRanks));
+    for (u32 peerAlgRank : connectRanks) {
+        const u32 remoteRank = subCommRanks_[0].at(peerAlgRank);
+        bool covered = false;
+        for (const auto& desc : channels) {
+            if (desc.remoteRank == remoteRank) {
+                covered = true;
+                break;
+            }
+        }
+        if (covered) {
+            continue;
+        }
+        // CreateChannelRequestByRankId 会 clear 入参向量——经临时向量转接后并入
+        std::vector<HcclChannelDesc> peerChannels;
+        CHK_RET(CreateChannelRequestByRankId(comm, param, myRank_, remoteRank, peerChannels));
+        u32 appendedNum = 0;
+        for (const auto& desc : peerChannels) {
+            if (!isUBX && desc.channelProtocol == CommProtocol::COMM_PROTOCOL_ROCE) {
+                continue; // 与非 UBX 主路径同口径：设备链路模板过滤 ROCE
+            }
+            channels.push_back(desc);
+            appendedNum++;
+        }
+        if (appendedNum > 0) {
+            HCCL_INFO(
+                "[InsTempReduceScatterRHD][CalcRes] myRank[%u] append %u channel(s) to remoteRank[%u] "
+                "(outside NHR +/-2^k set).",
+                myRank_, appendedNum, remoteRank);
         }
     }
     resourceRequest.channels.push_back(channels);
@@ -213,9 +252,16 @@ HcclResult InsTempReduceScatterRHD::KernelRun(
     for (u32 channelIdx = 0; channelIdx < channelsPerRank_; channelIdx++) {
         CHK_RET(RunPre(templateResource.threads, channelIdx));
     }
-    // 阶段三：主体折半（代表 + block；每步每对端单条连续大块，步内归约 DMA 侧完成，无 barrier）
-    for (u32 channelIdx = 0; channelIdx < channelsPerRank_; channelIdx++) {
-        CHK_RET(RunMain(templateResource.threads, channelIdx));
+    // PRE 入向写只在配对通道线程上等待，MAIN 跨通道读写同区段，多通道需屏障定序
+    CHK_RET(BarrierInterThreads(templateResource.threads));
+    // 阶段三：主体折半（代表 + block；每步每对端单条连续大块，步内归约 DMA 侧完成）。
+    // 多通道步间屏障：入向写完成通知只在对端通道所在线程等待，步间跨线程读写同区段需
+    // 定序；末步屏障兼承 MAIN→POST。单通道退化为空操作（同队列定序既有口径）
+    for (size_t stepIdx = 0; stepIdx < rsSteps_.size(); ++stepIdx) {
+        for (u32 channelIdx = 0; channelIdx < channelsPerRank_; channelIdx++) {
+            CHK_RET(RunMainStep(templateResource.threads, channelIdx, static_cast<u32>(stepIdx)));
+        }
+        CHK_RET(BarrierInterThreads(templateResource.threads));
     }
     // 阶段四：后处理（仅非 2 幂：代表把被合并方份额槽终态整块写回）。rhdSkipPost 置位时跳过
     // POST 交换（Reduce/AllReduce 复用 RS 相位：被合并方结果由上层算子后续相位承担，POST 交换为
@@ -228,6 +274,9 @@ HcclResult InsTempReduceScatterRHD::KernelRun(
             CHK_RET(RunPost(templateResource.threads, channelIdx));
         }
     }
+    // POST→回搬屏障：入向写通知只在对端通道线程上等待，回搬跨全部线程读同份额槽，
+    // 多通道需定序（单通道空操作，与镜像→交换屏障同模式）
+    CHK_RET(BarrierInterThreads(templateResource.threads));
     // 阶段五：终态回搬（各 rank 从自己份额槽 σ(myAlgIdx) 回搬输出；skipPost 下被合并方槽内
     // 仍为自身贡献非终态，跳过回搬——结果由上层算子承担，代表/block 成员不受影响）
     const bool skipMergedCopy = tempAlgParams_.rhdSkipPost && part1Info_.inPart1 && !part1Info_.isRepresentative;
@@ -475,92 +524,105 @@ HcclResult InsTempReduceScatterRHD::RunPre(const std::vector<ThreadHandle>& thre
     return HcclResult::HCCL_SUCCESS;
 }
 
-HcclResult InsTempReduceScatterRHD::RunMain(const std::vector<ThreadHandle>& threads, u32 channelIdx)
+HcclResult InsTempReduceScatterRHD::RunMainStep(const std::vector<ThreadHandle>& threads, u32 channelIdx, u32 stepIdx)
 {
     // 被合并方退出主体（份额由代表代持，PRE 后只等 POST）
     if (part1Info_.inPart1 && !part1Info_.isRepresentative) {
         return HcclResult::HCCL_SUCCESS;
     }
     CHK_PRT_RET(
-        threads.empty(), HCCL_ERROR("[InsTempReduceScatterRHD][RunMain] empty threads"), HcclResult::HCCL_E_INTERNAL);
+        threads.empty(), HCCL_ERROR("[InsTempReduceScatterRHD][RunMainStep] empty threads"),
+        HcclResult::HCCL_E_INTERNAL);
     const u64 rptNum = std::max<u64>(1, tempAlgParams_.repeatNum);
+    const RhdStepInfo& step = rsSteps_.at(stepIdx);
 
     // 步 k：dist = P>>(k+1)、伙伴 = v ⊕ dist；tx/rx 各一条 DataSlice 覆盖整步区段（合并发送，
-    // COMMON-2），write-reduce 双向 RMW 对端同号槽；步间无 barrier（同队列定序 + ACK 链传先行步）
-    for (const auto& step : rsSteps_) {
-        const u32 peerAlgRank = RhdAlgRankOfVirtual(templateRankSize_, INVALID_VALUE_RANKID, step.peer);
-        CHK_PRT_RET(
-            peerAlgRank == INVALID_VALUE_RANKID,
-            HCCL_ERROR("[InsTempReduceScatterRHD][RunMain] peer virtualRank[%u] resolve failed.", step.peer),
-            HcclResult::HCCL_E_INTERNAL);
-        const u32 peerUserRank = subCommRanks_[0].at(peerAlgRank);
-        CHK_PRT_RET(
-            channels_.count(peerUserRank) == 0 || channelIdx >= channels_.at(peerUserRank).size(),
-            HCCL_ERROR(
-                "[InsTempReduceScatterRHD][RunMain] link missing: peer=%u channelIdx=%u", peerUserRank, channelIdx),
-            HcclResult::HCCL_E_INTERNAL);
-        const ChannelInfo& channel = channels_.at(peerUserRank).at(channelIdx);
+    // COMMON-2），write-reduce 双向 RMW 对端同号槽；步间屏障由 KernelRun 统一编排
+    const u32 peerAlgRank = RhdAlgRankOfVirtual(templateRankSize_, INVALID_VALUE_RANKID, step.peer);
+    CHK_PRT_RET(
+        peerAlgRank == INVALID_VALUE_RANKID,
+        HCCL_ERROR("[InsTempReduceScatterRHD][RunMainStep] peer virtualRank[%u] resolve failed.", step.peer),
+        HcclResult::HCCL_E_INTERNAL);
+    const u32 peerUserRank = subCommRanks_[0].at(peerAlgRank);
+    CHK_PRT_RET(
+        channels_.count(peerUserRank) == 0 || channelIdx >= channels_.at(peerUserRank).size(),
+        HCCL_ERROR(
+            "[InsTempReduceScatterRHD][RunMainStep] link missing: peer=%u channelIdx=%u", peerUserRank, channelIdx),
+        HcclResult::HCCL_E_INTERNAL);
+    const ChannelInfo& channel = channels_.at(peerUserRank).at(channelIdx);
 
-        const u64 txSlots = step.txSegEnd - step.txSegStart;
-        const u64 rxSlots = step.rxSegEnd - step.rxSegStart;
-        CHK_PRT_RET(
-            txSlots == 0 || rxSlots == 0,
-            HCCL_ERROR(
-                "[InsTempReduceScatterRHD][RunMain] empty seg: tx[%u,%u) rx[%u,%u).", step.txSegStart, step.txSegEnd,
-                step.rxSegStart, step.rxSegEnd),
-            HcclResult::HCCL_E_INTERNAL);
+    const u64 txSlots = step.txSegEnd - step.txSegStart;
+    const u64 rxSlots = step.rxSegEnd - step.rxSegStart;
+    CHK_PRT_RET(
+        txSlots == 0 || rxSlots == 0,
+        HCCL_ERROR(
+            "[InsTempReduceScatterRHD][RunMainStep] empty seg: tx[%u,%u) rx[%u,%u).", step.txSegStart, step.txSegEnd,
+            step.rxSegStart, step.rxSegEnd),
+        HcclResult::HCCL_E_INTERNAL);
 
-        HCCL_INFO(
-            "[InsTempReduceScatterRHD][RunMain] step[%u/%zu] peerV[%u] peerAlgRank[%u] peerUserRank[%u] "
-            "txSeg[%u,%u) rxSeg[%u,%u) channelIdx[%u]",
-            step.step + 1, rsSteps_.size(), step.peer, peerAlgRank, peerUserRank, step.txSegStart, step.txSegEnd,
-            step.rxSegStart, step.rxSegEnd, channelIdx);
+    HCCL_INFO(
+        "[InsTempReduceScatterRHD][RunMainStep] step[%u/%zu] peerV[%u] peerAlgRank[%u] peerUserRank[%u] "
+        "txSeg[%u,%u) rxSeg[%u,%u) channelIdx[%u]",
+        step.step + 1, rsSteps_.size(), step.peer, peerAlgRank, peerUserRank, step.txSegStart, step.txSegEnd,
+        step.rxSegStart, step.rxSegEnd, channelIdx);
 
-        void* localCclBuffAddr = tempAlgParams_.buffInfo.hcclBuff.addr;
-        void* remoteCclBuffAddr = channel.remoteCclMem.addr;
-        std::vector<DataSlice> txSrcSlices;
-        std::vector<DataSlice> txDstSlices;
-        std::vector<DataSlice> rxSrcSlices;
-        std::vector<DataSlice> rxDstSlices;
-        txSrcSlices.reserve(rptNum);
-        txDstSlices.reserve(rptNum);
-        rxSrcSlices.reserve(rptNum);
-        rxDstSlices.reserve(rptNum);
+    void* localCclBuffAddr = tempAlgParams_.buffInfo.hcclBuff.addr;
+    void* remoteCclBuffAddr = channel.remoteCclMem.addr;
+    std::vector<DataSlice> txSrcSlices;
+    std::vector<DataSlice> txDstSlices;
+    std::vector<DataSlice> rxSrcSlices;
+    std::vector<DataSlice> rxDstSlices;
+    txSrcSlices.reserve(rptNum);
+    txDstSlices.reserve(rptNum);
+    rxSrcSlices.reserve(rptNum);
+    rxDstSlices.reserve(rptNum);
 
-        for (u64 rpt = 0; rpt < rptNum; ++rpt) {
-            const u64 scratchBase = RptScratchBase(rpt);
-            // 合并发送核心（需求 5.1.2）：整步区段单条连续大块（单通道下一条大 slice 覆盖整段 =
-            // 1 条 WQE；多通道每通道一条连续子段），write 模式下 tx/rx 双端同号槽位对称
-            std::vector<DataSlice> txSrc;
-            std::vector<DataSlice> txDst;
-            std::vector<DataSlice> rxSrc;
-            std::vector<DataSlice> rxDst;
-            CHK_RET(BuildSegSlices(
-                localCclBuffAddr, scratchBase, step.txSegStart, static_cast<u32>(txSlots), channelIdx, txSrc));
-            CHK_RET(BuildSegSlices(
-                remoteCclBuffAddr, scratchBase, step.txSegStart, static_cast<u32>(txSlots), channelIdx, txDst));
-            CHK_RET(BuildSegSlices(
-                remoteCclBuffAddr, scratchBase, step.rxSegStart, static_cast<u32>(rxSlots), channelIdx, rxSrc));
-            CHK_RET(BuildSegSlices(
-                localCclBuffAddr, scratchBase, step.rxSegStart, static_cast<u32>(rxSlots), channelIdx, rxDst));
-            txSrcSlices.insert(txSrcSlices.end(), txSrc.begin(), txSrc.end());
-            txDstSlices.insert(txDstSlices.end(), txDst.begin(), txDst.end());
-            rxSrcSlices.insert(rxSrcSlices.end(), rxSrc.begin(), rxSrc.end());
-            rxDstSlices.insert(rxDstSlices.end(), rxDst.begin(), rxDst.end());
-        }
-
-        TxRxSlicesList sendRecvSlicesList({txSrcSlices, txDstSlices}, {rxSrcSlices, rxDstSlices});
-        TxRxChannels sendRecvChannels(channel, channel);
-        SendRecvReduceInfo sendRecvInfo(sendRecvChannels, sendRecvSlicesList, dataType_, reduceOp_);
-        CHK_PRT_RET(
-            SendRecvBatchWriteReduce(sendRecvInfo, threads[channelIdx]),
-            HCCL_ERROR(
-                "[InsTempReduceScatterRHD][RunMain] SendRecvBatchWriteReduce failed, peerUserRank[%u] "
-                "txSeg[%u,%u) channelIdx[%u]",
-                peerUserRank, step.txSegStart, step.txSegEnd, channelIdx),
-            HcclResult::HCCL_E_INTERNAL);
+    for (u64 rpt = 0; rpt < rptNum; ++rpt) {
+        const u64 scratchBase = RptScratchBase(rpt);
+        // 合并发送核心（需求 5.1.2）：整步区段单条连续大块（单通道下一条大 slice 覆盖整段 =
+        // 1 条 WQE；多通道每通道一条连续子段），write 模式下 tx/rx 双端同号槽位对称
+        std::vector<DataSlice> txSrc;
+        std::vector<DataSlice> txDst;
+        std::vector<DataSlice> rxSrc;
+        std::vector<DataSlice> rxDst;
+        CHK_RET(BuildSegSlices(
+            localCclBuffAddr, scratchBase, step.txSegStart, static_cast<u32>(txSlots), channelIdx, txSrc));
+        CHK_RET(BuildSegSlices(
+            remoteCclBuffAddr, scratchBase, step.txSegStart, static_cast<u32>(txSlots), channelIdx, txDst));
+        CHK_RET(BuildSegSlices(
+            remoteCclBuffAddr, scratchBase, step.rxSegStart, static_cast<u32>(rxSlots), channelIdx, rxSrc));
+        CHK_RET(BuildSegSlices(
+            localCclBuffAddr, scratchBase, step.rxSegStart, static_cast<u32>(rxSlots), channelIdx, rxDst));
+        txSrcSlices.insert(txSrcSlices.end(), txSrc.begin(), txSrc.end());
+        txDstSlices.insert(txDstSlices.end(), txDst.begin(), txDst.end());
+        rxSrcSlices.insert(rxSrcSlices.end(), rxSrc.begin(), rxSrc.end());
+        rxDstSlices.insert(rxDstSlices.end(), rxDst.begin(), rxDst.end());
     }
+
+    TxRxSlicesList sendRecvSlicesList({txSrcSlices, txDstSlices}, {rxSrcSlices, rxDstSlices});
+    TxRxChannels sendRecvChannels(channel, channel);
+    SendRecvReduceInfo sendRecvInfo(sendRecvChannels, sendRecvSlicesList, dataType_, reduceOp_);
+    CHK_PRT_RET(
+        SendRecvBatchWriteReduce(sendRecvInfo, threads[channelIdx]),
+        HCCL_ERROR(
+            "[InsTempReduceScatterRHD][RunMainStep] SendRecvBatchWriteReduce failed, peerUserRank[%u] "
+            "txSeg[%u,%u) channelIdx[%u]",
+            peerUserRank, step.txSegStart, step.txSegEnd, channelIdx),
+        HcclResult::HCCL_E_INTERNAL);
     return HcclResult::HCCL_SUCCESS;
+}
+
+HcclResult InsTempReduceScatterRHD::BarrierInterThreads(const std::vector<ThreadHandle>& threads)
+{
+    // 单通道（threadNum==1）无子线程，屏障退化为空操作，既有行为零差异
+    if (threadNum_ <= 1) {
+        return HcclResult::HCCL_SUCCESS;
+    }
+    std::vector<ThreadHandle> subThreads(threads.begin() + 1, threads.begin() + threadNum_);
+    GetNotifyIdxSubToMain(notifyIdxSubToMain_);
+    CHK_RET(PostSyncInterThreads(threads[0], subThreads, notifyIdxSubToMain_));
+    GetNotifyIdxMainToSub(notifyIdxMainToSub_);
+    return PreSyncInterThreads(threads[0], subThreads, notifyIdxMainToSub_);
 }
 
 HcclResult InsTempReduceScatterRHD::RunPost(const std::vector<ThreadHandle>& threads, u32 channelIdx)

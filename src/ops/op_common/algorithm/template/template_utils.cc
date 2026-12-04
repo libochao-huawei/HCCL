@@ -307,6 +307,40 @@ HcclResult GenRhdPrePostSteps(
     return HcclResult::HCCL_SUCCESS;
 }
 
+HcclResult CalcRhdConnectRanks(u32 rankSize, u32 myAlgRank, std::set<u32>& connectRanks)
+{
+    connectRanks.clear();
+    if (rankSize == 0 || myAlgRank >= rankSize) {
+        HCCL_ERROR("[RHD][CalcRhdConnectRanks] invalid params: rankSize[%u] myAlgRank[%u].", rankSize, myAlgRank);
+        return HcclResult::HCCL_E_PARA;
+    }
+    // 全 root 并集（对齐 InsTempScatterRHD 的 RhdCalcConnectRanks 口径）：配对槽的物理映射
+    // 依赖代表侧（root ∈ [r,2r) 取高侧、含 INVALID 在内其余取低侧），root ∈ [0,p) 恰好覆盖
+    // 全部组合；通道建立为双侧握手，全 root 并集按构造对称（配对槽两侧同进同出），单 root
+    // 精确集会因非代表 rank 的单向对端（其 MAIN 对端映射到代表侧 rank）卡死握手。
+    // 运行时（root=INVALID）对端集为并集的子集；每表 O(log p)、总 O(p·log p)，建链期一次性
+    for (u32 root = 0; root < rankSize; root++) {
+        RhdPart1Info info;
+        CHK_RET(CalcRhdPart1Info(rankSize, myAlgRank, root, info));
+        if (info.inPart1 && info.pairedAlgRank != INVALID_VALUE_RANKID) {
+            connectRanks.insert(info.pairedAlgRank);
+        }
+        std::vector<RhdStepInfo> steps;
+        CHK_RET(GenRhdReduceScatterSteps(info, steps));
+        for (const auto& step : steps) {
+            const u32 peerAlgRank = RhdAlgRankOfVirtual(rankSize, root, step.peer);
+            if (peerAlgRank != INVALID_VALUE_RANKID) {
+                connectRanks.insert(peerAlgRank);
+            }
+        }
+    }
+    connectRanks.erase(myAlgRank);
+    HCCL_DEBUG(
+        "[RHD][CalcRhdConnectRanks] rankSize[%u] myAlgRank[%u] connectRanks[%zu].", rankSize, myAlgRank,
+        connectRanks.size());
+    return HcclResult::HCCL_SUCCESS;
+}
+
 RhdSegBytes RhdSegToBytesUniform(u32 unitStart, u32 unitEnd, u64 sliceSize, u64 tailSize, u32 tailUnit)
 {
     RhdSegBytes bytes;

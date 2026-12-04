@@ -49,7 +49,7 @@ struct DpuStepCtxParam {
 // 按名分发重算步骤表并校验 → DpuBatchTransfer（STEP_SYNC → 单条大块写 + DATA_SIGNAL → Drain/Fence）
 // → HcommWaitResponse → LocalReduce → 完成屏障】→ 终态回搬（rpt 递减序）→ 回 batch。
 // 每步每对端 1 条 WQE（合并发送硬约束）；hostdpu 组网每对端 1 通道取 channels.at(peer)[0]；建链走
-// CalcChannelRequestNhrHighestHostRoce（只认 ROCE+HOST）。preferred-only：topoCustomCheck 恒 false +
+// CalcChannelRequestRhdHighestHostRoce（RHD 精确口径，只认 ROCE+HOST）。preferred-only：topoCustomCheck 恒 false +
 // 占位 cost 恒非空。绑定：二级 L1 / 三级 L2（Dpu 前缀，L0 均为 MeshConcur 绕路）；executor fill 提供
 // stride（device RHD 消费），allRank* 表由本模板在自身 KernelRun 入口自推导（inputSliceStride 口径），
 // 与共享 executor 的 NhrDpu L1 各管各口径、互不污染，均匀退化下两套逐字节等价。

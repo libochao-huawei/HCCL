@@ -143,6 +143,20 @@ HcclResult CalcChannelRequestNhrHighestHostRoce(
     return HCCL_SUCCESS;
 }
 
+// RHD DPU inter 模板（CANN >= 9.0 门控编入本目标）CalcRes 调用 RHD 精确口径建链，
+// 真实实现位于未链接进本 UT 的 channel.cc，此处保持与上方 Nhr 桩同口径的空桩。
+HcclResult CalcChannelRequestRhdHighestHostRoce(
+    HcclComm comm, const OpParam& param, const TopoInfoWithNetLayerDetails* topoInfo,
+    const std::vector<std::vector<u32>>& subcommInfo, std::vector<HcclChannelDesc>& channels)
+{
+    (void)comm;
+    (void)param;
+    (void)topoInfo;
+    (void)subcommInfo;
+    (void)channels;
+    return HCCL_SUCCESS;
+}
+
 // CalcCostCoeff 依赖的 cost_model.cc 未链接进本 UT，相关三路 cost 计算在本文件后部给出可观测的桩实现。
 // ValidateReduceScatterNhrParams 只做参数校验、无下发行为，这里保持空桩，
 // 与旧版 AICPU_COMPILE 编译期裁剪的链接语义一致。

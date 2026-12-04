@@ -896,6 +896,48 @@ HcclResult CalcChannelRequestNhrHighestHostRoce(
     return HCCL_SUCCESS;
 }
 
+HcclResult CalcChannelRequestRhdHighestHostRoce(
+    HcclComm comm, const OpParam& param, const TopoInfoWithNetLayerDetails* topoInfo,
+    const std::vector<std::vector<u32>>& subcommInfo, std::vector<HcclChannelDesc>& channels)
+{
+#ifndef AICPU_COMPILE
+    (void)param;
+    channels.clear();
+    CHK_PTR_NULL(topoInfo);
+    CHK_PRT_RET(
+        subcommInfo.empty() || subcommInfo[COMM_LEVEL0].empty(),
+        HCCL_ERROR("[CalcChannelRequestRhdHighestHostRoce] subcommInfo is empty."), HCCL_E_PARA);
+
+    const u32 myRank = topoInfo->userRank;
+    auto rankIt = std::find(subcommInfo[COMM_LEVEL0].begin(), subcommInfo[COMM_LEVEL0].end(), myRank);
+    CHK_PRT_RET(
+        rankIt == subcommInfo[COMM_LEVEL0].end(),
+        HCCL_ERROR("[CalcChannelRequestRhdHighestHostRoce] Rank [%u] is not in commInfo.", myRank),
+        HcclResult::HCCL_E_PARA);
+
+    const u32 localRank = std::distance(subcommInfo[COMM_LEVEL0].begin(), rankIt);
+    const u32 localRankSize = subcommInfo[COMM_LEVEL0].size();
+    // RHD 对端全集（全 root 并集，与运行时同源口径、按构造对称）：PRE/POST 配对 ∪ MAIN
+    // 各步对端。2 幂退化时为 ±2^k，与 NHR 连接集一致（建链请求逐字节等同原口径）
+    std::set<u32> connectRankIndexes;
+    CHK_RET(CalcRhdConnectRanks(localRankSize, localRank, connectRankIndexes));
+
+    std::vector<u32> remoteRanks;
+    remoteRanks.reserve(connectRankIndexes.size());
+    for (u32 rankIdx : connectRankIndexes) {
+        CHK_PRT_RET(
+            rankIdx >= localRankSize,
+            HCCL_ERROR(
+                "[CalcChannelRequestRhdHighestHostRoce] Invalid rank index [%u], rank size [%u].", rankIdx,
+                localRankSize),
+            HCCL_E_INTERNAL);
+        remoteRanks.push_back(subcommInfo[COMM_LEVEL0][rankIdx]);
+    }
+    CHK_RET(CalcHighestHostRoceChannels(comm, myRank, remoteRanks, "[CalcChannelRequestRhdHighestHostRoce]", channels));
+#endif
+    return HCCL_SUCCESS;
+}
+
 #if !defined(AICPU_COMPILE) && CANN_VERSION_NUM >= CANN_VERSION(9, 1, 0)
 // union按type复用同一块内存, 仅前缀有效, 尾部字节构造路径不同不保证相等, 按type取有效长度比较
 static bool IsCommAddrEqual(const CommAddr& addr0, const CommAddr& addr1)

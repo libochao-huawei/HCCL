@@ -62,14 +62,16 @@ HcclResult InsTempReduceScatterRhdDpuInter::CalcRes(
     AlgResourceRequest& resourceRequest)
 {
     // host 网卡资源：仅主流（主线程经接口传入的 stream 做转换），不新增从流与对应 notify。
-    // 建链走 NHR 系专用 host RoCE 建链（只认 ROCE+HOST，复用通用建链会在 DPU 侧 core dump）；
-    // 全连接申请 = 逻辑 peer 全集（PRE/POST 配对 + MAIN 各步对端覆盖全部 p-1 个远端）。
+    // 建链走 RHD 精确口径的 host RoCE 建链（CalcChannelRequestRhdHighestHostRoce，只认
+    // ROCE+HOST，复用通用建链会在 DPU 侧 core dump）：对端集 = 与运行时同源的全 root 并集
+    // （PRE/POST 配对 + MAIN 各步对端，2 幂退化时与 NHR ±2^k 连接集一致、请求逐字节等同）；
+    // 只申请实际使用的对端，避免域内全互连在部分互连组网上扩大建链失败面。
     resourceRequest.slaveThreadNum = 0;
     resourceRequest.notifyNumPerThread = {};
     resourceRequest.notifyNumOnMainThread = 0;
 
     std::vector<HcclChannelDesc> level1Channels;
-    CHK_RET(CalcChannelRequestNhrHighestHostRoce(comm, param, topoInfo, subCommRanks_, level1Channels));
+    CHK_RET(CalcChannelRequestRhdHighestHostRoce(comm, param, topoInfo, subCommRanks_, level1Channels));
     resourceRequest.channels.push_back(level1Channels);
     HCCL_INFO(
         "[InsTempReduceScatterRhdDpuInter][CalcRes]slaveThreadNum[%u] notifyNumOnMainThread[%u] "
