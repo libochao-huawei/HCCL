@@ -10,37 +10,71 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <set>
 #include "aicpu_task_cache_utils.h"
 #include "hccl_sym_win_dl.h"
 namespace ops_hccl {
 
 namespace {
-    bool FillSymmetricMemForCache(
-        const OpParam& param, uint32_t rankSize, uint32_t userRank, std::vector<void*>& addrs,
-        std::vector<uint64_t>& sizes)
+    bool IsMemSideNeeded(const OpParam& param, uint32_t side, const std::vector<uint64_t>& sizes)
     {
-        if (param.inputSymWindow == nullptr || param.outputSymWindow == nullptr
+        // 本地某侧为空时该侧无需远端地址
+        if (sizes[side] == 0) {
+            return false;
+        }
+        if (side != 0) {
+            return true;
+        }
+        // Scatter/Reduce不读远端input
+        return param.opType != HcclCMDType::HCCL_CMD_SCATTER && param.opType != HcclCMDType::HCCL_CMD_REDUCE;
+    }
+
+    bool FillSymmetricMemForCache(
+        const OpParam& param, const AlgResourceCtxSerializable& resCtx, uint32_t rankSize, uint32_t userRank,
+        std::vector<void*>& addrs, std::vector<uint64_t>& sizes, std::vector<bool>& rankSeen)
+    {
+        const bool needInput = IsMemSideNeeded(param, 0, sizes);
+        const bool needOutput = IsMemSideNeeded(param, 1, sizes);
+        if ((needInput && param.inputSymWindow == nullptr) || (needOutput && param.outputSymWindow == nullptr)
             || (!HcommIsSupportHcclSymWinGetRemoteAddr() && !HcommIsSupportHcclSymWinGetPeerPointer())) {
             HCCL_INFO("[%s] symmetric windows or peer address query are unavailable", __func__);
             return false;
         }
+        // 远端user内存只经channel访问，仅借用channel得到需查询的rank集合
+        std::set<uint32_t> peers;
+        for (const auto& levelChannels : resCtx.channels) {
+            for (const auto& channel : levelChannels) {
+                if (channel.isValid && channel.remoteRank != userRank && channel.remoteRank < rankSize) {
+                    peers.insert(channel.remoteRank);
+                }
+            }
+        }
         for (uint32_t rank = 0; rank < rankSize; ++rank) {
-            if (rank == userRank) {
+            if (rank == userRank || (!peers.empty() && peers.count(rank) == 0)) {
                 continue;
             }
             const uint32_t index = 2 + 2 * rank;
-            const HcclResult inputRet
-                = GetSymWinRemoteMem(param.inputSymWindow, param.inputOffset, rank, &addrs[index]);
-            const HcclResult outputRet
-                = GetSymWinRemoteMem(param.outputSymWindow, param.outputOffset, rank, &addrs[index + 1]);
+            HcclResult inputRet = HCCL_SUCCESS;
+            HcclResult outputRet = HCCL_SUCCESS;
+            if (needInput) {
+                inputRet = GetSymWinRemoteMem(param.inputSymWindow, param.inputOffset, rank, &addrs[index]);
+            }
+            if (needOutput) {
+                outputRet = GetSymWinRemoteMem(param.outputSymWindow, param.outputOffset, rank, &addrs[index + 1]);
+            }
             if (inputRet != HCCL_SUCCESS || outputRet != HCCL_SUCCESS) {
                 HCCL_INFO(
                     "[%s] peer query failed, rank[%u] inputRet[%d] outputRet[%d]", __func__, rank, inputRet, outputRet);
                 return false;
             }
             // 非V对称内存按相同窗口偏移访问各rank，同侧使用相同的算子字节范围。
-            sizes[index] = sizes[0];
-            sizes[index + 1] = sizes[1];
+            if (needInput) {
+                sizes[index] = sizes[0];
+            }
+            if (needOutput) {
+                sizes[index + 1] = sizes[1];
+            }
+            rankSeen[rank] = true;
         }
         return true;
     }
@@ -115,17 +149,20 @@ HcclResult AicpuTaskCacheUtils::GetRemoteMemInfoForCache(
     }
     if (param.supportSymmetricMemory) {
         // 命中会跳过executor；必须在Start/Execute之前按本次窗口和偏移重新取得远端地址。
-        if (!FillSymmetricMemForCache(param, rankSize, userRank, addrs, sizes)) {
+        if (!FillSymmetricMemForCache(param, resCtx, rankSize, userRank, addrs, sizes, rankSeen)) {
             return HCCL_SUCCESS;
         }
-        std::fill(rankSeen.begin(), rankSeen.end(), true);
     } else if (!FillGraphMemForCache(resCtx, addrs, sizes, rankSeen)) {
         return HCCL_SUCCESS;
     }
-    for (uint32_t rank = 0; rank < rankSize; ++rank) {
-        CHK_PRT_RET(!rankSeen[rank], HCCL_INFO("[%s] missing remote memory, rank[%u]", __func__, rank), HCCL_SUCCESS);
-    }
+    // 无channel的rank与不需要的侧不做校验，也不会被任务引用：对称内存路径槽位为(nullptr, 0)，
+    // 图模式槽位可能带对端注册值。录制与回放的sizes必须一致，hcomm按size==0视为未用
     for (size_t i = 0; i < addrs.size(); ++i) {
+        const uint32_t rank = (i < 2) ? userRank : static_cast<uint32_t>((i - 2) / 2);
+        const uint32_t side = (i < 2) ? static_cast<uint32_t>(i) : static_cast<uint32_t>((i - 2) % 2);
+        if (!rankSeen[rank] || !IsMemSideNeeded(param, side, sizes)) {
+            continue;
+        }
         const uint64_t base = reinterpret_cast<uint64_t>(addrs[i]);
         CHK_PRT_RET(
             base == 0 || sizes[i] == 0 || sizes[i] > UINT64_MAX - base,

@@ -614,7 +614,7 @@ namespace {
             param_.outputOffset = 16;
             param_.inputPtr = inputs_[1] + param_.inputOffset;
             param_.outputPtr = outputs_[1] + param_.outputOffset;
-            resCtx_.channels.clear(); // 对称内存不能依赖channel中缓存的图地址。
+            resCtx_.channels.clear(); // 对称内存不使用channel中缓存的图地址，channel为空时回退全rank。
         }
 
         void Collect(bool expectedComplete)
@@ -738,12 +738,46 @@ namespace {
         }
     }
 
-    TEST_F(AicpuTaskCacheRemoteMemTest, RejectsMissingAndOutOfRangeRemoteRanks)
+    TEST_F(AicpuTaskCacheRemoteMemTest, AcceptsRanksWithoutChannelAndRejectsOutOfRangeRemoteRanks)
     {
+        // 图模式: 无channel的rank不会被任务引用, 槽位留空(nullptr, 0)而非拒绝整个cache。
         resCtx_.channels[1].clear();
-        Collect(false);
+        Collect(true);
+        EXPECT_EQ(addrs_[2], nullptr);
+        EXPECT_EQ(sizes_[2], 0U);
+        EXPECT_EQ(sizes_[3], 0U);
+        EXPECT_EQ(addrs_[6], inputs_[2]);
+        EXPECT_EQ(sizes_[6], 128U);
+        // remoteRank越界仍然拒绝。
         resCtx_.channels[1].push_back(MakeChannel(0));
         resCtx_.channels[0][0].remoteRank = 3;
+        Collect(false);
+    }
+
+    TEST_F(AicpuTaskCacheRemoteMemTest, SymmetricMemoryQueriesOnlyRanksWithChannel)
+    {
+        UseSymmetricMemory();
+        resCtx_.channels = {{MakeChannel(0)}}; // channel中的图地址是过期的, 只借用rank集合。
+        Collect(true);
+        EXPECT_EQ(inputWindow_.queryCount, 1U);
+        EXPECT_EQ(outputWindow_.queryCount, 1U);
+        EXPECT_EQ(addrs_[2], inputs_[0] + param_.inputOffset);
+        EXPECT_EQ(addrs_[3], outputs_[0] + param_.outputOffset);
+        EXPECT_EQ(sizes_[2], 32U);
+        EXPECT_EQ(sizes_[3], 64U);
+        EXPECT_EQ(addrs_[4], inputs_[1] + param_.inputOffset); // 本rank槽位仍来自param。
+        EXPECT_EQ(addrs_[6], nullptr);
+        EXPECT_EQ(sizes_[6], 0U);
+        EXPECT_EQ(sizes_[7], 0U);
+    }
+
+    TEST_F(AicpuTaskCacheRemoteMemTest, SymmetricMemoryIgnoresFailedQueryForRankWithoutChannel)
+    {
+        UseSymmetricMemory();
+        resCtx_.channels = {{MakeChannel(0)}};
+        inputWindow_.failedRank = 2; // 无channel的rank查询失败不应影响cache。
+        Collect(true);
+        inputWindow_.failedRank = 0; // 有channel的rank查询失败仍然回退。
         Collect(false);
     }
 
@@ -788,11 +822,41 @@ namespace {
         param_.inputPtr = nullptr;
         Collect(false);
         param_.inputPtr = inputs_[1];
-        param_.outputSize = 0;
-        Collect(false);
         param_.outputSize = 64;
         param_.outputPtr = reinterpret_cast<void*>(UINT64_MAX - 63);
         Collect(false);
+    }
+
+    TEST_F(AicpuTaskCacheRemoteMemTest, AcceptsEmptySideWithoutRemoteMemory)
+    {
+        // 图模式: 本地output为空则该侧不需要远端地址, 不再因此拒绝。
+        param_.outputSize = 0;
+        Collect(true);
+        EXPECT_EQ(addrs_[1], outputs_[1]);
+        EXPECT_EQ(sizes_[1], 0U);
+        param_.outputSize = 64;
+
+        // 对称内存: Scatter按设计不探测input窗口, 仅查询output侧。
+        UseSymmetricMemory();
+        param_.opType = HcclCMDType::HCCL_CMD_SCATTER;
+        param_.inputSymWindow = nullptr;
+        Collect(true);
+        EXPECT_EQ(inputWindow_.queryCount, 0U);
+        EXPECT_EQ(outputWindow_.queryCount, 2U);
+        EXPECT_EQ(addrs_[2], nullptr);
+        EXPECT_EQ(sizes_[2], 0U);
+        EXPECT_EQ(addrs_[3], outputs_[0] + param_.outputOffset);
+        EXPECT_EQ(sizes_[3], 64U);
+        EXPECT_EQ(addrs_[6], nullptr);
+        EXPECT_EQ(addrs_[7], outputs_[2] + param_.outputOffset);
+        // 其余算子仍要求双窗口。
+        param_.opType = HcclCMDType::HCCL_CMD_ALLGATHER;
+        Collect(false);
+        // 本地input为空时同样只采集output侧。
+        param_.inputSize = 0;
+        Collect(true);
+        EXPECT_EQ(inputWindow_.queryCount, 0U);
+        EXPECT_EQ(sizes_[0], 0U);
     }
 
     TEST_F(AicpuTaskCacheRemoteMemTest, QueriesSymmetricWindowsAgainForEachCall)
