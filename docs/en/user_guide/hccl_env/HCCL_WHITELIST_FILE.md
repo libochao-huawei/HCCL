@@ -15,7 +15,7 @@ The format of the HCCL communication trustlist configuration file is:
 Where:
 
 - `device_ip` is a reserved field and is not supported in the current version.
-- The IP address format is dotted decimal notation.
+- `host_ip` supports standard IPv4 or IPv6 address formats.
 
 > [!NOTE]
 > The trustlist IP must be specified as a valid IP used for cluster communication.
