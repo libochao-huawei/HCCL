@@ -35,11 +35,8 @@ std::vector<LocalCopyCall>& LocalCopyCalls();
 // 传输编排桩记录的一次 Send/Recv/SendRecv 下发（区分 NDA 与普通写语义）
 enum class WriteKind {
     kSendRecvWrite,
-    kSendRecvWriteNda,
     kSendWrite,
-    kSendWriteNda,
     kRecvWrite,
-    kRecvWriteNda,
 };
 
 struct WriteCall {
@@ -60,6 +57,7 @@ struct GroupSyncCall {
     ThreadHandle mainThread;
     std::vector<ThreadHandle> subThreads;
     std::vector<u32> notifyIndices;
+    size_t handshakeCount;
 };
 
 std::vector<GroupSyncCall>& GroupSyncCalls();
@@ -87,12 +85,11 @@ struct BatchCall {
 
 std::vector<BatchCall>& BatchCalls();
 
-// 可注入返回值：用于覆盖 SendRecvNda / SendRecvNdaMesh 的错误传播路径
+void SetSendRecvWriteResult(HcclResult result);
+void SetBatchModeResult(HcclResult endResult, HcclResult startResult);
 void SetNotifyRecordResult(s32 result);
 void SetNotifyWaitResult(s32 result);
 void SetWriteWithNotifyResult(s32 result);
-void SetSendRecvWriteResult(s32 result);
-void SetBatchModeResult(s32 result);
 void ResetStubState();
 
 // 构造测试用 ChannelInfo
@@ -111,7 +108,7 @@ inline ChannelInfo MakeChannel(
 }
 
 // 用 -fno-access-control 直接设置模板私有状态，绕过 KernelRun 的线程同步与资源申请路径，
-// 聚焦 SendRecvNda / SendRecvNdaMesh / PreCopyDataToCclInBuf / PostCopyDataToRecvBuf 的纯逻辑。
+// 聚焦 SendRecvNdaMesh / PreCopyDataToCclInBuf / PostCopyDataToRecvBuf 的纯逻辑。
 inline void SetupTemplate(
     InsTempDpuAlltoAllMeshNda& tpl, u32 myRank, u32 threadNum, u64 dataTypeSize, u64 hcclbuffBlockMemSize,
     u64 halfMaxTmpMemSize)

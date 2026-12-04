@@ -14,7 +14,6 @@
 #include "alg_v2_template_register.h"
 #include "alg_data_trans_wrapper.h"
 #include "channel.h"
-#include "dpu_alg_data_trans_wrapper.h"
 #include "dpu_alg_nhr_opt_wrapper.h"
 #include "hccl_sym_win_dl.h"
 
@@ -27,11 +26,12 @@ std::vector<nda_ut::BatchCall> g_batchCalls;
 std::vector<nda_ut::GroupSyncCall> g_groupSyncCalls;
 std::vector<HcclChannelDesc> g_meshChannelDescs;
 
+HcclResult g_sendRecvWriteResult = HCCL_SUCCESS;
+HcclResult g_batchEndResult = HCCL_SUCCESS;
+HcclResult g_batchStartResult = HCCL_SUCCESS;
 s32 g_notifyRecordResult = 0;
 s32 g_notifyWaitResult = 0;
 s32 g_writeWithNotifyResult = 0;
-s32 g_sendRecvWriteResult = 0;
-s32 g_batchModeResult = 0;
 
 } // namespace
 
@@ -44,11 +44,15 @@ std::vector<BatchCall>& BatchCalls() { return g_batchCalls; }
 std::vector<GroupSyncCall>& GroupSyncCalls() { return g_groupSyncCalls; }
 std::vector<HcclChannelDesc>& MeshChannelDescs() { return g_meshChannelDescs; }
 
+void SetSendRecvWriteResult(HcclResult result) { g_sendRecvWriteResult = result; }
+void SetBatchModeResult(HcclResult endResult, HcclResult startResult)
+{
+    g_batchEndResult = endResult;
+    g_batchStartResult = startResult;
+}
 void SetNotifyRecordResult(s32 result) { g_notifyRecordResult = result; }
 void SetNotifyWaitResult(s32 result) { g_notifyWaitResult = result; }
 void SetWriteWithNotifyResult(s32 result) { g_writeWithNotifyResult = result; }
-void SetSendRecvWriteResult(s32 result) { g_sendRecvWriteResult = result; }
-void SetBatchModeResult(s32 result) { g_batchModeResult = result; }
 
 void ResetStubState()
 {
@@ -58,11 +62,12 @@ void ResetStubState()
     g_batchCalls.clear();
     g_groupSyncCalls.clear();
     g_meshChannelDescs.clear();
+    g_sendRecvWriteResult = HCCL_SUCCESS;
+    g_batchEndResult = HCCL_SUCCESS;
+    g_batchStartResult = HCCL_SUCCESS;
     g_notifyRecordResult = 0;
     g_notifyWaitResult = 0;
     g_writeWithNotifyResult = 0;
-    g_sendRecvWriteResult = 0;
-    g_batchModeResult = 0;
 }
 
 } // namespace nda_ut
@@ -112,16 +117,7 @@ HcclResult SendRecvWrite(const SendRecvInfo& sendRecvInfo, const ThreadHandle& t
         nda_ut::WriteKind::kSendRecvWrite, thread, sendRecvInfo.dataType_,
         sendRecvInfo.sendRecvSlices_.txSlicesList_.srcSlices_, sendRecvInfo.sendRecvSlices_.txSlicesList_.dstSlices_,
         sendRecvInfo.sendRecvSlices_.rxSlicesList_.srcSlices_, sendRecvInfo.sendRecvSlices_.rxSlicesList_.dstSlices_);
-    return static_cast<HcclResult>(g_sendRecvWriteResult);
-}
-
-HcclResult SendRecvWriteForNda(const SendRecvInfo& sendRecvInfo, const ThreadHandle& thread)
-{
-    RecordWrite(
-        nda_ut::WriteKind::kSendRecvWriteNda, thread, sendRecvInfo.dataType_,
-        sendRecvInfo.sendRecvSlices_.txSlicesList_.srcSlices_, sendRecvInfo.sendRecvSlices_.txSlicesList_.dstSlices_,
-        sendRecvInfo.sendRecvSlices_.rxSlicesList_.srcSlices_, sendRecvInfo.sendRecvSlices_.rxSlicesList_.dstSlices_);
-    return static_cast<HcclResult>(g_sendRecvWriteResult);
+    return g_sendRecvWriteResult;
 }
 
 HcclResult SendWrite(const DataInfo& sendInfo, const ThreadHandle& thread)
@@ -129,15 +125,7 @@ HcclResult SendWrite(const DataInfo& sendInfo, const ThreadHandle& thread)
     RecordWrite(
         nda_ut::WriteKind::kSendWrite, thread, sendInfo.dataType_, sendInfo.slices_.srcSlices_,
         sendInfo.slices_.dstSlices_, {}, {});
-    return static_cast<HcclResult>(g_sendRecvWriteResult);
-}
-
-HcclResult SendWriteForNda(const DataInfo& sendInfo, const ThreadHandle& thread)
-{
-    RecordWrite(
-        nda_ut::WriteKind::kSendWriteNda, thread, sendInfo.dataType_, sendInfo.slices_.srcSlices_,
-        sendInfo.slices_.dstSlices_, {}, {});
-    return static_cast<HcclResult>(g_sendRecvWriteResult);
+    return g_sendRecvWriteResult;
 }
 
 HcclResult RecvWrite(const DataInfo& recvInfo, const ThreadHandle& thread)
@@ -145,22 +133,15 @@ HcclResult RecvWrite(const DataInfo& recvInfo, const ThreadHandle& thread)
     RecordWrite(
         nda_ut::WriteKind::kRecvWrite, thread, recvInfo.dataType_, {}, {}, recvInfo.slices_.srcSlices_,
         recvInfo.slices_.dstSlices_);
-    return static_cast<HcclResult>(g_sendRecvWriteResult);
-}
-
-HcclResult RecvWriteForNda(const DataInfo& recvInfo, const ThreadHandle& thread)
-{
-    RecordWrite(
-        nda_ut::WriteKind::kRecvWriteNda, thread, recvInfo.dataType_, {}, {}, recvInfo.slices_.srcSlices_,
-        recvInfo.slices_.dstSlices_);
-    return static_cast<HcclResult>(g_sendRecvWriteResult);
+    return g_sendRecvWriteResult;
 }
 
 HcclResult PreSyncInterThreads(
     const ThreadHandle& mainThread, const std::vector<ThreadHandle>& subThreads,
     const std::vector<u32>& notifyIdxMainToSub)
 {
-    g_groupSyncCalls.push_back({true, g_writeCalls.size(), mainThread, subThreads, notifyIdxMainToSub});
+    g_groupSyncCalls.push_back(
+        {true, g_writeCalls.size(), mainThread, subThreads, notifyIdxMainToSub, g_handshakeCalls.size()});
     return HCCL_SUCCESS;
 }
 
@@ -168,7 +149,8 @@ HcclResult PostSyncInterThreads(
     const ThreadHandle& mainThread, const std::vector<ThreadHandle>& subThreads,
     const std::vector<u32>& notifyIdxSubToMain)
 {
-    g_groupSyncCalls.push_back({false, g_writeCalls.size(), mainThread, subThreads, notifyIdxSubToMain});
+    g_groupSyncCalls.push_back(
+        {false, g_writeCalls.size(), mainThread, subThreads, notifyIdxSubToMain, g_handshakeCalls.size()});
     return HCCL_SUCCESS;
 }
 
@@ -262,7 +244,7 @@ int32_t HcommBatchModeStart(const char* batchTag)
     call.start = true;
     call.tag = batchTag == nullptr ? "" : batchTag;
     nda_ut::BatchCalls().push_back(call);
-    return g_batchModeResult;
+    return g_batchStartResult;
 }
 
 int32_t HcommBatchModeEnd(const char* batchTag)
@@ -271,7 +253,7 @@ int32_t HcommBatchModeEnd(const char* batchTag)
     call.start = false;
     call.tag = batchTag == nullptr ? "" : batchTag;
     nda_ut::BatchCalls().push_back(call);
-    return g_batchModeResult;
+    return g_batchEndResult;
 }
 
 int32_t HcommChannelNotifyRecordOnThread(ThreadHandle thread, ChannelHandle channel, uint32_t remoteNotifyIdx)

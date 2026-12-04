@@ -17,14 +17,6 @@
 #include "alg_v2_template_base.h"
 
 namespace ops_hccl {
-// 串行窗口 chunk 的四个数据切片：用户输入/输出 + CCL_IN/CCL_OUT 中转缓冲
-struct RunWindowChunkSlices {
-    DataSlice input;
-    DataSlice output;
-    DataSlice sendBuffer;
-    DataSlice recvBuffer;
-};
-
 class InsTempDpuAlltoAllMeshNda : public InsAlgTemplateBase {
 public:
     explicit InsTempDpuAlltoAllMeshNda();
@@ -40,9 +32,6 @@ public:
         return info;
     }
 
-    static HcclResult RunWindowChunk(
-        const ChannelInfo& channel, ThreadHandle thread, HcclDataType dataType, const RunWindowChunkSlices& slices);
-
     u64 CalcScratchMultiple(BufferType inBuffType, BufferType outBuffType) override;
     HcclResult KernelRun(
         const OpParam& param, const TemplateDataParams& tempAlgParams, TemplateResource& templateResource) override;
@@ -56,6 +45,13 @@ public:
 private:
     static constexpr u64 CCLBUF_SPLIT_PARTS = 2;
 
+    struct RocePeer {
+        const ChannelInfo* channel;
+        ThreadHandle thread;
+    };
+
+    HcclResult ConfigureMeshThreads(const OpParam& param, const TemplateResource& resources);
+
     HcclResult LocalCopyforMyRank(
         const std::vector<u32>& commRanks, const TemplateDataParams& tempAlgParams, std::vector<ThreadHandle>& threads);
 
@@ -67,10 +63,7 @@ private:
         const OpParam& param, const std::vector<u32>& commRanks, const TemplateDataParams& tempAlgParams,
         const TemplateResource& templateResource);
 
-    HcclResult SendRecvNda(u32 remoteRank, const ChannelInfo& link, const TemplateDataParams& tempAlgParams);
-
-    HcclResult SendRecvNdaMesh(
-        const std::vector<std::pair<u32, const ChannelInfo*>>& peers, const TemplateDataParams& tempAlgParams);
+    HcclResult SendRecvNdaMesh(const std::vector<RocePeer>& peers, const TemplateDataParams& data);
 
     HcclResult PostCopyDataToRecvBuf(
         const std::vector<u32>& commRanks, const TemplateDataParams& tempAlgParams,
@@ -82,6 +75,7 @@ private:
     u64 hcclbuffBlockMemSize_{0};
     u64 dataTypeSize_{0};
     std::vector<ThreadHandle> threads_;
+    bool useSecondRoceThread_{false};
 };
 
 } // namespace ops_hccl

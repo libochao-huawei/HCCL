@@ -21,233 +21,165 @@ namespace {
         void TearDown() override { ResetStubState(); }
     };
 
-    // ---------------------------------------------------------------------------
-    // RunWindowChunk：串行窗口 chunk 的 NDA 中转（input→sendBuffer）与收尾（recvBuffer→output）
-    // ---------------------------------------------------------------------------
-    TEST_F(InsTempDpuAlltoAllMeshNdaTest, RunWindowChunkNdaSendRecvCopiesAndUsesNdaWrite)
+    TEST_F(InsTempDpuAlltoAllMeshNdaTest, SparseUbPeersUseOnlyActiveThreadsAndDistinctSlots)
     {
-        uint8_t input[64] = {};
-        uint8_t output[64] = {};
-        uint8_t sendBuffer[64] = {};
-        uint8_t recvBuffer[64] = {};
-        uint8_t remote[64] = {};
-        ChannelInfo channel
-            = MakeChannel(1, CommProtocol::COMM_PROTOCOL_ROCE, EndpointLocType::ENDPOINT_LOC_TYPE_HOST, 7, remote, 64);
-
-        DataSlice in(input, 0, 100, 25);
-        DataSlice out(output, 0, 100, 25);
-        DataSlice send(sendBuffer, 0, 100, 25);
-        DataSlice recv(recvBuffer, 200, 100, 25);
-
-        EXPECT_EQ(
-            InsTempDpuAlltoAllMeshNda::RunWindowChunk(
-                channel, 3, HCCL_DATA_TYPE_FP32, RunWindowChunkSlices{in, out, send, recv}),
-            HCCL_SUCCESS);
-
-        ASSERT_EQ(LocalCopyCalls().size(), 2u);
-        EXPECT_EQ(LocalCopyCalls()[0].src.addr_, in.addr_);
-        EXPECT_EQ(LocalCopyCalls()[0].dst.addr_, send.addr_);
-        EXPECT_EQ(LocalCopyCalls()[1].src.addr_, recv.addr_);
-        EXPECT_EQ(LocalCopyCalls()[1].src.offset_, 200u);
-        EXPECT_EQ(LocalCopyCalls()[1].dst.addr_, out.addr_);
-
-        ASSERT_EQ(WriteCalls().size(), 1u);
-        EXPECT_EQ(WriteCalls()[0].kind, WriteKind::kSendRecvWriteNda);
-        ASSERT_EQ(WriteCalls()[0].txSrc.size(), 1u);
-        EXPECT_EQ(WriteCalls()[0].txSrc[0].addr_, send.addr_); // NDA 走 CCL_IN 中转
-        ASSERT_EQ(WriteCalls()[0].txDst.size(), 1u);
-        EXPECT_EQ(WriteCalls()[0].txDst[0].addr_, remote);
-        EXPECT_EQ(WriteCalls()[0].txDst[0].offset_, 200u); // 落点复用 recvBuffer 的偏移
+        u8 input[256] = {};
+        u8 output[256] = {};
+        u8 ccl[512] = {};
+        u8 remote[512] = {};
+        InsTempDpuAlltoAllMeshNda mesh;
+        SetupTemplate(mesh, 0, 3, 4, 32, 256);
+        mesh.threads_ = {10, 11, 12};
+        auto data = MakeParams(4, {0, 3, 0, 0}, {0, 0, 0, 2}, {0, 5, 0, 0}, {0, 0, 0, 9}, input, output, ccl, 0);
+        TemplateResource resources;
+        for (u32 peer : {1u, 2u, 3u}) {
+            resources.channels[peer] = {MakeChannel(
+                peer, COMM_PROTOCOL_UB_CTP, EndpointLocType::ENDPOINT_LOC_TYPE_DEVICE, peer, remote, sizeof(remote))};
+        }
+        ASSERT_EQ(mesh.SendRecvData(OpParam{}, MakeRankIds(4), data, resources), HCCL_SUCCESS);
+        const auto& writes = WriteCalls();
+        ASSERT_EQ(writes.size(), 2u);
+        EXPECT_EQ(writes[0].kind, WriteKind::kSendWrite);
+        EXPECT_EQ(writes[0].thread, 11u);
+        ASSERT_EQ(writes[0].txSrc.size(), 1u);
+        ASSERT_EQ(writes[0].txDst.size(), 1u);
+        EXPECT_EQ(writes[0].txSrc[0].offset_, 20u);
+        EXPECT_EQ(writes[0].txSrc[0].size_, 12u);
+        EXPECT_EQ(writes[0].txDst[0].offset_, 256u);
+        EXPECT_EQ(writes[1].kind, WriteKind::kRecvWrite);
+        EXPECT_EQ(writes[1].thread, 12u);
+        ASSERT_EQ(writes[1].rxSrc.size(), 1u);
+        ASSERT_EQ(writes[1].rxDst.size(), 1u);
+        EXPECT_EQ(writes[1].rxSrc[0].offset_, 0u);
+        EXPECT_EQ(writes[1].rxDst[0].offset_, 352u);
+        EXPECT_EQ(writes[1].rxDst[0].size_, 8u);
+        ASSERT_EQ(LocalCopyCalls().size(), 1u);
+        EXPECT_EQ(LocalCopyCalls()[0].thread, 12u);
+        EXPECT_EQ(LocalCopyCalls()[0].dst.offset_, 36u);
+        EXPECT_TRUE(HandshakeCalls().empty());
+        EXPECT_TRUE(BatchCalls().empty());
     }
 
-    TEST_F(InsTempDpuAlltoAllMeshNdaTest, RunWindowChunkNdaSendOnlyUsesSendWriteForNda)
+    TEST_F(InsTempDpuAlltoAllMeshNdaTest, UbWriteFailuresPropagateBeforeRecvCopy)
     {
-        uint8_t input[64] = {};
-        uint8_t sendBuffer[64] = {};
-        uint8_t remote[64] = {};
-        ChannelInfo channel
-            = MakeChannel(1, CommProtocol::COMM_PROTOCOL_ROCE, EndpointLocType::ENDPOINT_LOC_TYPE_HOST, 7, remote, 64);
-
-        DataSlice in(input, 0, 80, 20);
-        DataSlice out(nullptr, 0, 0, 0);
-        DataSlice send(sendBuffer, 0, 80, 20);
-        DataSlice recv(nullptr, 0, 0, 0);
-
-        EXPECT_EQ(
-            InsTempDpuAlltoAllMeshNda::RunWindowChunk(
-                channel, 3, HCCL_DATA_TYPE_FP32, RunWindowChunkSlices{in, out, send, recv}),
-            HCCL_SUCCESS);
-
-        ASSERT_EQ(LocalCopyCalls().size(), 1u); // 仅输入中转，无收尾拷贝
-        ASSERT_EQ(WriteCalls().size(), 1u);
-        EXPECT_EQ(WriteCalls()[0].kind, WriteKind::kSendWriteNda);
-    }
-
-    TEST_F(InsTempDpuAlltoAllMeshNdaTest, RunWindowChunkNdaRecvOnlyUsesRecvWriteForNda)
-    {
-        uint8_t output[64] = {};
-        uint8_t recvBuffer[64] = {};
-        uint8_t remote[64] = {};
-        ChannelInfo channel
-            = MakeChannel(1, CommProtocol::COMM_PROTOCOL_ROCE, EndpointLocType::ENDPOINT_LOC_TYPE_HOST, 7, remote, 64);
-
-        DataSlice in(nullptr, 0, 0, 0);
-        DataSlice out(output, 0, 60, 15);
-        DataSlice send(nullptr, 0, 0, 0);
-        DataSlice recv(recvBuffer, 0, 60, 15);
-
-        EXPECT_EQ(
-            InsTempDpuAlltoAllMeshNda::RunWindowChunk(
-                channel, 3, HCCL_DATA_TYPE_FP32, RunWindowChunkSlices{in, out, send, recv}),
-            HCCL_SUCCESS);
-
-        ASSERT_EQ(LocalCopyCalls().size(), 1u); // 仅收尾拷贝
-        ASSERT_EQ(WriteCalls().size(), 1u);
-        EXPECT_EQ(WriteCalls()[0].kind, WriteKind::kRecvWriteNda);
-    }
-
-    TEST_F(InsTempDpuAlltoAllMeshNdaTest, RunWindowChunkNonNdaSkipsStagingAndUsesPlainWrite)
-    {
-        uint8_t input[64] = {};
-        uint8_t output[64] = {};
-        uint8_t sendBuffer[64] = {};
-        uint8_t recvBuffer[64] = {};
-        uint8_t remote[64] = {};
-        ChannelInfo channel = MakeChannel(
-            1, CommProtocol::COMM_PROTOCOL_PCIE, EndpointLocType::ENDPOINT_LOC_TYPE_DEVICE, 7, remote, 64);
-
-        DataSlice in(input, 0, 100, 25);
-        DataSlice out(output, 0, 100, 25);
-        DataSlice send(sendBuffer, 0, 100, 25);
-        DataSlice recv(recvBuffer, 200, 100, 25);
-
-        EXPECT_EQ(
-            InsTempDpuAlltoAllMeshNda::RunWindowChunk(
-                channel, 3, HCCL_DATA_TYPE_FP32, RunWindowChunkSlices{in, out, send, recv}),
-            HCCL_SUCCESS);
-
-        ASSERT_EQ(LocalCopyCalls().size(), 1u); // 非 NDA 无输入中转
-        ASSERT_EQ(WriteCalls().size(), 1u);
-        EXPECT_EQ(WriteCalls()[0].kind, WriteKind::kSendRecvWrite);
-        ASSERT_EQ(WriteCalls()[0].txSrc.size(), 1u);
-        EXPECT_EQ(WriteCalls()[0].txSrc[0].addr_, in.addr_); // 非 NDA 直接从输入内存写对端
-    }
-
-    TEST_F(InsTempDpuAlltoAllMeshNdaTest, RunWindowChunkNonNdaSendOnlyUsesPlainSendWrite)
-    {
-        uint8_t input[64] = {};
-        uint8_t remote[64] = {};
-        ChannelInfo channel = MakeChannel(
-            1, CommProtocol::COMM_PROTOCOL_PCIE, EndpointLocType::ENDPOINT_LOC_TYPE_DEVICE, 7, remote, 64);
-
-        DataSlice in(input, 0, 80, 20);
-        DataSlice out(nullptr, 0, 0, 0);
-        DataSlice send(nullptr, 0, 0, 0);
-        DataSlice recv(nullptr, 0, 0, 0);
-
-        EXPECT_EQ(
-            InsTempDpuAlltoAllMeshNda::RunWindowChunk(
-                channel, 3, HCCL_DATA_TYPE_FP32, RunWindowChunkSlices{in, out, send, recv}),
-            HCCL_SUCCESS);
-
-        ASSERT_EQ(LocalCopyCalls().size(), 0u);
-        ASSERT_EQ(WriteCalls().size(), 1u);
-        EXPECT_EQ(WriteCalls()[0].kind, WriteKind::kSendWrite);
-        EXPECT_EQ(WriteCalls()[0].txSrc[0].addr_, in.addr_);
-    }
-
-    // ---------------------------------------------------------------------------
-    // SendRecvNda：单对端 NDA 握手
-    // ---------------------------------------------------------------------------
-    TEST_F(InsTempDpuAlltoAllMeshNdaTest, SendRecvNdaSendOnlyUsesSendWriteForNdaWithoutHandshake)
-    {
-        uint8_t input[64] = {};
-        uint8_t hcclBuff[128] = {};
-        uint8_t remote[64] = {};
-        InsTempDpuAlltoAllMeshNda tpl;
-        SetupTemplate(tpl, 0, 1, 4, 32, 64);
-
-        TemplateDataParams params = MakeParams(2, {0, 8}, {0, 0}, {0, 0}, {0, 0}, input, nullptr, hcclBuff, 0);
-        ChannelInfo link
-            = MakeChannel(1, CommProtocol::COMM_PROTOCOL_ROCE, EndpointLocType::ENDPOINT_LOC_TYPE_HOST, 7, remote, 64);
-
-        EXPECT_EQ(tpl.SendRecvNda(1, link, params), HCCL_SUCCESS);
-
-        ASSERT_EQ(WriteCalls().size(), 1u);
-        EXPECT_EQ(WriteCalls()[0].kind, WriteKind::kSendWriteNda);
-        EXPECT_EQ(HandshakeCalls().size(), 0u); // 单向发送不握手
-    }
-
-    TEST_F(InsTempDpuAlltoAllMeshNdaTest, SendRecvNdaRecvOnlyUsesRecvWriteForNdaWithoutHandshake)
-    {
-        uint8_t output[64] = {};
-        uint8_t hcclBuff[128] = {};
-        uint8_t remote[64] = {};
-        InsTempDpuAlltoAllMeshNda tpl;
-        SetupTemplate(tpl, 0, 1, 4, 32, 64);
-
-        TemplateDataParams params = MakeParams(2, {0, 0}, {0, 8}, {0, 0}, {0, 0}, nullptr, output, hcclBuff, 0);
-        ChannelInfo link
-            = MakeChannel(1, CommProtocol::COMM_PROTOCOL_ROCE, EndpointLocType::ENDPOINT_LOC_TYPE_HOST, 7, remote, 64);
-
-        EXPECT_EQ(tpl.SendRecvNda(1, link, params), HCCL_SUCCESS);
-
-        ASSERT_EQ(WriteCalls().size(), 1u);
-        EXPECT_EQ(WriteCalls()[0].kind, WriteKind::kRecvWriteNda);
-        EXPECT_EQ(HandshakeCalls().size(), 0u); // 单向接收不握手
-    }
-
-    TEST_F(InsTempDpuAlltoAllMeshNdaTest, SendRecvNdaSendRecvPerformsFullHandshake)
-    {
-        uint8_t input[64] = {};
-        uint8_t output[64] = {};
-        uint8_t hcclBuff[128] = {};
-        uint8_t remote[64] = {};
-        InsTempDpuAlltoAllMeshNda tpl;
-        SetupTemplate(tpl, 0, 1, 4, 32, 64);
-
-        TemplateDataParams params = MakeParams(2, {0, 8}, {0, 8}, {0, 0}, {0, 0}, input, output, hcclBuff, 0);
-        ChannelInfo link
-            = MakeChannel(1, CommProtocol::COMM_PROTOCOL_ROCE, EndpointLocType::ENDPOINT_LOC_TYPE_HOST, 7, remote, 64);
-
-        EXPECT_EQ(tpl.SendRecvNda(1, link, params), HCCL_SUCCESS);
-
-        ASSERT_EQ(HandshakeCalls().size(), 6u);
-        // Record(ACK) -> Wait(ACK) -> Write(DATA_SIGNAL) -> Wait(DATA_SIGNAL) -> Record(FIN_ACK) -> Wait(FIN_ACK)
-        EXPECT_EQ(HandshakeCalls()[0].kind, HandshakeCall::kNotifyRecord);
-        EXPECT_EQ(HandshakeCalls()[0].notifyIdx, NOTIFY_IDX_ACK);
-        EXPECT_EQ(HandshakeCalls()[1].kind, HandshakeCall::kNotifyWait);
-        EXPECT_EQ(HandshakeCalls()[1].notifyIdx, NOTIFY_IDX_ACK);
-        EXPECT_EQ(HandshakeCalls()[2].kind, HandshakeCall::kWriteWithNotify);
-        EXPECT_EQ(HandshakeCalls()[2].notifyIdx, NOTIFY_IDX_DATA_SIGNAL);
-        EXPECT_EQ(HandshakeCalls()[3].kind, HandshakeCall::kNotifyWait);
-        EXPECT_EQ(HandshakeCalls()[3].notifyIdx, NOTIFY_IDX_DATA_SIGNAL);
-        EXPECT_EQ(HandshakeCalls()[4].kind, HandshakeCall::kNotifyRecord);
-        EXPECT_EQ(HandshakeCalls()[4].notifyIdx, NOTIFY_IDX_FIN_ACK);
-        EXPECT_EQ(HandshakeCalls()[5].kind, HandshakeCall::kNotifyWait);
-        EXPECT_EQ(HandshakeCalls()[5].notifyIdx, NOTIFY_IDX_FIN_ACK);
-        // 每个原语都透传了 thread 与 channel 句柄
-        for (const auto& call : HandshakeCalls()) {
-            EXPECT_EQ(call.thread, 1u);
-            EXPECT_EQ(call.channel, 7u);
+        u8 input[16]{}, output[16]{}, ccl[128]{}, remote[128]{};
+        InsTempDpuAlltoAllMeshNda mesh;
+        SetupTemplate(mesh, 0, 2, sizeof(u32), 32, 64);
+        TemplateResource resources;
+        resources.channels[1] = {
+            MakeChannel(1, COMM_PROTOCOL_UB_CTP, EndpointLocType::ENDPOINT_LOC_TYPE_DEVICE, 1, remote, sizeof(remote))};
+        struct Case {
+            u64 send;
+            u64 recv;
+            WriteKind kind;
+        };
+        for (const auto& test :
+             {Case{1, 0, WriteKind::kSendWrite}, Case{0, 1, WriteKind::kRecvWrite},
+              Case{1, 1, WriteKind::kSendRecvWrite}}) {
+            SCOPED_TRACE(static_cast<int>(test.kind));
+            ResetStubState();
+            SetSendRecvWriteResult(HCCL_E_UNAVAIL);
+            auto data = MakeParams(2, {0, test.send}, {0, test.recv}, {0, 0}, {0, 0}, input, output, ccl, 0);
+            EXPECT_EQ(mesh.SendRecvData(OpParam{}, MakeRankIds(2), data, resources), HCCL_E_UNAVAIL);
+            ASSERT_EQ(WriteCalls().size(), 1U);
+            EXPECT_EQ(WriteCalls().front().kind, test.kind);
+            EXPECT_TRUE(LocalCopyCalls().empty());
         }
     }
 
-    TEST_F(InsTempDpuAlltoAllMeshNdaTest, SendRecvNdaNotifyRecordFailurePropagates)
+    TEST_F(InsTempDpuAlltoAllMeshNdaTest, MixedLinksCopyEachReceivedSliceOnceOnItsOwningThread)
     {
-        uint8_t input[64] = {};
-        uint8_t output[64] = {};
-        uint8_t hcclBuff[128] = {};
-        uint8_t remote[64] = {};
-        InsTempDpuAlltoAllMeshNda tpl;
-        SetupTemplate(tpl, 0, 1, 4, 32, 64);
+        OpParam op{};
+        op.opType = HcclCMDType::HCCL_CMD_ALLTOALLV;
+        op.all2AllVDataDes.sendType = HCCL_DATA_TYPE_FP32;
+        const auto ranks = MakeRankIds(3);
+        InsTempDpuAlltoAllMeshNda mesh(op, 0, {ranks});
+        u8 input[12] = {};
+        u8 output[12] = {};
+        u8 ccl[192] = {};
+        u8 remote[192] = {};
+        const std::vector<u64> counts{1, 1, 1};
+        const std::vector<u64> displs{0, 1, 2};
+        auto data = MakeParams(3, counts, counts, displs, displs, input, output, ccl, 0);
+        data.inputSliceStride = 32;
+        data.buffInfo.hcclBuff.size = sizeof(ccl);
+        TemplateResource res;
+        res.threads = {10, 11};
+        res.channels[1] = {
+            MakeChannel(1, COMM_PROTOCOL_UB_CTP, EndpointLocType::ENDPOINT_LOC_TYPE_DEVICE, 1, remote, sizeof(remote))};
+        res.channels[2]
+            = {MakeChannel(2, COMM_PROTOCOL_ROCE, EndpointLocType::ENDPOINT_LOC_TYPE_HOST, 2, remote, sizeof(remote))};
 
-        TemplateDataParams params = MakeParams(2, {0, 8}, {0, 8}, {0, 0}, {0, 0}, input, output, hcclBuff, 0);
-        ChannelInfo link
-            = MakeChannel(1, CommProtocol::COMM_PROTOCOL_ROCE, EndpointLocType::ENDPOINT_LOC_TYPE_HOST, 7, remote, 64);
+        ASSERT_EQ(mesh.KernelRun(op, data, res), HCCL_SUCCESS);
+        const auto& copies = LocalCopyCalls();
+        ASSERT_EQ(copies.size(), 4U);
+        EXPECT_EQ(copies[0].src.addr_, input);
+        EXPECT_EQ(copies[0].dst.addr_, output);
+        EXPECT_EQ(copies[1].dst.addr_, ccl);
+        EXPECT_EQ(copies[1].dst.offset_, 64U);
+        EXPECT_EQ(copies[2].thread, 11U);
+        EXPECT_EQ(copies[2].src.offset_, 128U);
+        EXPECT_EQ(copies[2].dst.addr_, output);
+        EXPECT_EQ(copies[2].dst.offset_, 4U);
+        EXPECT_EQ(copies[3].thread, 10U);
+        EXPECT_EQ(copies[3].src.offset_, 160U);
+        EXPECT_EQ(copies[3].dst.addr_, output);
+        EXPECT_EQ(copies[3].dst.offset_, 8U);
+    }
 
-        SetNotifyRecordResult(HCCL_E_INTERNAL);
-        EXPECT_NE(tpl.SendRecvNda(1, link, params), HCCL_SUCCESS);
+    TEST_F(InsTempDpuAlltoAllMeshNdaTest, MeshRestoresBatchModeOnHandshakeFailure)
+    {
+        u8 cclBuffer[256] = {};
+        u8 remote[256] = {};
+        InsTempDpuAlltoAllMeshNda mesh;
+        SetupTemplate(mesh, 0, 1, 4, 32, 128);
+        const auto data = MakeParams(2, {0, 8}, {0, 8}, {0, 0}, {0, 0}, nullptr, nullptr, cclBuffer, 0);
+        OpParam op{};
+        TemplateResource resources;
+        resources.channels[1]
+            = {MakeChannel(1, COMM_PROTOCOL_ROCE, EndpointLocType::ENDPOINT_LOC_TYPE_HOST, 7, remote, sizeof(remote))};
+
+        for (auto failCall : {SetNotifyRecordResult, SetNotifyWaitResult, SetWriteWithNotifyResult}) {
+            ResetStubState();
+            failCall(HCCL_E_INTERNAL);
+            EXPECT_EQ(mesh.SendRecvData(op, MakeRankIds(2), data, resources), HCCL_E_INTERNAL);
+            ASSERT_EQ(BatchCalls().size(), 2u);
+            EXPECT_FALSE(BatchCalls()[0].start);
+            EXPECT_TRUE(BatchCalls()[1].start);
+        }
+    }
+
+    TEST_F(InsTempDpuAlltoAllMeshNdaTest, BatchModeBoundaryErrorsPropagate)
+    {
+        u8 ccl[256]{}, remote[256]{};
+        InsTempDpuAlltoAllMeshNda mesh;
+        SetupTemplate(mesh, 0, 1, sizeof(u32), 32, 128);
+        auto data = MakeParams(2, {0, 8}, {0, 8}, {0, 0}, {0, 0}, nullptr, nullptr, ccl, 0);
+        TemplateResource resources;
+        resources.channels[1]
+            = {MakeChannel(1, COMM_PROTOCOL_ROCE, EndpointLocType::ENDPOINT_LOC_TYPE_HOST, 7, remote, sizeof(remote))};
+
+        SetBatchModeResult(HCCL_E_PARA, HCCL_SUCCESS);
+        EXPECT_EQ(mesh.SendRecvData(OpParam{}, MakeRankIds(2), data, resources), HCCL_E_PARA);
+        ASSERT_EQ(BatchCalls().size(), 1U);
+        EXPECT_FALSE(BatchCalls().front().start);
+        EXPECT_TRUE(HandshakeCalls().empty());
+
+        ResetStubState();
+        SetBatchModeResult(HCCL_SUCCESS, HCCL_E_UNAVAIL);
+        EXPECT_EQ(mesh.SendRecvData(OpParam{}, MakeRankIds(2), data, resources), HCCL_E_UNAVAIL);
+        ASSERT_EQ(BatchCalls().size(), 2U);
+        EXPECT_FALSE(BatchCalls().front().start);
+        EXPECT_TRUE(BatchCalls().back().start);
+        ASSERT_FALSE(HandshakeCalls().empty());
+        EXPECT_EQ(HandshakeCalls().back().notifyIdx, NOTIFY_IDX_FIN_ACK);
+
+        ResetStubState();
+        SetNotifyWaitResult(HCCL_E_INTERNAL);
+        SetBatchModeResult(HCCL_SUCCESS, HCCL_E_UNAVAIL);
+        EXPECT_EQ(mesh.SendRecvData(OpParam{}, MakeRankIds(2), data, resources), HCCL_E_INTERNAL);
+        ASSERT_EQ(BatchCalls().size(), 2U);
+        EXPECT_TRUE(BatchCalls().back().start);
     }
 
     // ---------------------------------------------------------------------------
@@ -256,21 +188,22 @@ namespace {
     TEST_F(InsTempDpuAlltoAllMeshNdaTest, SendRecvNdaMeshPerformsFourPhaseHandshakeAcrossPeers)
     {
         uint8_t hcclBuff[256] = {};
-        uint8_t remote[64] = {};
+        uint8_t remote[128] = {};
         InsTempDpuAlltoAllMeshNda tpl;
         SetupTemplate(tpl, 0, 1, 4, 32, 64);
 
         TemplateDataParams params
             = MakeParams(4, {0, 8, 8, 8}, {0, 0, 0, 0}, {0, 0, 0, 0}, {0, 0, 0, 0}, nullptr, nullptr, hcclBuff, 0);
-        ChannelInfo c1
-            = MakeChannel(1, CommProtocol::COMM_PROTOCOL_ROCE, EndpointLocType::ENDPOINT_LOC_TYPE_HOST, 11, remote, 64);
-        ChannelInfo c2
-            = MakeChannel(2, CommProtocol::COMM_PROTOCOL_ROCE, EndpointLocType::ENDPOINT_LOC_TYPE_HOST, 22, remote, 64);
-        ChannelInfo c3
-            = MakeChannel(3, CommProtocol::COMM_PROTOCOL_ROCE, EndpointLocType::ENDPOINT_LOC_TYPE_HOST, 33, remote, 64);
+        ChannelInfo c1 = MakeChannel(
+            1, CommProtocol::COMM_PROTOCOL_ROCE, EndpointLocType::ENDPOINT_LOC_TYPE_HOST, 11, remote, sizeof(remote));
+        ChannelInfo c2 = MakeChannel(
+            2, CommProtocol::COMM_PROTOCOL_ROCE, EndpointLocType::ENDPOINT_LOC_TYPE_HOST, 22, remote, sizeof(remote));
+        ChannelInfo c3 = MakeChannel(
+            3, CommProtocol::COMM_PROTOCOL_ROCE, EndpointLocType::ENDPOINT_LOC_TYPE_HOST, 33, remote, sizeof(remote));
 
-        std::vector<std::pair<u32, const ChannelInfo*>> peers = {{1, &c1}, {2, &c2}, {3, &c3}};
-        EXPECT_EQ(tpl.SendRecvNdaMesh(peers, params), HCCL_SUCCESS);
+        TemplateResource resources;
+        resources.channels = {{1, {c1}}, {2, {c2}}, {3, {c3}}};
+        EXPECT_EQ(tpl.SendRecvData(OpParam{}, MakeRankIds(4), params, resources), HCCL_SUCCESS);
 
         // 3 对端批量握手，共 18 次原语。phase 2/3 按对端交错（每个对端先 Wait 再 Write/Record）：
         // Record(ACK)×3 → (Wait(ACK)+Write(DATA_SIGNAL))×3 → (Wait(DATA_SIGNAL)+Record(FIN_ACK))×3 → Wait(FIN_ACK)×3
@@ -284,6 +217,10 @@ namespace {
             EXPECT_EQ(HandshakeCalls()[3 + p * 2].notifyIdx, NOTIFY_IDX_ACK);
             EXPECT_EQ(HandshakeCalls()[3 + p * 2 + 1].kind, HandshakeCall::kWriteWithNotify);
             EXPECT_EQ(HandshakeCalls()[3 + p * 2 + 1].notifyIdx, NOTIFY_IDX_DATA_SIGNAL);
+            const auto& write = HandshakeCalls()[3 + p * 2 + 1];
+            EXPECT_EQ(write.src, hcclBuff + (p + 1) * 32);
+            EXPECT_EQ(write.dst, remote + 64);
+            EXPECT_EQ(write.len, 32u);
         }
         for (u32 p = 0; p < 3; ++p) {
             EXPECT_EQ(HandshakeCalls()[9 + p * 2].kind, HandshakeCall::kNotifyWait);
@@ -309,8 +246,9 @@ namespace {
         ChannelInfo bad = MakeChannel(
             1, CommProtocol::COMM_PROTOCOL_ROCE, EndpointLocType::ENDPOINT_LOC_TYPE_RESERVED, 11, remote, 64);
 
-        std::vector<std::pair<u32, const ChannelInfo*>> peers = {{1, &bad}};
-        EXPECT_EQ(tpl.SendRecvNdaMesh(peers, params), HCCL_E_NOT_SUPPORT);
+        TemplateResource resources;
+        resources.channels = {{1, {bad}}};
+        EXPECT_EQ(tpl.SendRecvData(OpParam{}, MakeRankIds(2), params, resources), HCCL_E_NOT_SUPPORT);
     }
 
     TEST_F(InsTempDpuAlltoAllMeshNdaTest, SendRecvNdaMeshSkipsZeroLengthWriteForRecvOnlyPeer)
@@ -328,8 +266,9 @@ namespace {
         ChannelInfo c2
             = MakeChannel(2, CommProtocol::COMM_PROTOCOL_ROCE, EndpointLocType::ENDPOINT_LOC_TYPE_HOST, 22, remote, 64);
 
-        std::vector<std::pair<u32, const ChannelInfo*>> peers = {{1, &c1}, {2, &c2}};
-        EXPECT_EQ(tpl.SendRecvNdaMesh(peers, params), HCCL_SUCCESS);
+        TemplateResource resources;
+        resources.channels = {{1, {c1}}, {2, {c2}}};
+        EXPECT_EQ(tpl.SendRecvData(OpParam{}, MakeRankIds(3), params, resources), HCCL_SUCCESS);
 
         // Record(ACK)×2 → peer1 Wait(ACK)+Write(DATA_SIGNAL) → peer2 Wait(ACK)+Record(DATA_SIGNAL)
         // → Wait(DATA_SIGNAL)+Record(FIN_ACK)×2 → Wait(FIN_ACK)×2，共 12 次原语
@@ -355,9 +294,8 @@ namespace {
         std::map<u32, std::vector<ChannelInfo>> channels;
         channels[1] = {MakeChannel(1, CommProtocol::COMM_PROTOCOL_ROCE, EndpointLocType::ENDPOINT_LOC_TYPE_HOST)};
         channels[2] = {MakeChannel(2, CommProtocol::COMM_PROTOCOL_ROCE, EndpointLocType::ENDPOINT_LOC_TYPE_HOST)};
-        std::vector<ThreadHandle> threads = {1};
 
-        EXPECT_EQ(tpl.PreCopyDataToCclInBuf(MakeRankIds(3), params, channels, threads), HCCL_SUCCESS);
+        EXPECT_EQ(tpl.PreCopyDataToCclInBuf(MakeRankIds(3), params, channels, tpl.threads_), HCCL_SUCCESS);
 
         ASSERT_EQ(LocalCopyCalls().size(), 1u); // 两个连续切片合并为一次拷贝
         EXPECT_EQ(LocalCopyCalls()[0].src.addr_, input);
@@ -381,9 +319,8 @@ namespace {
         std::map<u32, std::vector<ChannelInfo>> channels;
         channels[1] = {MakeChannel(1, CommProtocol::COMM_PROTOCOL_ROCE, EndpointLocType::ENDPOINT_LOC_TYPE_HOST)};
         channels[2] = {MakeChannel(2, CommProtocol::COMM_PROTOCOL_ROCE, EndpointLocType::ENDPOINT_LOC_TYPE_HOST)};
-        std::vector<ThreadHandle> threads = {1};
 
-        EXPECT_EQ(tpl.PreCopyDataToCclInBuf(MakeRankIds(3), params, channels, threads), HCCL_SUCCESS);
+        EXPECT_EQ(tpl.PreCopyDataToCclInBuf(MakeRankIds(3), params, channels, tpl.threads_), HCCL_SUCCESS);
 
         ASSERT_EQ(LocalCopyCalls().size(), 2u); // 目的不连续拆成两次拷贝
     }
@@ -401,9 +338,8 @@ namespace {
         std::map<u32, std::vector<ChannelInfo>> channels;
         channels[1] = {MakeChannel(1, CommProtocol::COMM_PROTOCOL_ROCE, EndpointLocType::ENDPOINT_LOC_TYPE_HOST)};
         channels[2] = {MakeChannel(2, CommProtocol::COMM_PROTOCOL_ROCE, EndpointLocType::ENDPOINT_LOC_TYPE_HOST)};
-        std::vector<ThreadHandle> threads = {1};
 
-        EXPECT_EQ(tpl.PostCopyDataToRecvBuf(MakeRankIds(3), params, channels, threads), HCCL_SUCCESS);
+        EXPECT_EQ(tpl.PostCopyDataToRecvBuf(MakeRankIds(3), params, channels, tpl.threads_), HCCL_SUCCESS);
 
         ASSERT_EQ(LocalCopyCalls().size(), 1u);
         EXPECT_EQ(LocalCopyCalls()[0].dst.addr_, output);
@@ -412,8 +348,117 @@ namespace {
     }
 
     // ---------------------------------------------------------------------------
-    // SendRecvData：ROCE 对端路由（ALLTOALL → 批量 MESH，ALLTOALLV → 逐对端）
+    // SendRecvData：固定和可变计数均使用批量 ROCE 握手
     // ---------------------------------------------------------------------------
+    TEST_F(InsTempDpuAlltoAllMeshNdaTest, RocePeersInOneLaneUseOnlyTheMainThread)
+    {
+        const auto ranks = MakeRankIds(5);
+        OpParam op{};
+        op.opType = HcclCMDType::HCCL_CMD_ALLTOALLV;
+        op.all2AllVDataDes.sendType = HCCL_DATA_TYPE_FP32;
+        InsTempDpuAlltoAllMeshNda mesh(op, 0, {ranks});
+        TopoInfoWithNetLayerDetails topo{};
+        topo.level0Topo = Level0Shape::MESH_1D;
+        u8 input[32] = {};
+        u8 output[32] = {};
+        u8 staging[320] = {};
+        u8 remote[sizeof(staging)] = {};
+        TemplateResource resources;
+        resources.threads = {10, 11, 12, 13};
+        for (u32 peer : {1u, 2u, 3u, 4u}) {
+            const bool crossHost = peer == 1 || peer == 3;
+            HcclChannelDesc channel{};
+            channel.remoteRank = peer;
+            channel.channelProtocol = crossHost ? COMM_PROTOCOL_ROCE : COMM_PROTOCOL_UB_CTP;
+            channel.remoteEndpoint.loc.locType
+                = crossHost ? EndpointLocType::ENDPOINT_LOC_TYPE_HOST : EndpointLocType::ENDPOINT_LOC_TYPE_DEVICE;
+            MeshChannelDescs().push_back(channel);
+            resources.channels[peer] = {MakeChannel(
+                peer, channel.channelProtocol, channel.remoteEndpoint.loc.locType, peer, remote, sizeof(remote))};
+        }
+        AlgResourceRequest request{};
+        ASSERT_EQ(mesh.CalcRes(nullptr, op, &topo, request), HCCL_SUCCESS);
+        EXPECT_EQ(request.slaveThreadNum, 2u);
+        const std::vector<u64> counts(ranks.size(), 1);
+        const std::vector<u64> displs(ranks.begin(), ranks.end());
+        auto data = MakeParams(5, counts, counts, displs, displs, input, output, staging, 0);
+        data.inputSliceStride = 32;
+        data.buffInfo.hcclBuff.size = sizeof(staging);
+        ASSERT_EQ(mesh.KernelRun(op, data, resources), HCCL_SUCCESS);
+        ASSERT_EQ(HandshakeCalls().size(), 12u);
+        for (const auto& call : HandshakeCalls()) {
+            EXPECT_EQ(call.thread, 10u);
+        }
+        ASSERT_EQ(GroupSyncCalls().size(), 2u);
+        for (const auto& sync : GroupSyncCalls()) {
+            EXPECT_EQ(sync.subThreads, (std::vector<ThreadHandle>{11, 12}));
+        }
+    }
+
+    TEST_F(InsTempDpuAlltoAllMeshNdaTest, TwoRoceLanesReserveOneExtraThreadAndRejoinBeforeSlotReuse)
+    {
+        constexpr u32 ranks = 8;
+        constexpr u64 slotBytes = 32;
+        const auto members = MakeRankIds(ranks);
+        OpParam op{};
+        op.opType = HcclCMDType::HCCL_CMD_ALLTOALLV;
+        op.all2AllVDataDes.sendType = HCCL_DATA_TYPE_FP32;
+        std::vector<u64> counts(ranks, 1);
+        op.all2AllVDataDes.sendCounts = counts.data();
+        InsTempDpuAlltoAllMeshNda algorithm(op, 0, {members});
+        TopoInfoWithNetLayerDetails topo{};
+        topo.level0Topo = Level0Shape::MESH_1D;
+        u8 input[128] = {};
+        u8 output[128] = {};
+        u8 staging[2 * ranks * slotBytes] = {};
+        u8 remote[sizeof(staging)] = {};
+        TemplateResource resources;
+        resources.threads = {10, 11, 12, 13, 14};
+        for (u32 peer = 1; peer < ranks; ++peer) {
+            const auto protocol = peer < 4 ? COMM_PROTOCOL_UB_CTP : COMM_PROTOCOL_ROCE;
+            const auto location
+                = peer < 4 ? EndpointLocType::ENDPOINT_LOC_TYPE_DEVICE : EndpointLocType::ENDPOINT_LOC_TYPE_HOST;
+            HcclChannelDesc channel{};
+            channel.remoteRank = peer;
+            channel.channelProtocol = protocol;
+            channel.remoteEndpoint.loc.locType = location;
+            MeshChannelDescs().push_back(channel);
+            resources.channels[peer] = {MakeChannel(peer, protocol, location, 100 + peer, remote, sizeof(remote))};
+        }
+        AlgResourceRequest request{};
+        ASSERT_EQ(algorithm.CalcRes(nullptr, op, &topo, request), HCCL_SUCCESS);
+        ASSERT_EQ(request.slaveThreadNum, 4u);
+        EXPECT_EQ(request.notifyNumOnMainThread, 4u);
+        const std::vector<u64> displacements(members.begin(), members.end());
+        auto data = MakeParams(ranks, counts, counts, displacements, displacements, input, output, staging, 0);
+        data.inputSliceStride = slotBytes;
+        data.buffInfo.hcclBuff.size = sizeof(staging);
+        ASSERT_EQ(algorithm.KernelRun(op, data, resources), HCCL_SUCCESS);
+        const auto& sync = GroupSyncCalls();
+        ASSERT_EQ(sync.size(), 3u);
+        EXPECT_TRUE(sync[0].beforeTransfer);
+        EXPECT_EQ(sync[0].subThreads, (std::vector<ThreadHandle>{11, 12, 13}));
+        EXPECT_TRUE(sync[1].beforeTransfer);
+        EXPECT_EQ(sync[1].subThreads, (std::vector<ThreadHandle>{14}));
+        EXPECT_FALSE(sync[2].beforeTransfer);
+        EXPECT_EQ(sync[2].subThreads, (std::vector<ThreadHandle>{11, 12, 13, 14}));
+        ASSERT_EQ(HandshakeCalls().size(), 24u);
+        for (const auto& call : HandshakeCalls()) {
+            EXPECT_EQ(call.thread, (call.channel & 1U) ? 14u : 10u);
+        }
+        ASSERT_EQ(WriteCalls().size(), 3u);
+        for (size_t peer = 0; peer < WriteCalls().size(); ++peer) {
+            EXPECT_EQ(WriteCalls()[peer].thread, resources.threads[peer + 1]);
+        }
+        ResetStubState();
+        op.opType = HcclCMDType::HCCL_CMD_ALLTOALL;
+        ASSERT_EQ(algorithm.KernelRun(op, data, resources), HCCL_SUCCESS);
+        ASSERT_EQ(GroupSyncCalls().size(), 2u);
+        for (const auto& call : HandshakeCalls()) {
+            EXPECT_EQ(call.thread, 10u);
+        }
+    }
+
     TEST_F(InsTempDpuAlltoAllMeshNdaTest, SendRecvDataRoutesAlltoallRocPeersToMeshBatch)
     {
         uint8_t input[256] = {};
@@ -449,7 +494,7 @@ namespace {
         EXPECT_EQ(WriteCalls().size(), 0u);
     }
 
-    TEST_F(InsTempDpuAlltoAllMeshNdaTest, SendRecvDataRoutesAlltoallvRocPeersPerPeer)
+    TEST_F(InsTempDpuAlltoAllMeshNdaTest, VariableCountMeshBatchesSendOnlyAndRecvOnlyPeers)
     {
         uint8_t input[256] = {};
         uint8_t output[256] = {};
@@ -463,22 +508,31 @@ namespace {
         std::strncpy(param.algTag, "ut", sizeof(param.algTag));
 
         TemplateDataParams params
-            = MakeParams(3, {0, 8, 8}, {0, 8, 8}, {0, 0, 0}, {0, 0, 0}, input, output, hcclBuff, 0);
+            = MakeParams(3, {0, 8, 0}, {0, 0, 5}, {0, 0, 0}, {0, 0, 0}, input, output, hcclBuff, 0);
         TemplateResource resource;
         resource.channels[1] = {
             MakeChannel(1, CommProtocol::COMM_PROTOCOL_ROCE, EndpointLocType::ENDPOINT_LOC_TYPE_HOST, 11, remote, 64)};
         resource.channels[2] = {
             MakeChannel(2, CommProtocol::COMM_PROTOCOL_ROCE, EndpointLocType::ENDPOINT_LOC_TYPE_HOST, 22, remote, 64)};
 
-        EXPECT_EQ(tpl.SendRecvData(param, MakeRankIds(3), params, resource), HCCL_SUCCESS);
-
-        ASSERT_EQ(BatchCalls().size(), 2u);
-        EXPECT_FALSE(BatchCalls()[0].start);
-        EXPECT_TRUE(BatchCalls()[1].start);
-        // 逐对端 SendRecvNda，每个对端一次完整 6 步握手
-        ASSERT_EQ(HandshakeCalls().size(), 12u);
-        EXPECT_EQ(HandshakeCalls()[0].notifyIdx, NOTIFY_IDX_ACK);
-        EXPECT_EQ(HandshakeCalls()[6].notifyIdx, NOTIFY_IDX_ACK); // 第二个对端重新从 ACK 开始
+        for (auto type : {HcclCMDType::HCCL_CMD_ALLTOALLV, HcclCMDType::HCCL_CMD_ALLTOALLVC}) {
+            ResetStubState();
+            param.opType = type;
+            ASSERT_EQ(tpl.SendRecvData(param, MakeRankIds(3), params, resource), HCCL_SUCCESS);
+            ASSERT_EQ(BatchCalls().size(), 2u);
+            const auto& calls = HandshakeCalls();
+            ASSERT_EQ(calls.size(), 12u);
+            EXPECT_EQ(calls[0].kind, HandshakeCall::kNotifyRecord);
+            EXPECT_EQ(calls[1].kind, HandshakeCall::kNotifyRecord);
+            EXPECT_EQ(calls[0].channel, 11u);
+            EXPECT_EQ(calls[1].channel, 22u);
+            EXPECT_EQ(calls[3].kind, HandshakeCall::kWriteWithNotify);
+            EXPECT_EQ(calls[3].len, 32u);
+            EXPECT_EQ(calls[5].kind, HandshakeCall::kNotifyRecord);
+            EXPECT_EQ(calls[5].notifyIdx, NOTIFY_IDX_DATA_SIGNAL);
+            EXPECT_EQ(calls[10].notifyIdx, NOTIFY_IDX_FIN_ACK);
+            EXPECT_EQ(calls[11].notifyIdx, NOTIFY_IDX_FIN_ACK);
+        }
     }
 
 } // namespace

@@ -8,12 +8,6 @@
  * See LICENSE in the root of the software repository for the full text of the License.
  */
 
-// InsV2AlltoAllVSerialSoleExecutor 的窗口编排（SerialAlltoAllWindow）UT：
-// 覆盖 Prepare 的 window/mesh 路由判定（uniform 校验 / meshSlot 容量比较）、
-// RunWindow 的 XOR 配对顺序、RunPeer 按 cap_ 分块。
-// 该窗口类位于 executor 源文件的匿名命名空间，本 TU 以 #include 生产源文件的方式纳入，
-// 同时屏蔽 REGISTER_EXEC_V2 / REGISTER_ALG_ATTRS，避免实例化 executor/模板注册。
-
 #include "nda_test_access.h"
 
 #include <cstring>
@@ -31,8 +25,6 @@
 namespace nda_ut {
 namespace {
 
-    using Window = SerialAlltoAllWindow<InsTempDpuAlltoAllMeshNda>;
-
     OpParam MakeExecutorOpParam(
         HcclCMDType opType, HcclDataType dataType, const u64* sendCounts, const u64* recvCounts, const u64* sdispls,
         const u64* rdispls)
@@ -48,43 +40,6 @@ namespace {
         op.all2AllVDataDes.rdispls = const_cast<u64*>(rdispls);
         return op;
     }
-
-    AlgResourceCtxSerializable MakeExecutorContext(
-        u32 rank, u32 size, void* cclAddr, u64 cclSize, const std::vector<ChannelInfo>& channels,
-        const std::vector<ThreadHandle>& threads)
-    {
-        AlgResourceCtxSerializable ctx{};
-        ctx.topoInfo.userRank = rank;
-        ctx.topoInfo.userRankSize = size;
-        ctx.cclMem.addr = cclAddr;
-        ctx.cclMem.size = cclSize;
-        ctx.channels.push_back(channels);
-        ctx.threads = threads;
-        return ctx;
-    }
-
-    // 为每个对端构造一条 channel，remoteCclMem.addr 用 baseAddr + peer*stride 区分，便于断言配对顺序
-    std::vector<ChannelInfo> MakePeerChannels(u32 size, u32 rank, u64 remoteCclSize, u8* baseAddr, u64 stride = 0x100)
-    {
-        std::vector<ChannelInfo> channels;
-        for (u32 peer = 0; peer < size; ++peer) {
-            if (peer == rank) {
-                continue;
-            }
-            void* remoteAddr
-                = stride == 0 ? static_cast<void*>(baseAddr) : static_cast<void*>(baseAddr + peer * stride);
-            channels.push_back(MakeChannel(
-                peer, CommProtocol::COMM_PROTOCOL_ROCE, EndpointLocType::ENDPOINT_LOC_TYPE_HOST, 100 + peer, remoteAddr,
-                remoteCclSize));
-        }
-        return channels;
-    }
-
-    class SerialAlltoAllWindowTest : public ::testing::Test {
-    protected:
-        void SetUp() override { ResetStubState(); }
-        void TearDown() override { ResetStubState(); }
-    };
 
     struct UnusedTopoMatch {
         HcclResult MatchTopo(TopoInfoWithNetLayerDetails*, AlgHierarchyInfoForAllLevel&, const AlgAttrs&)
@@ -105,7 +60,7 @@ namespace {
         }
     };
 
-    class SerialMeshCapacityTest : public ::testing::Test {
+    class SerialMeshExecutorTest : public ::testing::Test {
     protected:
         void SetUp() override
         {
@@ -113,299 +68,277 @@ namespace {
             MeshRecordingTemplate::rounds.clear();
         }
 
-        HcclResult RunMesh(u64 count, bool symmetric, u32 rankSize = 4)
+        void Prepare(u32 rank, const std::vector<u64>& peerCounts, const std::vector<u64>& cclBytes)
         {
-            std::vector<u64> counts(rankSize, count);
-            std::vector<u64> displs(rankSize);
-            std::vector<u64> peerDispls(rankSize, 0);
-            std::vector<u32> ranks(rankSize);
+            const u32 rankSize = peerCounts.size();
+            counts = peerCounts;
+            displs.resize(rankSize);
+            memory.resize(rankSize);
+            std::vector<u32> ranks;
+            context = {};
+            context.channels.resize(1);
+            u64 total = 0;
             for (u32 peer = 0; peer < rankSize; ++peer) {
-                displs[peer] = peer * count;
-                ranks[peer] = peer;
+                ranks.push_back(peer);
+                displs[peer] = total;
+                total += counts[peer];
+                memory[peer].resize(cclBytes[peer]);
+                if (peer != rank) {
+                    context.channels.front().push_back(MakeChannel(
+                        peer, COMM_PROTOCOL_ROCE, EndpointLocType::ENDPOINT_LOC_TYPE_HOST, 100 + peer,
+                        memory[peer].data(), cclBytes[peer]));
+                }
             }
-            OpParam param = MakeExecutorOpParam(
-                HcclCMDType::HCCL_CMD_ALLTOALLVC, HCCL_DATA_TYPE_FP32, counts.data(), counts.data(), displs.data(),
+            input.resize(total);
+            output.resize(total);
+            param = MakeExecutorOpParam(
+                HcclCMDType::HCCL_CMD_ALLTOALLV, HCCL_DATA_TYPE_FP32, counts.data(), counts.data(), displs.data(),
                 displs.data());
-            param.supportSymmetricMemory = symmetric;
-            param.varMemSize = ALL_TO_ALL_V_VECTOR_NUM * counts.size() * sizeof(u64);
-            param.all2AllVDataDes.peerRdispls = peerDispls.data();
-            std::vector<u8> memory(1024);
-            const auto channels = MakePeerChannels(rankSize, 0, memory.size(), memory.data(), 0);
-            auto context = MakeExecutorContext(0, rankSize, memory.data(), memory.size(), channels, {1});
+            param.inputPtr = input.data();
+            param.outputPtr = output.data();
+            param.varMemSize = ALL_TO_ALL_V_VECTOR_NUM * rankSize * sizeof(u64);
+            context.topoInfo.userRank = rank;
+            context.topoInfo.userRankSize = rankSize;
             context.algHierarchyInfo.infos = {{ranks}};
-            InsV2AlltoAllVSerialSoleExecutor<UnusedTopoMatch, MeshRecordingTemplate> executor;
-            return executor.RunMesh(param, context);
+            context.cclMem.addr = memory[rank].data();
+            context.cclMem.size = cclBytes[rank];
+            context.threads = {1};
         }
+
+        template <typename MeshTemplate = MeshRecordingTemplate>
+        HcclResult Run()
+        {
+            InsV2AlltoAllVSerialSoleExecutor<UnusedTopoMatch, MeshTemplate> executor;
+            return executor.Orchestrate(param, context);
+        }
+
+        OpParam param{};
+        AlgResourceCtxSerializable context{};
+        std::vector<u64> counts;
+        std::vector<u64> displs;
+        std::vector<std::vector<u8>> memory;
+        std::vector<float> input;
+        std::vector<float> output;
     };
 
-    TEST_F(SerialMeshCapacityTest, SymmetricOversizeStopsBeforeKernel)
+    TEST_F(SerialMeshExecutorTest, AllThreeOperatorsUseTheSameRoundAndTailOffsets)
     {
-        EXPECT_EQ(RunMesh(33, true), HCCL_E_PARA);
-        EXPECT_TRUE(MeshRecordingTemplate::rounds.empty());
-        EXPECT_TRUE(LocalCopyCalls().empty());
-        EXPECT_TRUE(WriteCalls().empty());
-        EXPECT_TRUE(HandshakeCalls().empty());
-        EXPECT_TRUE(BatchCalls().empty());
+        Prepare(0, {33, 33, 33, 33}, {1024, 1024, 1024, 1024});
+        for (auto type :
+             {HcclCMDType::HCCL_CMD_ALLTOALL, HcclCMDType::HCCL_CMD_ALLTOALLV, HcclCMDType::HCCL_CMD_ALLTOALLVC}) {
+            param.opType = type;
+            for (bool symmetric : {false, true}) {
+                param.supportSymmetricMemory = symmetric;
+                auto& rounds = MeshRecordingTemplate::rounds;
+                rounds.clear();
+                ASSERT_EQ(Run(), HCCL_SUCCESS);
+                ASSERT_EQ(rounds.size(), 2U);
+                EXPECT_EQ(rounds[0].count, 32U);
+                EXPECT_EQ(rounds[1].count, 1U);
+                EXPECT_EQ(rounds[0].inputSliceStride, 128U);
+                EXPECT_EQ(rounds[1].inputSliceStride, 128U);
+                EXPECT_EQ(rounds[1].sendCounts, std::vector<u64>(4, 1));
+                EXPECT_EQ(rounds[1].sdispls, (std::vector<u64>{32, 65, 98, 131}));
+                EXPECT_EQ(rounds[1].rdispls, rounds[1].sdispls);
+                EXPECT_FALSE(rounds[1].enableRemoteMemAccess);
+            }
+        }
     }
 
-    TEST_F(SerialMeshCapacityTest, SymmetricBoundaryKeepsSingleRoundWithCclSemantics)
+    TEST_F(SerialMeshExecutorTest, SymmetricFixedCountKeepsCompactSingleRound)
     {
-        ASSERT_EQ(RunMesh(32, true), HCCL_SUCCESS);
-        ASSERT_EQ(MeshRecordingTemplate::rounds.size(), 1U);
-        const auto& data = MeshRecordingTemplate::rounds[0];
-        EXPECT_EQ(data.count, 32U);
-        EXPECT_EQ(data.inputSliceStride, 128U);
-        EXPECT_FALSE(data.enableRemoteMemAccess);
-    }
-
-    TEST_F(SerialMeshCapacityTest, SymmetricSmallKeepsExistingCompactStride)
-    {
-        ASSERT_EQ(RunMesh(7, true), HCCL_SUCCESS);
+        Prepare(0, {7, 7}, {1024, 1024});
+        param.opType = HcclCMDType::HCCL_CMD_ALLTOALL;
+        param.supportSymmetricMemory = true;
+        ASSERT_EQ(Run(), HCCL_SUCCESS);
         ASSERT_EQ(MeshRecordingTemplate::rounds.size(), 1U);
         EXPECT_EQ(MeshRecordingTemplate::rounds[0].inputSliceStride, 28U);
-        EXPECT_EQ(MeshRecordingTemplate::rounds[0].count, 7U);
-        EXPECT_FALSE(MeshRecordingTemplate::rounds[0].enableRemoteMemAccess);
     }
 
-    TEST_F(SerialMeshCapacityTest, OrdinaryMeshKeepsTwoRoundsAndTailOffsets)
+    TEST_F(SerialMeshExecutorTest, VariableCountsAgreeOnSlotStrideAcrossRanks)
     {
-        ASSERT_EQ(RunMesh(33, false), HCCL_SUCCESS);
-        ASSERT_EQ(MeshRecordingTemplate::rounds.size(), 2U);
-        const auto& first = MeshRecordingTemplate::rounds[0];
-        const auto& tail = MeshRecordingTemplate::rounds[1];
-        EXPECT_EQ(first.count, 32U);
-        EXPECT_EQ(tail.count, 1U);
-        EXPECT_EQ(first.inputSliceStride, 128U);
-        EXPECT_EQ(tail.inputSliceStride, 128U);
-        EXPECT_EQ(tail.sendCounts, std::vector<u64>(4, 1));
-        EXPECT_EQ(tail.sdispls, (std::vector<u64>{32, 65, 98, 131}));
-        EXPECT_FALSE(tail.enableRemoteMemAccess);
+        for (auto type : {HcclCMDType::HCCL_CMD_ALLTOALLV, HcclCMDType::HCCL_CMD_ALLTOALLVC}) {
+            MeshRecordingTemplate::rounds.clear();
+            for (u32 rank : {0U, 1U}) {
+                Prepare(rank, {rank == 0 ? 32U : 1U, 1U}, {1024, 1024});
+                param.opType = type;
+                param.supportSymmetricMemory = true;
+                ASSERT_EQ(Run(), HCCL_SUCCESS);
+            }
+            const auto& rounds = MeshRecordingTemplate::rounds;
+            ASSERT_EQ(rounds.size(), 2U);
+            EXPECT_EQ(rounds[0].count, 32U);
+            EXPECT_EQ(rounds[1].count, 1U);
+            EXPECT_EQ(rounds[0].inputSliceStride, 256U);
+            EXPECT_EQ(rounds[1].inputSliceStride, rounds[0].inputSliceStride);
+        }
     }
 
-    TEST_F(SerialMeshCapacityTest, SingleRankSelfCopyDoesNotRequirePeerCclSlot)
+    TEST_F(SerialMeshExecutorTest, DifferentCclSizesAgreeOnRemoteOffsetsAndChunkLengths)
     {
-        ASSERT_EQ(RunMesh(129, true, 1), HCCL_SUCCESS);
-        ASSERT_EQ(MeshRecordingTemplate::rounds.size(), 1U);
-        EXPECT_EQ(MeshRecordingTemplate::rounds[0].count, 129U);
+        for (u32 rank : {0U, 1U}) {
+            ResetStubState();
+            const u32 peer = 1 - rank;
+            std::vector<u64> peerCounts(2, 0);
+            peerCounts[peer] = 40;
+            Prepare(rank, peerCounts, {1024, 512});
+            ASSERT_EQ(Run<InsTempDpuAlltoAllMeshNda>(), HCCL_SUCCESS);
+            std::vector<u64> lengths;
+            for (const auto& call : HandshakeCalls()) {
+                if (call.kind == HandshakeCall::kWriteWithNotify) {
+                    EXPECT_EQ(call.src, memory[rank].data() + peer * 128);
+                    EXPECT_EQ(call.dst, memory[peer].data() + 256 + rank * 128);
+                    lengths.push_back(call.len);
+                }
+            }
+            EXPECT_EQ(lengths, (std::vector<u64>{128, 32}));
+            std::vector<u64> received;
+            for (const auto& copy : LocalCopyCalls()) {
+                if (copy.dst.addr_ == output.data()) {
+                    EXPECT_EQ(copy.src.addr_, memory[rank].data());
+                    EXPECT_EQ(copy.src.offset_, 256U + peer * 128U);
+                    EXPECT_EQ(copy.dst.offset_, received.empty() ? 0U : 128U);
+                    received.push_back(copy.dst.size_);
+                }
+            }
+            EXPECT_EQ(received, lengths);
+        }
     }
 
-    TEST_F(SerialAlltoAllWindowTest, PrepareDegenerateSingleRankFallsBackToMesh)
+    TEST_F(SerialMeshExecutorTest, CachedMeshReservationServesLaterNonSymmetricRounds)
     {
-        u64 sendCounts[1] = {0};
-        u64 recvCounts[1] = {0};
-        u64 sdispls[1] = {0};
-        u64 rdispls[1] = {0};
-        OpParam op = MakeExecutorOpParam(
-            HcclCMDType::HCCL_CMD_ALLTOALLV, HCCL_DATA_TYPE_FP32, sendCounts, recvCounts, sdispls, rdispls);
-        AlgResourceCtxSerializable ctx = MakeExecutorContext(0, 1, reinterpret_cast<void*>(0x1000), 8192, {}, {1});
-        Window window(op, ctx);
-        bool handled = true;
-        EXPECT_EQ(window.Prepare(handled), HCCL_SUCCESS);
-        EXPECT_FALSE(handled);
+        constexpr u32 ranks = 4;
+        Prepare(0, {33, 33, 33, 33}, {1024, 1024, 1024, 1024});
+        param.opType = HcclCMDType::HCCL_CMD_ALLTOALL;
+        param.opMode = OpMode::OPBASE;
+        TopoInfoWithNetLayerDetails topo{};
+        topo.level0Topo = Level0Shape::MESH_1D;
+        InsTempDpuAlltoAllMeshNda mesh(param, 0, {MakeRankIds(ranks)});
+        for (u32 peer = 1; peer < ranks; ++peer) {
+            HcclChannelDesc desc{};
+            desc.remoteRank = peer;
+            desc.channelProtocol = COMM_PROTOCOL_ROCE;
+            desc.remoteEndpoint.loc.locType = EndpointLocType::ENDPOINT_LOC_TYPE_HOST;
+            MeshChannelDescs().push_back(desc);
+        }
+        const auto setFixedCount = [&](u64 count) {
+            for (u32 peer = 0; peer < ranks; ++peer) {
+                counts[peer] = count;
+                displs[peer] = peer * count;
+            }
+        };
+        // Either a small ordinary call or a symmetric call can create this OPBASE context.
+        for (bool symmetric : {false, true}) {
+            SCOPED_TRACE(symmetric);
+            setFixedCount(symmetric ? 33U : 1U);
+            param.supportSymmetricMemory = symmetric;
+            AlgResourceRequest request{};
+            ASSERT_EQ(mesh.CalcRes(nullptr, param, &topo, request), HCCL_SUCCESS);
+            ASSERT_EQ(request.slaveThreadNum, 1U);
+            EXPECT_EQ(request.notifyNumOnMainThread, 1U);
+            context.threads = {10, 11};
+            HandshakeCalls().clear();
+            ASSERT_EQ(Run<InsTempDpuAlltoAllMeshNda>(), HCCL_SUCCESS);
+            ASSERT_FALSE(HandshakeCalls().empty());
+            for (const auto& call : HandshakeCalls()) {
+                EXPECT_EQ(call.thread, 10U);
+            }
+
+            setFixedCount(33);
+            param.supportSymmetricMemory = false;
+            HandshakeCalls().clear();
+            ASSERT_EQ(Run<InsTempDpuAlltoAllMeshNda>(), HCCL_SUCCESS);
+            ASSERT_EQ(HandshakeCalls().size(), 36U); // Two rounds, three peers, six handshakes per peer.
+            for (const auto& call : HandshakeCalls()) {
+                EXPECT_EQ(call.thread, call.channel % 2 == 0 ? 10U : 11U);
+            }
+        }
     }
 
-    TEST_F(SerialAlltoAllWindowTest, PrepareMissingChannelsFallsBackToMesh)
+    TEST_F(SerialMeshExecutorTest, FixedMeshRejoinsBothRoceLanesInFullAndTailRounds)
     {
-        u64 sendCounts[2] = {0, 0};
-        u64 recvCounts[2] = {0, 0};
-        u64 sdispls[2] = {0, 0};
-        u64 rdispls[2] = {0, 0};
-        OpParam op = MakeExecutorOpParam(
-            HcclCMDType::HCCL_CMD_ALLTOALLV, HCCL_DATA_TYPE_FP32, sendCounts, recvCounts, sdispls, rdispls);
-        AlgResourceCtxSerializable ctx = MakeExecutorContext(0, 2, reinterpret_cast<void*>(0x1000), 8192, {}, {1});
-        ctx.channels.clear(); // 外层 channels 为空（size 0）→ 不满足 channels.size()==1
-        Window window(op, ctx);
-        bool handled = true;
-        EXPECT_EQ(window.Prepare(handled), HCCL_SUCCESS);
-        EXPECT_FALSE(handled);
+        // 128-byte slots hold 32 FP32 values. Each peer sends one full slot and a one-element tail.
+        Prepare(0, {33, 33, 33, 33}, {1024, 1024, 1024, 1024});
+        param.opType = HcclCMDType::HCCL_CMD_ALLTOALL;
+        param.supportSymmetricMemory = false;
+        context.threads = {10, 11, 12}; // main/even RoCE peer, UB peer, odd RoCE peer
+        auto& ub = context.channels.front().front();
+        ASSERT_EQ(ub.remoteRank, 1U);
+        ub.protocol = COMM_PROTOCOL_UB_CTP;
+        ub.locationType = EndpointLocType::ENDPOINT_LOC_TYPE_DEVICE;
+        ASSERT_EQ(Run<InsTempDpuAlltoAllMeshNda>(), HCCL_SUCCESS);
+
+        constexpr size_t handshakesPerRound = 12; // six per RoCE peer
+        const auto& sync = GroupSyncCalls();
+        const auto& handshakes = HandshakeCalls();
+        ASSERT_EQ(sync.size(), 6U);
+        ASSERT_EQ(handshakes.size(), 2 * handshakesPerRound);
+        for (size_t round = 0; round < 2; ++round) {
+            SCOPED_TRACE(round);
+            const auto& ubStart = sync[round * 3];
+            const auto& roceStart = sync[round * 3 + 1];
+            const auto& join = sync[round * 3 + 2];
+            EXPECT_TRUE(ubStart.beforeTransfer);
+            EXPECT_TRUE(roceStart.beforeTransfer);
+            EXPECT_FALSE(join.beforeTransfer);
+            EXPECT_EQ(ubStart.subThreads, (std::vector<ThreadHandle>{11}));
+            EXPECT_EQ(roceStart.subThreads, (std::vector<ThreadHandle>{12}));
+            EXPECT_EQ(join.subThreads, (std::vector<ThreadHandle>{11, 12}));
+            EXPECT_EQ(roceStart.notifyIndices, (std::vector<u32>{0}));
+            EXPECT_EQ(join.notifyIndices, (std::vector<u32>{0, 1}));
+            EXPECT_EQ(roceStart.handshakeCount, round * handshakesPerRound);
+            EXPECT_EQ(join.handshakeCount, (round + 1) * handshakesPerRound);
+
+            std::vector<ChannelHandle> writeChannels;
+            for (size_t i = round * handshakesPerRound; i < (round + 1) * handshakesPerRound; ++i) {
+                const auto& call = handshakes[i];
+                ASSERT_TRUE(call.channel == 102 || call.channel == 103);
+                EXPECT_EQ(call.thread, call.channel == 102 ? 10U : 12U);
+                if (call.kind == HandshakeCall::kWriteWithNotify) {
+                    writeChannels.push_back(call.channel);
+                    EXPECT_EQ(call.len, round == 0 ? 128U : 4U);
+                }
+            }
+            EXPECT_EQ(writeChannels, (std::vector<ChannelHandle>{102, 103}));
+        }
     }
 
-    TEST_F(SerialAlltoAllWindowTest, PrepareEmptyThreadsFallsBackToMesh)
+    TEST_F(SerialMeshExecutorTest, SmallCclSlotsFitWholeElements)
     {
-        u64 sendCounts[2] = {0, 1};
-        u64 recvCounts[2] = {0, 1};
-        u64 sdispls[2] = {0, 0};
-        u64 rdispls[2] = {0, 0};
-        OpParam op = MakeExecutorOpParam(
-            HcclCMDType::HCCL_CMD_ALLTOALLV, HCCL_DATA_TYPE_FP32, sendCounts, recvCounts, sdispls, rdispls);
-        u8 base[4] = {};
-        std::vector<ChannelInfo> channels = MakePeerChannels(2, 0, 8192, base);
-        AlgResourceCtxSerializable ctx = MakeExecutorContext(0, 2, base, 8192, channels, {});
-        Window window(op, ctx);
-        bool handled = true;
-        EXPECT_EQ(window.Prepare(handled), HCCL_SUCCESS);
-        EXPECT_FALSE(handled);
+        Prepare(0, {0, 15, 0}, {256, 256, 256});
+        ASSERT_EQ(Run(), HCCL_SUCCESS);
+        const auto& rounds = MeshRecordingTemplate::rounds;
+        ASSERT_EQ(rounds.size(), 2U);
+        EXPECT_EQ(rounds[0].inputSliceStride, 40U);
+        EXPECT_EQ(rounds[0].sendCounts[1], 10U);
+        EXPECT_EQ(rounds[1].sendCounts[1], 5U);
+        EXPECT_EQ(rounds[1].sdispls[1], 10U);
     }
 
-    TEST_F(SerialAlltoAllWindowTest, PrepareMissingPeerChannelFailsBeforeCommunication)
+    TEST_F(SerialMeshExecutorTest, CclTooSmallForOneElementStopsBeforeKernel)
     {
-        const u32 rank = 0;
-        const u32 size = 4;
-        u64 sendCounts[4] = {0, 1, 1, 1};
-        u64 recvCounts[4] = {0, 1, 1, 1};
-        u64 sdispls[4] = {0, 0, 0, 0};
-        u64 rdispls[4] = {0, 0, 0, 0};
-        OpParam op = MakeExecutorOpParam(
-            HcclCMDType::HCCL_CMD_ALLTOALLV, HCCL_DATA_TYPE_FP32, sendCounts, recvCounts, sdispls, rdispls);
+        Prepare(0, {0, 1}, {4, 1024});
+        EXPECT_EQ(Run(), HCCL_E_INTERNAL);
+        EXPECT_TRUE(MeshRecordingTemplate::rounds.empty());
+    }
 
-        u8 base[4] = {};
-        std::vector<ChannelInfo> channels;
-        channels.push_back(
-            MakeChannel(1, CommProtocol::COMM_PROTOCOL_ROCE, EndpointLocType::ENDPOINT_LOC_TYPE_HOST, 11, base, 1024));
-        AlgResourceCtxSerializable ctx = MakeExecutorContext(rank, size, base, 1024, channels, {1});
-        Window window(op, ctx);
-        bool handled = true;
-        EXPECT_EQ(window.Prepare(handled), HCCL_E_PARA);
-        EXPECT_FALSE(handled);
-        EXPECT_TRUE(LocalCopyCalls().empty());
-        EXPECT_TRUE(WriteCalls().empty());
+    TEST_F(SerialMeshExecutorTest, MissingPeerChannelStopsBeforeKernel)
+    {
+        Prepare(0, {0, 1, 1}, {1024, 1024, 1024});
+        context.channels.front().pop_back();
+        EXPECT_EQ(Run(), HCCL_E_PARA);
+        EXPECT_TRUE(MeshRecordingTemplate::rounds.empty());
+    }
+
+    TEST_F(SerialMeshExecutorTest, SingleRankCopiesSelfWithoutCcl)
+    {
+        Prepare(0, {129}, {0});
+        param.supportSymmetricMemory = true;
+        ASSERT_EQ(Run<InsTempDpuAlltoAllMeshNda>(), HCCL_SUCCESS);
+        ASSERT_EQ(LocalCopyCalls().size(), 1U);
+        EXPECT_EQ(LocalCopyCalls()[0].src.count_, 129U);
+        EXPECT_EQ(LocalCopyCalls()[0].dst.addr_, output.data());
         EXPECT_TRUE(HandshakeCalls().empty());
-        EXPECT_TRUE(BatchCalls().empty());
-    }
-
-    TEST_F(SerialAlltoAllWindowTest, PrepareAlltoallUniformSmallRoutesMesh)
-    {
-        const u64 fixedCount = 128;
-        u64 sendCounts[2] = {fixedCount, fixedCount};
-        u64 recvCounts[2] = {fixedCount, fixedCount};
-        u64 sdispls[2] = {0, 0};
-        u64 rdispls[2] = {0, 0};
-        OpParam op = MakeExecutorOpParam(
-            HcclCMDType::HCCL_CMD_ALLTOALL, HCCL_DATA_TYPE_FP32, sendCounts, recvCounts, sdispls, rdispls);
-        u8 base[4] = {};
-        std::vector<ChannelInfo> channels = MakePeerChannels(2, 0, 8192, base);
-        AlgResourceCtxSerializable ctx = MakeExecutorContext(0, 2, base, 8192, channels, {1});
-        Window window(op, ctx);
-        bool handled = true;
-        EXPECT_EQ(window.Prepare(handled), HCCL_SUCCESS);
-        EXPECT_FALSE(handled); // uniform 且固定 count 不超过 meshSlot → mesh 路径
-    }
-
-    TEST_F(SerialAlltoAllWindowTest, PrepareAlltoallNonUniformRoutesWindow)
-    {
-        const u64 fixedCount = 128;
-        u64 sendCounts[2] = {fixedCount, fixedCount};
-        u64 recvCounts[2] = {fixedCount, fixedCount};
-        u64 sdispls[2] = {0, 0};
-        u64 rdispls[2] = {0, 0};
-        OpParam op = MakeExecutorOpParam(
-            HcclCMDType::HCCL_CMD_ALLTOALL, HCCL_DATA_TYPE_FP32, sendCounts, recvCounts, sdispls, rdispls);
-        u8 base[4] = {};
-        // 对端 remoteCclMem.size 与本端 cclMem.size 不一致 → non-uniform → 窗口路径
-        std::vector<ChannelInfo> channels = MakePeerChannels(2, 0, 4096, base);
-        AlgResourceCtxSerializable ctx = MakeExecutorContext(0, 2, base, 8192, channels, {1});
-        Window window(op, ctx);
-        bool handled = false;
-        EXPECT_EQ(window.Prepare(handled), HCCL_SUCCESS);
-        EXPECT_TRUE(handled);
-    }
-
-    TEST_F(SerialAlltoAllWindowTest, PrepareAlltoallvRoutesWindow)
-    {
-        u64 sendCounts[2] = {0, 300};
-        u64 recvCounts[2] = {0, 300};
-        u64 sdispls[2] = {0, 0};
-        u64 rdispls[2] = {0, 0};
-        OpParam op = MakeExecutorOpParam(
-            HcclCMDType::HCCL_CMD_ALLTOALLV, HCCL_DATA_TYPE_FP32, sendCounts, recvCounts, sdispls, rdispls);
-        u8 base[4] = {};
-        std::vector<ChannelInfo> channels = MakePeerChannels(2, 0, 8192, base);
-        AlgResourceCtxSerializable ctx = MakeExecutorContext(0, 2, base, 8192, channels, {1});
-        Window window(op, ctx);
-        bool handled = false;
-        EXPECT_EQ(window.Prepare(handled), HCCL_SUCCESS);
-        EXPECT_TRUE(handled);
-    }
-
-    TEST_F(SerialAlltoAllWindowTest, RunWindowVisitsPeersInXorOrder)
-    {
-        const u32 rank = 1;
-        const u32 size = 4;
-        u64 sendCounts[4] = {1, 0, 1, 1};
-        u64 recvCounts[4] = {1, 0, 1, 1};
-        u64 sdispls[4] = {0, 0, 0, 0};
-        u64 rdispls[4] = {0, 0, 0, 0};
-        OpParam op = MakeExecutorOpParam(
-            HcclCMDType::HCCL_CMD_ALLTOALLV, HCCL_DATA_TYPE_FP32, sendCounts, recvCounts, sdispls, rdispls);
-
-        u8 base[4] = {};
-        u8* peerBase = reinterpret_cast<u8*>(0x20000);
-        std::vector<ChannelInfo> channels = MakePeerChannels(size, rank, 8192, peerBase);
-        AlgResourceCtxSerializable ctx = MakeExecutorContext(rank, size, base, 8192, channels, {1});
-        Window window(op, ctx);
-        bool handled = false;
-        ASSERT_EQ(window.Prepare(handled), HCCL_SUCCESS);
-        ASSERT_TRUE(handled);
-
-        EXPECT_EQ(window.RunWindow(), HCCL_SUCCESS);
-
-        // rank=1, size=4 → limit=4，step 1..3 → peer = 1^step：0、3、2
-        ASSERT_EQ(WriteCalls().size(), 3u);
-        const u32 expectedPeers[3] = {0, 3, 2};
-        for (u32 i = 0; i < 3; ++i) {
-            ASSERT_EQ(WriteCalls()[i].txDst.size(), 1u);
-            const void* expectedAddr = static_cast<void*>(peerBase + expectedPeers[i] * 0x100);
-            EXPECT_EQ(WriteCalls()[i].txDst[0].addr_, expectedAddr);
-        }
-    }
-
-    TEST_F(SerialAlltoAllWindowTest, RunPeerChunksLargeTransferByCap)
-    {
-        const u32 rank = 0;
-        const u32 size = 2;
-        const u64 total = 300; // cap_ = 512 / 4 = 128 → 3 个 chunk（128/128/44）
-        u64 sendCounts[2] = {0, total};
-        u64 recvCounts[2] = {0, total};
-        u64 sdispls[2] = {0, 0};
-        u64 rdispls[2] = {0, 0};
-        OpParam op = MakeExecutorOpParam(
-            HcclCMDType::HCCL_CMD_ALLTOALLV, HCCL_DATA_TYPE_FP32, sendCounts, recvCounts, sdispls, rdispls);
-
-        u8 base[4] = {};
-        std::vector<ChannelInfo> channels = MakePeerChannels(size, rank, 1024, base, 0);
-        AlgResourceCtxSerializable ctx = MakeExecutorContext(rank, size, base, 1024, channels, {1});
-        Window window(op, ctx);
-        bool handled = false;
-        ASSERT_EQ(window.Prepare(handled), HCCL_SUCCESS);
-        ASSERT_TRUE(handled);
-
-        EXPECT_EQ(window.RunPeer(1), HCCL_SUCCESS);
-
-        // 300 / cap(128) = 3 次窗口 chunk，每次一个 SendRecvWriteNda
-        ASSERT_EQ(WriteCalls().size(), 3u);
-        for (u32 i = 0; i < 3; ++i) {
-            ASSERT_EQ(WriteCalls()[i].txSrc.size(), 1u);
-        }
-        EXPECT_EQ(WriteCalls()[0].txSrc[0].count_, 128u);
-        EXPECT_EQ(WriteCalls()[1].txSrc[0].count_, 128u);
-        EXPECT_EQ(WriteCalls()[2].txSrc[0].count_, 44u);
-    }
-
-    TEST_F(SerialAlltoAllWindowTest, RunSelfTakesMinOfSendAndRecvCounts)
-    {
-        const u32 rank = 0;
-        const u32 size = 2;
-        // 本端 sendCounts(5) > recvCounts(3)：取小后只拷 3 个元素，避免越过 output 的 recv 槽位
-        u64 sendCounts[2] = {5, 0};
-        u64 recvCounts[2] = {3, 0};
-        u64 sdispls[2] = {0, 0};
-        u64 rdispls[2] = {0, 0};
-        OpParam op = MakeExecutorOpParam(
-            HcclCMDType::HCCL_CMD_ALLTOALLV, HCCL_DATA_TYPE_FP32, sendCounts, recvCounts, sdispls, rdispls);
-
-        u8 base[4] = {};
-        std::vector<ChannelInfo> channels = MakePeerChannels(size, rank, 1024, base, 0);
-        AlgResourceCtxSerializable ctx = MakeExecutorContext(rank, size, base, 1024, channels, {1});
-        Window window(op, ctx);
-        bool handled = false;
-        ASSERT_EQ(window.Prepare(handled), HCCL_SUCCESS);
-        ASSERT_TRUE(handled);
-
-        EXPECT_EQ(window.RunSelf(), HCCL_SUCCESS);
-
-        ASSERT_EQ(LocalCopyCalls().size(), 1u);
-        EXPECT_EQ(LocalCopyCalls()[0].src.count_, 3u);
-        EXPECT_EQ(LocalCopyCalls()[0].dst.count_, 3u);
     }
 
 } // namespace

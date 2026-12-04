@@ -32,10 +32,10 @@ public:
         const TopoInfoWithNetLayerDetails* topoInfo, const OpParam& param, const char* algName) const override;
 
 private:
-    HcclResult PrepareMesh(
+    HcclResult PrepareMeshResources(
         const OpParam& param, const AlgResourceCtxSerializable& resCtx, TemplateResource& resources,
         TemplateDataParams& data);
-    HcclResult RunMesh(const OpParam& param, const AlgResourceCtxSerializable& resCtx);
+    HcclResult OrchestrateLoop(const OpParam& param, const AlgResourceCtxSerializable& resCtx);
 };
 
 } // namespace ops_hccl

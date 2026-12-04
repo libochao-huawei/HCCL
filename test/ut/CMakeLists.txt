@@ -47,8 +47,7 @@ add_subdirectory(common/hostdpu_inline_reduce)
 add_subdirectory(alltoall_hier)
 add_subdirectory(hccl_gen_task_superkernel)
 add_subdirectory(aicpu_task_cache)
-# alltoall_nda: InsTempDpuAlltoAllMeshNda 模板 host 侧 UT（RunWindowChunk / SendRecvNda /
-# SendRecvNdaMesh / AppendCopy 合并），直连编译生产模板源文件，wrapper/hcomm 依赖桩化。
+# alltoall_nda: InsTempDpuAlltoAllMeshNda 的窗口收发、Mesh 批量握手和连续切片合并测试。
 add_subdirectory(alltoall_nda)
 # alltoall_nda_selector: AlltoAllAutoSelector::SelectNdaAlgo 生产实现 UT（空拓扑/层级边界/
 # 输入输出重叠/level0Topo 形状守卫），复用 selector_engine 的 auto_selector_base 桩。

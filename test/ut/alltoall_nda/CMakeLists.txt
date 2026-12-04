@@ -9,8 +9,7 @@
 # ---------------------------------------------------------------------------
 
 # InsTempDpuAlltoAllMeshNda 模板 host 侧 UT：
-# 直连编译生产 ins_temp_dpu_alltoall_mesh_nda.cc，覆盖 NDA 串行窗口 chunk（RunWindowChunk）、
-# 单对端/批量 MESH 的 NDA 通知握手（SendRecvNda / SendRecvNdaMesh），以及 AppendCopy 的连续切片合并。
+# 直连编译生产 ins_temp_dpu_alltoall_mesh_nda.cc，覆盖 Mesh 分轮、批量 NDA 握手与连续切片合并。
 # wrapper / hcomm / 建链请求依赖由 nda_test_stubs.cc 桩提供，对齐 reduce_scatter_nhr_dpu 的模板级 UT 结构。
 
 set(_repo_root ${CMAKE_CURRENT_SOURCE_DIR}/../../..)
