@@ -141,10 +141,13 @@ HcclResult InsTempAllGatherMesh1D::KernelRun(
     threadNum_ = GetThreadNum();
     tempAlgParams_ = tempAlgParams;
     dataType_ = param.DataDes.dataType;
+    // PCIe 不支持 batch 读写，改走普通 Read。
+    isDmaRead_ = IsPcieProtocol(templateResource.channels);
     HCCL_DEBUG(
         "[InsTempAllGatherMesh1D][KernelRun] rank[%u], threadNum[%u], concurrent[%d], "
-        "concurrentTopo[%d], remoteMemAccess[%d].",
-        myRank_, threadNum_, isConcurrent_, static_cast<int>(concurrentTopo_), enableRemoteMemAccess_);
+        "concurrentTopo[%d], remoteMemAccess[%d], useDmaRead[%d].",
+        myRank_, threadNum_, isConcurrent_, static_cast<int>(concurrentTopo_), enableRemoteMemAccess_,
+        static_cast<int>(isDmaRead_));
     CHK_PRT_RET(
         isConcurrent_ && templateResource.threads.size() < threadNum_,
         HCCL_ERROR(
@@ -235,8 +238,8 @@ HcclResult InsTempAllGatherMesh1D::RunAllGatherMeshOnChannel(
     TxRxSlicesList sendRecvSlicesList({emptySlices, emptySlices}, {rxSrcSlicesAll, rxDstSlicesAll});
     TxRxChannels sendRecvChannels(linkRemote, linkRemote);
     SendRecvInfo sendRecvInfo(sendRecvChannels, sendRecvSlicesList, dataType_);
-    if (isConcurrent_ && concurrentTopo_ == COMM_TOPO_CLOS) {
-        // 在CLOS轴的peer线程上提交普通Read任务。
+    if ((isConcurrent_ && concurrentTopo_ == COMM_TOPO_CLOS) || isDmaRead_) {
+        // CLOS 轴或 PCIe 通道都走普通 Read。
         CHK_RET(SendRecvRead(sendRecvInfo, thread));
         return HCCL_SUCCESS;
     }

@@ -75,9 +75,29 @@ u64 InsTempReduceScatterOrderPreservedGroup::CalcScratchMultiple(BufferType inBu
 {
     (void)inBuffType;
     (void)outBuffType;
-    u64 scratchMultiple = templateRankSize_;
-    HCCL_INFO("[InsTempReduceScatterOrderPreservedGroup][CalcScratchMultiple] scratchMultiple[%u]", scratchMultiple);
+    // PCIe 读要发送区，scratch 需要 2N。
+    u64 scratchMultiple = isPcie_ ? (templateRankSize_ * 2) : templateRankSize_;
+    HCCL_INFO(
+        "[InsTempReduceScatterOrderPreservedGroup][CalcScratchMultiple] scratchMultiple[%llu], isPcie[%d]",
+        scratchMultiple, static_cast<int>(isPcie_));
     return scratchMultiple;
+}
+
+HcclResult InsTempReduceScatterOrderPreservedGroup::ResolveDmaReadMode(bool isPcie, bool channelPcie, bool& isDmaRead)
+{
+    isDmaRead = isPcie;
+    if (!isPcie && channelPcie) {
+        // host 只有 N 槽但通道是 PCIe，读要 2N，直接失败。
+        HCCL_ERROR("[InsTempReduceScatterOrderPreservedGroup][ResolveDmaReadMode] host isPcie[0] but channel PCIe[1], "
+                   "scratch layout(N slots) can not serve PCIe read; refuse to run write on PCIe.");
+        return HCCL_E_INTERNAL;
+    }
+    if (isPcie != channelPcie) {
+        // host 走读但通道非 PCIe，安全，继续读。
+        HCCL_WARNING("[InsTempReduceScatterOrderPreservedGroup][ResolveDmaReadMode] host isPcie[1] but channel "
+                     "non-PCIe[0], keep host read decision for scratch layout.");
+    }
+    return HCCL_SUCCESS;
 }
 
 HcclResult InsTempReduceScatterOrderPreservedGroup::KernelRun(
@@ -94,11 +114,14 @@ HcclResult InsTempReduceScatterOrderPreservedGroup::KernelRun(
     reduceOp_ = param.reduceType;
     processSize_ = tempAlgParams.sliceSize;
     count_ = tempAlgParams.sliceSize / DATATYPE_SIZE_TABLE[dataType_];
+    // 读写由 host 定，这里只校验通道是否一致。
+    CHK_RET(ResolveDmaReadMode(isPcie_, IsPcieProtocol(templateResource.channels), isDmaRead_));
 
     HCCL_INFO(
         "[InsTempReduceScatterOrderPreservedGroup][KernelRun] Start, threadNum[%u], count[%llu], "
-        "dataType[%u], deterministicStrict[%d]",
-        threadNum_, count_, dataType_, deterministicStrict_);
+        "dataType[%u], deterministicStrict[%d], isPcie[%d], isDmaRead[%d]",
+        threadNum_, count_, dataType_, static_cast<int>(deterministicStrict_), static_cast<int>(isPcie_),
+        static_cast<int>(isDmaRead_));
 
     // 步骤1: 执行预处理本地拷贝（将本rank对应的数据从用户输入拷贝到临时缓冲区）
     CHK_RET(PreLocalCopy(tempAlgParams, templateResource.threads));
@@ -194,6 +217,24 @@ bool InsTempReduceScatterOrderPreservedGroup::IsLastBlockData(const u32 outputIn
 
 bool InsTempReduceScatterOrderPreservedGroup::IsLastRank(const u32 rankId) { return rankId == templateRankSize_ - 1; }
 
+// 槽位步长，按 outputOffsets 间距算。
+u64 InsTempReduceScatterOrderPreservedGroup::GetSlotStride() const
+{
+    if (memBlockInfo_.outputOffsets.size() >= 2) {
+        return memBlockInfo_.outputOffsets[1] - memBlockInfo_.outputOffsets[0];
+    }
+    return memBlockInfo_.size.empty() ? 0 : memBlockInfo_.size[0];
+}
+
+// 发送区紧跟在接收区后面。
+u64 InsTempReduceScatterOrderPreservedGroup::GetSendRegionBase() const
+{
+    if (memBlockInfo_.outputOffsets.empty()) {
+        return 0;
+    }
+    return memBlockInfo_.outputOffsets[0] + static_cast<u64>(templateRankSize_) * GetSlotStride();
+}
+
 // 本地拷贝：将本rank需要的数据从用户输入缓冲区拷贝到临时缓冲区
 // tempAlgParams: 模板数据参数
 // threads: 线程句柄列表
@@ -204,6 +245,26 @@ HcclResult InsTempReduceScatterOrderPreservedGroup::PreLocalCopy(
     // 获取本rank在算法中的编号
     u32 myAlgRank = 0;
     CHK_RET(GetAlgRank(myRank_, subCommRanks_[0], myAlgRank));
+
+    // 读语义：把自己的分片拷到发送区给对端读，自己的跳过。
+    if (isDmaRead_) {
+        const u64 sendBase = GetSendRegionBase();
+        const u64 slotStride = GetSlotStride();
+        for (u32 dataId = 0; dataId < templateRankSize_; dataId++) {
+            if (dataId == myAlgRank) {
+                continue;
+            }
+            u64 sliceSize = memBlockInfo.size[dataId];
+            if (sliceSize == 0) {
+                continue;
+            }
+            u64 srcOffset = memBlockInfo.userInputOffsets[dataId];
+            u64 dstOffset = sendBase + static_cast<u64>(dataId) * slotStride;
+            DataSlice srcSlice(tempAlgParams.buffInfo.inputPtr, srcOffset, sliceSize);
+            DataSlice dstSlice(tempAlgParams.buffInfo.hcclBuff.addr, dstOffset, sliceSize);
+            CHK_RET(LocalCopy(threads[0], srcSlice, dstSlice));
+        }
+    }
 
     // 获取本rank对应的数据块大小
     u64 sliceSize = memBlockInfo.size[myAlgRank];
@@ -262,6 +323,37 @@ HcclResult InsTempReduceScatterOrderPreservedGroup::SendSingleRankSlice(
     return HCCL_SUCCESS;
 }
 
+// 读语义：从对端发送区读自己的分片。
+HcclResult InsTempReduceScatterOrderPreservedGroup::ReadSingleRankSlice(
+    u32 srcRank, u32 myAlgRank, const std::map<u32, std::vector<ChannelInfo>>& channels,
+    const TemplateDataParams& tempAlgParams, const ThreadHandle& thread)
+{
+    const MemBlockInfo& memBlockInfo = memBlockInfo_;
+    u32 srcPhyRank = subCommRanks_[0][srcRank];
+    auto chIter = channels.find(srcPhyRank);
+    CHK_PRT_RET(
+        chIter == channels.end(),
+        HCCL_ERROR("[RunAllToAll] channel not found for srcRank[%u], srcPhyRank[%u]", srcRank, srcPhyRank),
+        HCCL_E_INTERNAL);
+    const std::vector<ChannelInfo>& chList = chIter->second;
+    CHK_PRT_RET(chList.empty(), HCCL_ERROR("[RunAllToAll] chList empty for srcRank[%u]", srcRank), HCCL_E_INTERNAL);
+
+    const ChannelInfo& ch = chList[0];
+    // 对端发送区里，自己的分片在 myAlgRank 槽。
+    u64 sliceSize = memBlockInfo.size[myAlgRank];
+    u64 remoteSrcOffset = GetSendRegionBase() + static_cast<u64>(myAlgRank) * GetSlotStride();
+    u32 srcOutputSlot = CalcOutputIndex(srcRank, myAlgRank);
+    u64 localDstOffset = memBlockInfo.outputOffsets[srcOutputSlot];
+
+    DataSlice srcSlice(ch.remoteCclMem.addr, remoteSrcOffset, sliceSize);
+    DataSlice dstSlice(tempAlgParams.buffInfo.hcclBuff.addr, localDstOffset, sliceSize);
+    SendRecvInfo sendInfo{TxRxChannels{ch, ch}, TxRxSlicesList{SlicesList{{}, {}}, SlicesList{{srcSlice}, {dstSlice}}}};
+
+    CHK_RET(SendRecvRead(sendInfo, thread));
+    HCCL_INFO("[RunAllToAll] read srcRank[%u], sliceSize[%llu]", srcRank, sliceSize);
+    return HCCL_SUCCESS;
+}
+
 HcclResult InsTempReduceScatterOrderPreservedGroup::RunAllToAll(
     const std::map<u32, std::vector<ChannelInfo>>& channels, const std::vector<ThreadHandle>& threads,
     const TemplateDataParams& tempAlgParams)
@@ -274,8 +366,8 @@ HcclResult InsTempReduceScatterOrderPreservedGroup::RunAllToAll(
 
     HCCL_INFO(
         "[RunAllToAll] Start, templateRankSize[%u], threadNum[%u], slaveThreadNum[%u], "
-        "totalRanks[%u]",
-        templateRankSize_, threadNum_, slaveThreadNum, totalRanks);
+        "totalRanks[%u], isDmaRead[%d]",
+        templateRankSize_, threadNum_, slaveThreadNum, totalRanks, static_cast<int>(isDmaRead_));
 
     u32 queIdx = 1;
     const u32 N = templateRankSize_;
@@ -283,14 +375,22 @@ HcclResult InsTempReduceScatterOrderPreservedGroup::RunAllToAll(
         u32 rightRank = (myAlgRank + distance) % N;
         u32 leftRank = (myAlgRank + N - distance) % N;
 
-        CHK_RET(SendSingleRankSlice(rightRank, myAlgRank, channels, tempAlgParams, threads[queIdx]));
+        if (isDmaRead_) {
+            CHK_RET(ReadSingleRankSlice(rightRank, myAlgRank, channels, tempAlgParams, threads[queIdx]));
+        } else {
+            CHK_RET(SendSingleRankSlice(rightRank, myAlgRank, channels, tempAlgParams, threads[queIdx]));
+        }
         queIdx++;
         if (queIdx >= threadNum_) {
             queIdx = 1;
         }
 
         if (leftRank != rightRank) {
-            CHK_RET(SendSingleRankSlice(leftRank, myAlgRank, channels, tempAlgParams, threads[queIdx]));
+            if (isDmaRead_) {
+                CHK_RET(ReadSingleRankSlice(leftRank, myAlgRank, channels, tempAlgParams, threads[queIdx]));
+            } else {
+                CHK_RET(SendSingleRankSlice(leftRank, myAlgRank, channels, tempAlgParams, threads[queIdx]));
+            }
             queIdx++;
             if (queIdx >= threadNum_) {
                 queIdx = 1;

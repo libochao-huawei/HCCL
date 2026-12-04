@@ -55,15 +55,25 @@ public:
     void GetNotifyIdxSubToMain(std::vector<u32>& notifyIdxSubToMain) override;
 
     void SetMemBlockInfo(const MemBlockInfo& info) { memBlockInfo_ = info; }
+    // PCIe 走读；executor 在算 scratch 前设置。
+    void SetPcieMode(bool isPcie) { isPcie_ = isPcie; }
 
 protected:
     u32 CalcOutputIndex(const u32 round, const u32 localRank);
     bool IsLastBlockData(const u32 outputIndex);
     bool IsLastRank(const u32 rankId);
 
+    // 槽位步长和发送区基址。
+    u64 GetSlotStride() const;
+    u64 GetSendRegionBase() const;
+    // host 写但通道是 PCIe 时拒绝；反向只告警。
+    static HcclResult ResolveDmaReadMode(bool isPcie, bool channelPcie, bool& isDmaRead);
     HcclResult PreLocalCopy(const TemplateDataParams& tempAlgParams, const std::vector<ThreadHandle>& threads);
     HcclResult SendSingleRankSlice(
         u32 dstRank, u32 myAlgRank, const std::map<u32, std::vector<ChannelInfo>>& channels,
+        const TemplateDataParams& tempAlgParams, const ThreadHandle& thread);
+    HcclResult ReadSingleRankSlice(
+        u32 srcRank, u32 myAlgRank, const std::map<u32, std::vector<ChannelInfo>>& channels,
         const TemplateDataParams& tempAlgParams, const ThreadHandle& thread);
     HcclResult RunAllToAll(
         const std::map<u32, std::vector<ChannelInfo>>& channels, const std::vector<ThreadHandle>& threads,
@@ -74,6 +84,8 @@ protected:
     u64 processSize_{0};
     u64 count_{0};
     bool deterministicStrict_{false};
+    bool isPcie_{false};
+    bool isDmaRead_{false};
     MemBlockInfo memBlockInfo_;
     std::vector<u64> elemCountOut_;
     std::vector<u64> sizeOut_;

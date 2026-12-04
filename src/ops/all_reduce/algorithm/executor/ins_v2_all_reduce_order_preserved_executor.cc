@@ -277,6 +277,9 @@ InsV2AllReduceOrderPreservedExecutor<AlgTopoMatch, InsAlgTemplateRS, InsAlgTempl
     // 创建ReduceScatter算法模板实例
     std::shared_ptr<InsAlgTemplateRS> rsTempAlg
         = std::make_shared<InsAlgTemplateRS>(param, myRank_, resCtx.algHierarchyInfo.infos[0]);
+    // 有 PCIe 就走读；要求全 rank 的 level0PcieMix 一致。
+    const bool isPcieRead = resCtx.topoInfo.level0PcieMix;
+    rsTempAlg->SetPcieMode(isPcieRead);
     // 设置ReduceScatter模板的通道映射
     rsTempAlg->SetchannelsPerRank(remoteRankToChannelInfo_[0]);
 
@@ -315,12 +318,19 @@ InsV2AllReduceOrderPreservedExecutor<AlgTopoMatch, InsAlgTemplateRS, InsAlgTempl
     CHK_PRT_RET(maxCountPerLoop == 0, HCCL_ERROR("[OrchestrateLoop] maxCountPerLoop is 0"), HCCL_E_INTERNAL);
 
     // ReduceScatter末rank需要接收rankSize份尾块，每份尾块不能超过后半块容量的1/rankSize
-    const u64 maxScratchSlotCount = inCclBuffSize_ / rankSize_ / dataTypeSize_;
+    // 读语义多一段发送区，单槽容量按 2*rankSize 算。
+    const u64 scratchSlotNum = isPcieRead ? static_cast<u64>(rankSize_) * 2 : static_cast<u64>(rankSize_);
+    const u64 maxScratchSlotCount = inCclBuffSize_ / scratchSlotNum / dataTypeSize_;
+    CHK_PRT_RET(maxScratchSlotCount == 0, HCCL_ERROR("[OrchestrateLoop] maxScratchSlotCount is 0"), HCCL_E_INTERNAL);
     // 初始化已处理的数据元素个数
     u64 processedDataCount = 0;
 
     while (processedDataCount < dataCount_) {
         u64 currDataCount = std::min(dataCount_ - processedDataCount, maxCountPerLoop);
+        // PCIe 读语义下按 scratch 容量限制单轮数据量。
+        if (isPcieRead) {
+            currDataCount = std::min(currDataCount, maxScratchSlotCount * static_cast<u64>(rankSize_));
+        }
         const u64 sliceCount = currDataCount / rankSize_;
         const u64 remainderCount = std::min(currDataCount % rankSize_, maxScratchSlotCount - sliceCount);
         currDataCount = sliceCount * rankSize_ + remainderCount;
@@ -510,8 +520,10 @@ REGISTER_EXEC_V2_MULTI(
     HcclCMDType::HCCL_CMD_ALLREDUCE, AicpuAllReduceStrictOrderedMesh, InsV2AllReduceOrderPreservedExecutor,
     TopoMatchOneLevel, InsTempReduceScatterOrderPreservedGroup, InsTempAllGatherMesh1D, InsTempAllGatherNHR);
 REGISTER_ALG_ATTRS(
-    AicpuAllReduceStrictOrderedMesh, topo.supportLevel0Topos = LEVEL0_TOPO_MESH_1D | LEVEL0_TOPO_CLOS;
-    topo.isSupportLevel1Nhr = true; topo.topoPrecondCheck = [](const TopoInfoWithNetLayerDetails* topo) -> bool {
+    AicpuAllReduceStrictOrderedMesh,
+    topo.supportLevel0Topos = LEVEL0_TOPO_MESH_1D | LEVEL0_TOPO_MESH_1D_CLOS | LEVEL0_TOPO_CLOS;
+    topo.isSupportLevel0PcieMix = true; topo.isSupportLevel1Nhr = true;
+    topo.topoPrecondCheck = [](const TopoInfoWithNetLayerDetails* topo) -> bool {
         return HasGlobalDeviceSourceOnHighestLayer(topo->physicalLevels, OpExecuteConfig::AICPU_TS, topo->userRankSize);
     };
     op.supportedDataTypes = SUPPORTED_FLOAT_ONLY; op.isSupportFloatOrderPreserved = true);

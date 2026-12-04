@@ -109,8 +109,10 @@ HcclResult InsV2ReduceScatterOrderPreservedExecutor<AlgTopoMatch, InsAlgTemplate
     // 构建template
     std::shared_ptr<InsAlgTemplate> algTemplate
         = std::make_shared<InsAlgTemplate>(param, myRank_, resCtx.algHierarchyInfo.infos[0]);
+    // 有 PCIe 就走读；要求全 rank 的 level0PcieMix 一致。
+    algTemplate->SetPcieMode(resCtx.topoInfo.level0PcieMix);
 
-    // 计算临时缓冲区倍数，实际上就是ranksize
+    // scratch 倍数：写 N，PCIe 读 2N。
     u32 templateScratchMultiplier
         = algTemplate->CalcScratchMultiple(tempAlgParams.buffInfo.inBuffType, tempAlgParams.buffInfo.outBuffType);
     u64 maxDataSizePerLoop = 0;
