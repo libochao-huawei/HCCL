@@ -289,7 +289,7 @@ ge::graphStatus HcomBroadcastOp::CalcResourcesStatic(hccl::HcclOpState& st)
         st, rankSize, cclBufferAvailSize, HCCL_KERNEL_OP_TYPE_BROADCAST, HCCL_CMD_BROADCAST);
 }
 
-ge::graphStatus HcomBroadcastOp::GenerateTagVec(hccl::HcclOpState& st)
+ge::graphStatus HcomBroadcastOp::GenerateTagVec(hccl::HcclOpState& st) const
 {
     // 对应 InfoStore GenerateOpTagFromTaskInfo: needRefresh 时算 loopMaxTime
     // Broadcast 组 1 公式 (对照 InfoStore GetOpKernelLoopTime: Broadcast 与 AllReduce/Reduce/Send 同组):
@@ -388,7 +388,7 @@ ge::graphStatus HcomBroadcastOp::LaunchHcclOpDynamic(hccl::HcclOpState& st)
     return ge::GRAPH_SUCCESS;
 }
 
-ge::graphStatus HcomBroadcastOp::LaunchDirect(hccl::HcclOpState& st)
+ge::graphStatus HcomBroadcastOp::LaunchDirect(hccl::HcclOpState& st) const
 {
     // Direct 路径: GE HCCL engine 的 needRefresh=false 路径不做 CCL buffer 检查
     // (HCCL 库内部 HcclExecOp 能自行处理大数据分块), 保留此行为
@@ -537,7 +537,7 @@ RefreshOneLoop(hccl::HcclOpState& st, const HcomBroadcastRefreshCtx& ctx, HcomBr
     return CopyCclToOutput(st, ctx, cursor);
 }
 
-ge::graphStatus HcomBroadcastOp::LaunchRefresh(hccl::HcclOpState& st)
+ge::graphStatus HcomBroadcastOp::LaunchRefresh(hccl::HcclOpState& st) const
 {
     // 地址刷新路径: args struct + ArgsUpdater, GE 统一 H2D
     // 多迭代 loop: 结构对照 InfoStore HcomBroadcastLoop, 组 1 公式无 rankSize

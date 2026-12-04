@@ -28,7 +28,7 @@ public:
 
 public:
     ge::graphStatus ResolveRecvDisplsForInferShape(
-        gert::InferShapeContext* ctx, const std::vector<uint64_t>& recvCounts, std::vector<uint64_t>& recvDispls);
+        gert::InferShapeContext* ctx, const std::vector<uint64_t>& recvCounts, std::vector<uint64_t>& recvDispls) const;
 
 protected:
     ge::graphStatus ExtractParamsStatic(hccl::HcclOpState& st) override;
@@ -43,12 +43,12 @@ protected:
 
 private:
     // attr 提取 + dataType 转换校验 (AGV 无 reduction attr, group 是唯一属性, 出参生命周期随 ctx)
-    ge::graphStatus ExtractVAttrs(hccl::HcclOpState& st, const char*& group);
+    ge::graphStatus ExtractVAttrs(hccl::HcclOpState& st, const char*& group) const;
     // outDim0 = max(dimDispls[i] + rawRecvCounts[i]) (首维单位), 含 uint64 加法溢出与 int64 窄化校验
-    ge::graphStatus
-    CalcOutDim0(const std::vector<uint64_t>& dimDispls, const std::vector<uint64_t>& rawRecvCounts, int64_t& outDim0);
+    ge::graphStatus CalcOutDim0(
+        const std::vector<uint64_t>& dimDispls, const std::vector<uint64_t>& rawRecvCounts, int64_t& outDim0) const;
     // sendCount = send_count[0] × otherDims, 含 uint64 乘法溢出校验 (与 CalcOutDim0 的 fail-fast 口径一致)
-    ge::graphStatus CalcSendCount(uint64_t rawSendCount, uint64_t otherDims, uint64_t& sendCount);
+    ge::graphStatus CalcSendCount(uint64_t rawSendCount, uint64_t otherDims, uint64_t& sendCount) const;
     // InferShape 的 recvDispls 解析: 非空 const 位移须与 recv_counts 等长, 否则按前缀和
     // (对齐上游 proto 与 vinputvec pass CalcDisplacements)
 };

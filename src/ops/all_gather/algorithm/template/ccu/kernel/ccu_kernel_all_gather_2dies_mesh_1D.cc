@@ -90,9 +90,9 @@ static CcuResult PreSync(AllGather2DiesMesh1DContext& ctx)
             arg->channels[i], ctx.token[arg->rankId], TOKEN_XN_ID, CKE_IDX_0, 1 << TOKEN_XN_ID));
     }
 
-    uint32_t allBit = (1 << OUTPUT_XN_ID) | (1 << TOKEN_XN_ID);
+    uint32_t tAllBit = (1 << OUTPUT_XN_ID) | (1 << TOKEN_XN_ID);
     for (uint32_t i = 0; i < arg->channelCount; i++) {
-        CCU_CHK_RET(ccu::NotifyWait(arg->channels[i], CKE_IDX_0, allBit));
+        CCU_CHK_RET(ccu::NotifyWait(arg->channels[i], CKE_IDX_0, tAllBit));
     }
     return CCU_SUCCESS;
 }

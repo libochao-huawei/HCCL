@@ -31,7 +31,7 @@
 #include "hccl_op_utils.h"
 #include "log.h"
 
-ge::graphStatus HcomAllGatherVOp::ExtractVAttrs(hccl::HcclOpState& st, const char*& group)
+ge::graphStatus HcomAllGatherVOp::ExtractVAttrs(hccl::HcclOpState& st, const char*& group) const
 {
     const gert::RuntimeAttrs* attrs = st.ctx->GetAttrs();
     if (attrs == nullptr) {
@@ -55,7 +55,7 @@ ge::graphStatus HcomAllGatherVOp::ExtractVAttrs(hccl::HcclOpState& st, const cha
 }
 
 ge::graphStatus HcomAllGatherVOp::CalcOutDim0(
-    const std::vector<uint64_t>& dimDispls, const std::vector<uint64_t>& rawRecvCounts, int64_t& outDim0)
+    const std::vector<uint64_t>& dimDispls, const std::vector<uint64_t>& rawRecvCounts, int64_t& outDim0) const
 {
     // outDim0 = max(dimDispls[i] + rawRecvCounts[i]) (首维单位, 直取不换算);
     // counts/displs 来自调用方张量: 加法前做 uint64 溢出校验, 窄化 int64 前做范围校验, fail fast
@@ -80,7 +80,7 @@ ge::graphStatus HcomAllGatherVOp::CalcOutDim0(
     return ge::GRAPH_SUCCESS;
 }
 
-ge::graphStatus HcomAllGatherVOp::CalcSendCount(uint64_t rawSendCount, uint64_t otherDims, uint64_t& sendCount)
+ge::graphStatus HcomAllGatherVOp::CalcSendCount(uint64_t rawSendCount, uint64_t otherDims, uint64_t& sendCount) const
 {
     // sendCount = send_count[0] × otherDims; counts 来自调用方张量: 乘法前做 uint64 溢出校验, fail fast
     // (与 CalcOutDim0 口径一致); otherDims==0 (x dims[1:] 含 0 维) 时积恒 0, 无溢出风险
@@ -94,7 +94,7 @@ ge::graphStatus HcomAllGatherVOp::CalcSendCount(uint64_t rawSendCount, uint64_t 
 }
 
 ge::graphStatus HcomAllGatherVOp::ResolveRecvDisplsForInferShape(
-    gert::InferShapeContext* ctx, const std::vector<uint64_t>& recvCounts, std::vector<uint64_t>& recvDispls)
+    gert::InferShapeContext* ctx, const std::vector<uint64_t>& recvCounts, std::vector<uint64_t>& recvDispls) const
 {
     // displs 为可选输入: 先判空再读, 避免 ReadHostU64Vector 的 null ERROR 噪声
     // 三态: 未接入/空张量(无数据地址) → 安静回退前缀和; 有效数据 → 长度相符直取;

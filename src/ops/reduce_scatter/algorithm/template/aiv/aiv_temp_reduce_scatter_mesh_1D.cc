@@ -78,12 +78,12 @@ HcclResult AivTempReduceScatterMesh1D::CalcRes(
     HcclComm comm, const OpParam& param, const TopoInfoWithNetLayerDetails* topoInfo,
     AlgResourceRequest& resourceRequest)
 {
-    u32 threadNum = 1;
-    resourceRequest.slaveThreadNum = threadNum - 1;
-    for (u32 index = 0; index < threadNum - 1; index++) {
+    u32 tThreadNum = 1;
+    resourceRequest.slaveThreadNum = tThreadNum - 1;
+    for (u32 index = 0; index < tThreadNum - 1; index++) {
         resourceRequest.notifyNumPerThread.push_back(1);
     }
-    resourceRequest.notifyNumOnMainThread = threadNum - 1;
+    resourceRequest.notifyNumOnMainThread = tThreadNum - 1;
 
     std::vector<HcclChannelDesc> level0Channels;
     if (topoInfo->level0Topo == Level0Shape::MESH_1D_CLOS && !topoInfo->level0PcieMix) {

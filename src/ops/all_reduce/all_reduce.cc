@@ -217,9 +217,9 @@ HcclResult AllReduceOutPlaceCommon(
     }
 
     if (param.engine == CommEngine::COMM_ENGINE_AIV) {
-        bool aivCacheHit = false;
-        CHK_RET(HcclAivCacheCheckAndReplay(comm, param, aivCacheHit));
-        if (aivCacheHit) {
+        bool tAivCacheHit = false;
+        CHK_RET(HcclAivCacheCheckAndReplay(comm, param, tAivCacheHit));
+        if (tAivCacheHit) {
             return HCCL_SUCCESS;
         }
     }

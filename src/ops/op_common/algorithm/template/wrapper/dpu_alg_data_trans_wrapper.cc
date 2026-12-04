@@ -31,7 +31,6 @@ HcclResult HcommChannelDrainOnThreadWithCompat(ThreadHandle thread, ChannelHandl
     CHK_RET(GetHcommVersion(&hcommVersion));
     isDrainSupported = (hcommVersion >= HOST_CHANNEL_DRAIN_MIN_HCOMM_VERSION);
 #endif
-
     if (!isDrainSupported) {
         HCCL_WARNING("[HcommChannelDrainOnThread] HCOMM does not support Host Channel Drain, "
                      "fallback to HcommChannelFenceOnThread.");

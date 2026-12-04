@@ -52,10 +52,10 @@ private:
     // DPU 侧与 wrapper 即可走 SplitData 约定同一条路径。strideLayout 由 KernelRun 判定一次后下传；
     // 非 stride 时只校验表长度一致性，避免后续 .at() 越界。
     HcclResult
-    NormalizeStrideLayout(const TemplateDataParams& rawParams, TemplateDataParams& workParams, bool strideLayout);
+    NormalizeStrideLayout(const TemplateDataParams& rawParams, TemplateDataParams& workParams, const bool strideLayout);
     // host 预拷贝：本端对每个分片的贡献 input → scratch 对应槽位（write-reduce 的槽位初值）
     HcclResult LocalDataCopy(
-        const TemplateDataParams& rawParams, const TemplateDataParams& workParams, bool strideLayout,
+        const TemplateDataParams& rawParams, const TemplateDataParams& workParams, const bool strideLayout,
         const TemplateResource& templateResource);
     // NHR-step 循环：每步调用 DpuBatchWriteReduceTransferNHR 做 write-reduce 交换
     HcclResult RunNHR(

@@ -256,7 +256,7 @@ AlgNetMeta InsV2AllGatherVSoleExecutor<AlgTopoMatch, InsAlgTemplate>::GetAlgNetM
             TopoProbeScene::PROBE_GET_ALG_NET_META)) {
         return {};
     }
-    u32 rankSize = (topoInfo != nullptr) ? topoInfo->userRankSize : 1;
+    u32 tRankSize = (topoInfo != nullptr) ? topoInfo->userRankSize : 1;
     AlgNetMeta meta;
     u32 physIdxLevel0 = static_cast<u32>(algHierarchyInfo.physicalIdxForAlgoLevels[0][0]);
     CommTopo netTypeLevel0 = GetPhysicalLevelTopoType(topoInfo, physIdxLevel0);
@@ -265,11 +265,11 @@ AlgNetMeta InsV2AllGatherVSoleExecutor<AlgTopoMatch, InsAlgTemplate>::GetAlgNetM
     meta.groupSizes = {1};
     if constexpr (std::is_same_v<InsAlgTemplate, InsTempDpuAllGatherVMesh>) {
         // DPU算法口径：单对端数据量为D/R，util表按单卡总量标定
-        meta.dataRatios = {static_cast<float>(rankSize)};
+        meta.dataRatios = {static_cast<float>(tRankSize)};
     } else {
         meta.dataRatios = {1.0f};
     }
-    meta.rankSizes = {rankSize};
+    meta.rankSizes = {tRankSize};
     return meta;
 }
 

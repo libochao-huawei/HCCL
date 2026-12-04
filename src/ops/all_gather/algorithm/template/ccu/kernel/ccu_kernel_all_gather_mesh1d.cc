@@ -57,7 +57,7 @@ static CcuResult InitResource(AllGatherMesh1DContext& ctx)
 static CcuResult LoadArgs(AllGatherMesh1DContext& ctx)
 {
     const auto* arg = ctx.arg;
-    uint32_t argId = 0;
+    uint32_t argId{0};
 
     CCU_CHK_RET(ccu::LoadArg(ctx.input, argId++));
     CCU_CHK_RET(ccu::LoadArg(ctx.output[arg->rankId], argId++));
@@ -82,9 +82,9 @@ static CcuResult PreSync(AllGatherMesh1DContext& ctx)
             arg->channels[i], ctx.token[arg->rankId], TOKEN_XN_ID, CKE_IDX_0, 1 << TOKEN_XN_ID));
     }
 
-    uint32_t allBit = (1 << OUTPUT_XN_ID) | (1 << TOKEN_XN_ID);
+    uint32_t myAllBit = (1 << OUTPUT_XN_ID) | (1 << TOKEN_XN_ID);
     for (uint32_t i = 0; i < arg->channelCount; i++) {
-        CCU_CHK_RET(ccu::NotifyWait(arg->channels[i], CKE_IDX_0, allBit));
+        CCU_CHK_RET(ccu::NotifyWait(arg->channels[i], CKE_IDX_0, myAllBit));
     }
     return CCU_SUCCESS;
 }
@@ -113,15 +113,15 @@ static CcuResult DoAllGather(AllGatherMesh1DContext& ctx)
     src.addr = ctx.input;
     src.token = ctx.token[arg->rankId];
 
-    uint32_t dstId = 0;
-    uint32_t curId = 0;
+    uint32_t curId{0};
+    uint32_t myDstId = 0;
     for (uint64_t rankIdx = 0; rankIdx < arg->rankSize; rankIdx++) {
         if (rankIdx != arg->rankId) {
-            curId = dstId;
+            curId = myDstId;
             dst[curId].addr = ctx.output[rankIdx];
             dst[curId].addr += ctx.offset;
             dst[curId].token = ctx.token[rankIdx];
-            dstId++;
+            myDstId++;
         } else {
             localdst.addr = ctx.output[rankIdx];
             localdst.addr += ctx.offset;

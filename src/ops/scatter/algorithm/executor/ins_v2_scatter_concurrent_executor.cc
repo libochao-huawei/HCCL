@@ -55,12 +55,12 @@ InsV2ScatterConcurrentExecutor<AlgTopoMatch, InsAlgTemplate0, InsAlgTemplate1>::
     u32 rankSize = topoInfo->userRankSize;
     bool isPod = topoInfo->isPod;
     const auto& physIdx = algHierarchyInfo.physicalIdxForAlgoLevels;
-    u32 physIdxLevel0 = static_cast<u32>(physIdx[0][0]);
+    u32 myPhysIdxLevel0 = static_cast<u32>(physIdx[0][0]);
     u32 physIdxLevel1 = static_cast<u32>(physIdx[0][1]);
     CommTopo netTypeLevel1 = GetPhysicalLevelTopoType(topoInfo, physIdxLevel1);
-    std::vector<u32> portNumLevel0 = GetPhysicalLevelPortNums(topoInfo, physIdxLevel0);
+    std::vector<u32> portNumLevel0 = GetPhysicalLevelPortNums(topoInfo, myPhysIdxLevel0);
     std::vector<u32> portNumLevel1 = GetPhysicalLevelPortNums(topoInfo, physIdxLevel1);
-    CommTopo netTypeLevel0 = GetPhysicalLevelTopoType(topoInfo, physIdxLevel0);
+    CommTopo netTypeLevel0 = GetPhysicalLevelTopoType(topoInfo, myPhysIdxLevel0);
     // 匹配层链路降级(portNums 为空)时算法不参与 costmodel(与其余算子统一口径)
     if (portNumLevel0.empty() || portNumLevel1.empty()) {
         HCCL_WARNING("[InsV2ScatterConcurrentExecutor][CalcCostCoeff] portNum is empty");
@@ -102,9 +102,9 @@ AlgNetMeta InsV2ScatterConcurrentExecutor<AlgTopoMatch, InsAlgTemplate0, InsAlgT
         return {};
     }
     const auto& physIdx = algHierarchyInfo.physicalIdxForAlgoLevels;
-    u32 physIdxLevel0 = static_cast<u32>(physIdx[0][0]);
+    u32 myPhysIdxLevel0 = static_cast<u32>(physIdx[0][0]);
     u32 physIdxLevel1 = static_cast<u32>(physIdx[0][1]);
-    CommTopo netTypeLevel0 = GetPhysicalLevelTopoType(topoInfo, physIdxLevel0);
+    CommTopo netTypeLevel0 = GetPhysicalLevelTopoType(topoInfo, myPhysIdxLevel0);
     CommTopo netTypeLevel1 = GetPhysicalLevelTopoType(topoInfo, physIdxLevel1);
     u32 rankSize = topoInfo->userRankSize;
     OpParam localParam;
@@ -421,22 +421,22 @@ HcclResult InsV2ScatterConcurrentExecutor<AlgTopoMatch, InsAlgTemplate0, InsAlgT
             "[InsV2ScatterConcurrentExecutor][%s] loopIndex[%u], loopTimesforTemp0[%u], loopTimesforTemp1[%u]",
             __func__, loopIndex, loopTimesforTemp0, loopTimesforTemp1);
         if (loopIndex < loopTimesforTemp0) {
-            u64 currCount = (loopIndex == loopTimesforTemp0 - 1) ?
-                                (dataCountforTemp0 - loopIndex * maxCountPerLoopforTemp0) :
-                                maxCountPerLoopforTemp0;
+            u64 myMyTTCurrCount = (loopIndex == loopTimesforTemp0 - 1) ?
+                                      (dataCountforTemp0 - loopIndex * maxCountPerLoopforTemp0) :
+                                      maxCountPerLoopforTemp0;
             u64 dataOffsetforMesh = loopIndex * maxCountPerLoopforTemp0 * dataTypeSize_;
-            GenTempAlgParams(dataOffsetforMesh, currCount, maxCountPerLoopforTemp0, tempAlgParamsforTemp0);
+            GenTempAlgParams(dataOffsetforMesh, myMyTTCurrCount, maxCountPerLoopforTemp0, tempAlgParamsforTemp0);
             tempAlgParamsforTemp0.outputSliceStride = 0;
             CHK_RET(tempAlg0->KernelRun(param, tempAlgParamsforTemp0, templateAlgResforTemp0));
         }
 
         if (loopIndex < loopTimesforTemp1) {
-            u64 currCount = (loopIndex == loopTimesforTemp1 - 1) ?
-                                (dataCountforTemp1 - loopIndex * maxCountPerLoopforTemp1) :
-                                maxCountPerLoopforTemp1;
+            u64 myMyTTCurrCount = (loopIndex == loopTimesforTemp1 - 1) ?
+                                      (dataCountforTemp1 - loopIndex * maxCountPerLoopforTemp1) :
+                                      maxCountPerLoopforTemp1;
             u64 dataOffsetforNhr
                 = dataCountforTemp0 * dataTypeSize_ + loopIndex * maxCountPerLoopforTemp1 * dataTypeSize_;
-            GenTempAlgParams(dataOffsetforNhr, currCount, maxCountPerLoopforTemp1, tempAlgParamsforTemp1);
+            GenTempAlgParams(dataOffsetforNhr, myMyTTCurrCount, maxCountPerLoopforTemp1, tempAlgParamsforTemp1);
             tempAlgParamsforTemp1.outputSliceStride = 0;
             CHK_RET(tempAlg1->KernelRun(param, tempAlgParamsforTemp1, templateAlgResforTemp1));
         }
@@ -454,16 +454,16 @@ void InsV2ScatterConcurrentExecutor<AlgTopoMatch, InsAlgTemplate0, InsAlgTemplat
     const OpParam& param, std::vector<float>& splitDataSize) const
 {
     u32 portNum0 = rankSize_ - 1; // mesh端口数为rank size - 1
-    u32 portNum1 = 4;             // clos端口数
+    u32 portNum1{4};
     if (param.opExecuteConfig == OpExecuteConfig::CCU_SCHED) {
-        portNum0 = MESH_BW_SCHED;
         portNum1 = CLOS_BW_SCHED;
+        portNum0 = MESH_BW_SCHED;
     } else if (param.opExecuteConfig == OpExecuteConfig::CCU_MS) {
-        portNum0 = MESH_BW_MS;
         portNum1 = CLOS_BW_MS;
+        portNum0 = MESH_BW_MS;
     } else if (param.opExecuteConfig == OpExecuteConfig::AICPU_TS) {
-        portNum0 = MESH_BW_AICPU;
         portNum1 = CLOS_BW_AICPU;
+        portNum0 = MESH_BW_AICPU;
     }
     double splitData = static_cast<double>(portNum0) / (portNum0 + portNum1);
     splitDataSize.push_back(splitData);

@@ -181,7 +181,7 @@ uint32_t CcuTempAllGatherNHR1DMultiJettyMem2Mem::RemoteRankId2RankId(const uint3
 
 HcclResult CcuTempAllGatherNHR1DMultiJettyMem2Mem::PrepareLaunchArgs(
     const OpParam& param, const TemplateDataParams& templateDataParams, std::vector<uint64_t>& taskArgs,
-    uint64_t& argSize)
+    uint64_t& tArgSize)
 {
     buffInfo_ = templateDataParams.buffInfo;
 
@@ -230,7 +230,7 @@ HcclResult CcuTempAllGatherNHR1DMultiJettyMem2Mem::PrepareLaunchArgs(
                 inputRepeatStride, outputRepeatStride, isInputOutputEqual,
                 goSize[0],         goSize[1],          goSize[2],
                 goSize[3]};
-    argSize = 16;
+    tArgSize = 16;
 
     HCCL_DEBUG(
         "[CcuTempAllGatherNHR1DMultiJettyMem2Mem] inputAddr[%llu], outputAddr[%llu],"
@@ -249,8 +249,8 @@ HcclResult CcuTempAllGatherNHR1DMultiJettyMem2Mem::KernelRun(
     HCCL_INFO("[CcuTempAllGatherNHR1DMultiJettyMem2Mem] Template Run start.");
 
     std::vector<uint64_t> taskArgs;
-    uint64_t argSize = 0;
-    HcclResult ret = PrepareLaunchArgs(param, templateDataParams, taskArgs, argSize);
+    uint64_t tArgSize = 0;
+    HcclResult ret = PrepareLaunchArgs(param, templateDataParams, taskArgs, tArgSize);
     if (ret != HcclResult::HCCL_SUCCESS) {
         return ret;
     }
@@ -259,7 +259,7 @@ HcclResult CcuTempAllGatherNHR1DMultiJettyMem2Mem::KernelRun(
     }
 
     CcuResult launchRet
-        = HcommCcuKernelLaunch(templateResource.threads[0], templateResource.ccuKernels[0], taskArgs.data(), argSize);
+        = HcommCcuKernelLaunch(templateResource.threads[0], templateResource.ccuKernels[0], taskArgs.data(), tArgSize);
     if (launchRet != CCU_SUCCESS) {
         HCCL_ERROR(
             "[CcuTempAllGatherNHR1DMultiJettyMem2Mem::KernelRun] kernel launch "
@@ -299,7 +299,7 @@ CcuTempAllGatherNHR1DMultiJettyMem2Mem::FastLaunch(const OpParam& param, const T
     constexpr u32 inputOffsetIdx = 16;
     constexpr u32 outputOffsetIdx = 17;
     constexpr u32 mySubCommRankIdx = 18;
-    uint64_t argSize = 16;
+    uint64_t tArgSize = 16;
 
     uint64_t inputAddr = PointerToAddr(tempFastLaunchCtx.buffInfo.inputPtr) + args[inputOffsetIdx];
     uint64_t outputAddr = PointerToAddr(tempFastLaunchCtx.buffInfo.outputPtr) + args[outputOffsetIdx];
@@ -317,7 +317,7 @@ CcuTempAllGatherNHR1DMultiJettyMem2Mem::FastLaunch(const OpParam& param, const T
 
     void* taskArgs = reinterpret_cast<void*>(args);
     CcuResult launchRet = HcommCcuKernelLaunch(
-        tempFastLaunchCtx.threads[0], tempFastLaunchCtx.ccuKernelSubmitInfos[0].kernelHandle, taskArgs, argSize);
+        tempFastLaunchCtx.threads[0], tempFastLaunchCtx.ccuKernelSubmitInfos[0].kernelHandle, taskArgs, tArgSize);
     if (launchRet != CCU_SUCCESS) {
         HCCL_ERROR(
             "[CcuTempAllGatherNHR1DMultiJettyMem2Mem::FastLaunch] kernel launch failed, ccuRet -> %d", launchRet);

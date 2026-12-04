@@ -369,13 +369,13 @@ REGISTER_ALG_ATTRS(
     // 参照 allgather AIV 注册(AivAllGatherSoleMesh)迁移旧 selector 数据量限制
     // (scatter_auto_selector.cc:271)：totalSize <= cclBufferSize * AIV_MAX_CCL_LOOP_NUM
     op.opCustomCheck = [](const OpParam& opParam, const TopoInfoWithNetLayerDetails* topo) -> bool {
+        uint64_t tBufSize = 0;
         void* bufAddr = nullptr;
-        uint64_t bufSize = 0;
-        if (HcclGetHcclBuffer(opParam.hcclComm, &bufAddr, &bufSize) != HCCL_SUCCESS) {
+        if (HcclGetHcclBuffer(opParam.hcclComm, &bufAddr, &tBufSize) != HCCL_SUCCESS) {
             return false;
         }
         u64 totalSize = opParam.DataDes.count * DATATYPE_SIZE_TABLE[opParam.DataDes.dataType] * topo->userRankSize;
-        return totalSize <= bufSize * AIV_MAX_CCL_LOOP_NUM;
+        return totalSize <= tBufSize * AIV_MAX_CCL_LOOP_NUM;
     });
 #if CANN_VERSION_NUM >= CANN_VERSION(9, 0, 0)
 // ccu template

@@ -32,7 +32,7 @@
 #include "hccl_op_utils.h"
 #include "log.h"
 
-ge::graphStatus HcomReduceScatterVOp::ExtractVAttrs(hccl::HcclOpState& st, const char*& group)
+ge::graphStatus HcomReduceScatterVOp::ExtractVAttrs(hccl::HcclOpState& st, const char*& group) const
 {
     const gert::RuntimeAttrs* attrs = st.ctx->GetAttrs();
     if (attrs == nullptr) {
@@ -63,7 +63,7 @@ ge::graphStatus HcomReduceScatterVOp::ExtractVAttrs(hccl::HcclOpState& st, const
     return ge::GRAPH_SUCCESS;
 }
 
-ge::graphStatus HcomReduceScatterVOp::CheckOutDim0(uint64_t rawOutDim0, int64_t& outDim0)
+ge::graphStatus HcomReduceScatterVOp::CheckOutDim0(uint64_t rawOutDim0, int64_t& outDim0) const
 {
     // uint64 → int64 窄化校验: counts 来自调用方张量, 超 INT64_MAX 会回绕为负非法值
     if (rawOutDim0 > static_cast<uint64_t>(std::numeric_limits<int64_t>::max())) {

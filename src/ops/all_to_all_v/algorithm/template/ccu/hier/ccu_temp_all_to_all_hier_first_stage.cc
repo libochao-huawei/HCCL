@@ -405,8 +405,8 @@ CcuTempAlltoAllHierFirstStage::FastLaunch(const OpParam& param, const TemplateFa
             tempFastLaunchCtx.buffInfo.inputPtr, tempFastLaunchCtx.buffInfo.hcclBuff.addr),
         HcclResult::HCCL_E_PTR);
 
-    uint64_t inputBase = PointerToAddr(tempFastLaunchCtx.buffInfo.inputPtr);
     uint64_t cclBuffBase = PointerToAddr(tempFastLaunchCtx.buffInfo.hcclBuff.addr);
+    uint64_t inputBase = PointerToAddr(tempFastLaunchCtx.buffInfo.inputPtr);
 
     if (kernelCount > 1) {
         std::vector<ThreadHandle> subThreads(tempFastLaunchCtx.threads.begin() + 1, tempFastLaunchCtx.threads.end());

@@ -65,9 +65,9 @@ protected:
     ge::graphStatus UpdateHostArgs(gert::UpdateArgsContext* ctx) override;
 
 private:
-    ge::graphStatus GenerateTagVec(hccl::HcclOpState& st);
-    ge::graphStatus LaunchDirect(hccl::HcclOpState& st);
-    ge::graphStatus LaunchRefresh(hccl::HcclOpState& st);
+    ge::graphStatus GenerateTagVec(hccl::HcclOpState& st) const;
+    ge::graphStatus LaunchDirect(hccl::HcclOpState& st) const;
+    ge::graphStatus LaunchRefresh(hccl::HcclOpState& st) const;
 
     // 超长函数拆分 (行为不变, 步骤与日志严格保序):
     // 静态路径: output 分配段 (MallocOutputTensor + 分配粒度防御)

@@ -45,7 +45,8 @@ namespace {
 constexpr int64_t FUSION_BY_FUSION_ID = 2;
 } // namespace
 
-ge::graphStatus HcomReduceScatterOp::ExtractCommonAttrs(hccl::HcclOpState& st, const char*& group, int64_t& rankSizeI)
+ge::graphStatus
+HcomReduceScatterOp::ExtractCommonAttrs(hccl::HcclOpState& st, const char*& group, int64_t& rankSizeI) const
 {
     const gert::Tensor* firstInput = st.ctx->GetInputTensor(INPUT_INDEX);
     if (firstInput == nullptr) {
@@ -94,8 +95,8 @@ ge::graphStatus HcomReduceScatterOp::ExtractCommonAttrs(hccl::HcclOpState& st, c
     return ge::GRAPH_SUCCESS;
 }
 
-gert::Tensor*
-HcomReduceScatterOp::AllocRsOutput(hccl::HcclOpState& st, size_t index, const gert::Tensor* inTensor, int64_t rankSize)
+gert::Tensor* HcomReduceScatterOp::AllocRsOutput(
+    hccl::HcclOpState& st, size_t index, const gert::Tensor* inTensor, int64_t rankSize) const
 {
     // RS 输出 shape = 输入 dim0 / rank_size (对照 InferShape 契约); UNKNOWN_DIM 直通
     gert::StorageShape outShape = inTensor->GetShape();
@@ -123,7 +124,7 @@ HcomReduceScatterOp::AllocRsOutput(hccl::HcclOpState& st, size_t index, const ge
                st.ctx->MallocOutputTensor(index, outShape, inTensor->GetFormat(), inTensor->GetDataType());
 }
 
-void HcomReduceScatterOp::AccumulateCrackInfo(uint64_t inputSize, uint64_t& crackTotalSize, hccl::HcclOpState& st)
+void HcomReduceScatterOp::AccumulateCrackInfo(uint64_t inputSize, uint64_t& crackTotalSize, hccl::HcclOpState& st) const
 {
     // 融合缝隙 crack 对齐口径: hccl::HCCL_GE_LAYOUT_ALIGN_SIZE (GE auto-padding 同源)
     // crackOffset = 当前 tensor 在融合 buffer 中的偏移 + 实际数据大小
@@ -137,7 +138,7 @@ void HcomReduceScatterOp::AccumulateCrackInfo(uint64_t inputSize, uint64_t& crac
     crackTotalSize += crackBlockSize;
 }
 
-bool HcomReduceScatterOp::IsFusedSplitvForm(hccl::HcclOpState& st, uint64_t attrRankSizeU, size_t& inputNum)
+bool HcomReduceScatterOp::IsFusedSplitvForm(hccl::HcclOpState& st, uint64_t attrRankSizeU, size_t& inputNum) const
 {
     // 预扫描输入个数 (GetInputTensor 越界返回 nullptr)
     inputNum = 0;
@@ -218,7 +219,7 @@ ge::graphStatus HcomReduceScatterOp::ExtractParamsStatic(hccl::HcclOpState& st)
 
 void HcomReduceScatterOp::LogExtractParamsStaticSummary(
     const hccl::HcclOpState& st, size_t inputCount, uint64_t attrRankSizeU, const int64_t* fusion,
-    const int64_t* fusionId)
+    const int64_t* fusionId) const
 {
     // 非融合多 input 告警: HCCL 调用仍只消费首地址 + 累加 count, 要求各 input 连续布局;
     // 布局不连续时结果错误且此前无任何诊断
@@ -253,7 +254,7 @@ HcomReduceScatterOp::ValidateFusedSliceSizes(const std::vector<uint64_t>& inByte
     return ge::GRAPH_SUCCESS;
 }
 
-ge::graphStatus HcomReduceScatterOp::AllocFusedOutputs(hccl::HcclOpState& st, size_t fusedOps)
+ge::graphStatus HcomReduceScatterOp::AllocFusedOutputs(hccl::HcclOpState& st, size_t fusedOps) const
 {
     // 分配 N 个输出: shape = 切片 shape (不再除 rankSize), 收集输出地址。
     // 空切片走 SetEmptyOutputTensor (0 字节 Malloc 会报错), 非空按原 shape 申请
@@ -487,7 +488,7 @@ ge::graphStatus HcomReduceScatterOp::CalcResourcesStatic(hccl::HcclOpState& st)
         st, rankSize, cclBufferAvailSize, HCCL_KERNEL_OP_TYPE_REDUCESCATTER, HCCL_CMD_REDUCE_SCATTER);
 }
 
-ge::graphStatus HcomReduceScatterOp::GenerateTagVec(hccl::HcclOpState& st)
+ge::graphStatus HcomReduceScatterOp::GenerateTagVec(hccl::HcclOpState& st) const
 {
     // 对应 InfoStore GenerateOpTagFromTaskInfo: needRefresh 时算 loopMaxTime
     // RS 属组 2 公式 (膨胀, maxCountPerLoop = cclBuffSize / (rankSize*unitSize)), rankSize 用通信域值
@@ -610,7 +611,7 @@ ge::graphStatus HcomReduceScatterOp::LaunchDirect(hccl::HcclOpState& st)
 
 ge::graphStatus HcomReduceScatterOp::RefreshInputToCclOnce(
     const hccl::HcclOpState& st, void* devCclInputPtr, uint64_t commInputSize, void* devInputAddr, uint64_t curSize,
-    uint64_t inputOffset, uint64_t loopTime)
+    uint64_t inputOffset, uint64_t loopTime) const
 {
     // 单迭代: 一次连续膨胀拷贝 curSize*rankSize (对照 InfoStore 非 legacy 单次分支)
     //   src = devInputAddr    (二级指针 → 解引用得用户 input 地址)
@@ -630,7 +631,7 @@ ge::graphStatus HcomReduceScatterOp::RefreshInputToCclOnce(
 
 ge::graphStatus HcomReduceScatterOp::RefreshInputToCclPerRank(
     const hccl::HcclOpState& st, void* devCclInputPtr, uint64_t commInputSize, void* devInputAddr, uint64_t curSize,
-    uint64_t unitSize, uint64_t inputOffset, uint64_t loopTime)
+    uint64_t unitSize, uint64_t inputOffset, uint64_t loopTime) const
 {
     // 多迭代: per-rank 分段拷贝 — 用户 input 按 rank 分块 (rank r 的 chunk 位于 r*count*unitSize),
     // 每迭代从各 rank chunk 取 [inputOffset, inputOffset+curSize) 段放入 CCL buf 的 r*curSize 处
@@ -696,7 +697,7 @@ ge::graphStatus HcomReduceScatterOp::CleanFusedCracksForLoop(
 
 ge::graphStatus HcomReduceScatterOp::RefreshOutputFromCcl(
     const hccl::HcclOpState& st, void* devCclOutputPtr, void* devOutputAddr, uint64_t outputMaxSize, uint64_t curSize,
-    uint64_t outputOffset, uint64_t loopTime)
+    uint64_t outputOffset, uint64_t loopTime) const
 {
     // ⑤ D2D ADDR 带偏移: CCL output buf → 用户 output (dstOffset=outputOffset, srcOffset=0)
     //   src = devCclOutputPtr  (二级指针 → 解引用得 CCL buf 地址)
@@ -714,7 +715,8 @@ ge::graphStatus HcomReduceScatterOp::RefreshOutputFromCcl(
 }
 
 ge::graphStatus HcomReduceScatterOp::GetRefreshCclBufs(
-    const char* group, void*& commInputPtr, uint64_t& commInputSize, void*& commOutputPtr, uint64_t& commOutputSize)
+    const char* group, void*& commInputPtr, uint64_t& commInputSize, void*& commOutputPtr,
+    uint64_t& commOutputSize) const
 {
     HCCL_GE_CHK_RET(GetOrCreateInCCLbuf(group, commInputPtr, commInputSize));
     uint64_t outCclBufCapacity = 0;
@@ -722,8 +724,8 @@ ge::graphStatus HcomReduceScatterOp::GetRefreshCclBufs(
     return ge::GRAPH_SUCCESS;
 }
 
-ge::graphStatus
-HcomReduceScatterOp::ResolveRefreshLoopConfig(const hccl::HcclOpState& st, uint64_t unitSize, RsRefreshLoopConfig& cfg)
+ge::graphStatus HcomReduceScatterOp::ResolveRefreshLoopConfig(
+    const hccl::HcclOpState& st, uint64_t unitSize, RsRefreshLoopConfig& cfg) const
 {
     // maxCountPerLoop 与 GenerateTagVec 的 loopMaxTime 同源 (st.cclBuffSize + 通信域 rankSize 单一来源)
     cfg.maxCountPerLoop = st.cclBuffSize / (st.rankSize * unitSize);
@@ -741,7 +743,7 @@ HcomReduceScatterOp::ResolveRefreshLoopConfig(const hccl::HcclOpState& st, uint6
 }
 
 ge::graphStatus HcomReduceScatterOp::SetupRefreshDevArgs(
-    const hccl::HcclOpState& st, void* commInputPtr, void* commOutputPtr, RsRefreshDevArgs& out)
+    const hccl::HcclOpState& st, void* commInputPtr, void* commOutputPtr, RsRefreshDevArgs& out) const
 {
     HcomReduceScatterArgs args = {commInputPtr, commOutputPtr, st.inputPtrs[0], st.outputPtrs[0]};
     out.devArgs = st.ctx->MallocReadOnlyDevArgs(&args, sizeof(args));
@@ -760,7 +762,7 @@ ge::graphStatus HcomReduceScatterOp::SetupRefreshDevArgs(
     return ge::GRAPH_SUCCESS;
 }
 
-ge::graphStatus HcomReduceScatterOp::CheckRefreshTagBounds(const hccl::HcclOpState& st, uint64_t loopTime)
+ge::graphStatus HcomReduceScatterOp::CheckRefreshTagBounds(const hccl::HcclOpState& st, uint64_t loopTime) const
 {
     if (loopTime >= st.tags.size()) {
         HCCL_ERROR(
@@ -773,7 +775,7 @@ ge::graphStatus HcomReduceScatterOp::CheckRefreshTagBounds(const hccl::HcclOpSta
 }
 
 ge::graphStatus HcomReduceScatterOp::LaunchRefreshIterationKernel(
-    hccl::HcclOpState& st, void* commInputPtr, void* commOutputPtr, uint64_t curCount, uint64_t loopTime)
+    hccl::HcclOpState& st, void* commInputPtr, void* commOutputPtr, uint64_t curCount, uint64_t loopTime) const
 {
     // ③ HcclReduceScatterGraphMode (每迭代独立 tag: _looptime_N; 无 root 参数)
     HcclResult ret = HcclReduceScatterGraphMode(
@@ -903,7 +905,8 @@ ge::graphStatus HcomReduceScatterOp::UpdateHostArgs(gert::UpdateArgsContext* ctx
     return ge::GRAPH_SUCCESS;
 }
 
-ge::graphStatus HcomReduceScatterOp::InferShapeFused(gert::InferShapeContext* ctx, size_t outputNum, int64_t rankSize)
+ge::graphStatus
+HcomReduceScatterOp::InferShapeFused(gert::InferShapeContext* ctx, size_t outputNum, int64_t rankSize) const
 {
     // SplitV 融合分支: 对照 ExtractParamsStaticFused 的校验 1 — 校验同一 op 的各槽位切片 shape 一致
     for (size_t i = 0; i < outputNum; i++) {
@@ -928,7 +931,7 @@ ge::graphStatus HcomReduceScatterOp::InferShapeFused(gert::InferShapeContext* ct
     return ge::GRAPH_SUCCESS;
 }
 
-ge::graphStatus HcomReduceScatterOp::GetInferRankSize(gert::InferShapeContext* ctx, int64_t& rankSize)
+ge::graphStatus HcomReduceScatterOp::GetInferRankSize(gert::InferShapeContext* ctx, int64_t& rankSize) const
 {
     // rank_size 取自 IR attr index 4 (编译期无通信域), 对照 reduce_scatter_proto.cc (rankSizeIndex = 4)
     const gert::RuntimeAttrs* attrs = ctx->GetAttrs();

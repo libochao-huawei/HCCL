@@ -153,10 +153,10 @@ HcclResult InsTempGatherMesh1dIntra::RunGatherMesh(
         const ChannelInfo& linkRemote = channels.at(connectedRank)[0];
         void* remoteCclBuffAddr = linkRemote.remoteCclMem.addr;
 
-        void* txSrcPtr = tempAlgParams_.buffInfo.outputPtr;
         void* txDstPtr = remoteCclBuffAddr;
-        void* rxSrcPtr = tempAlgParams_.buffInfo.outputPtr;
+        void* txSrcPtr = tempAlgParams_.buffInfo.outputPtr;
         void* rxDstPtr = remoteCclBuffAddr;
+        void* rxSrcPtr = tempAlgParams_.buffInfo.outputPtr;
         // gather write模式使用tx, rx地址不生效，仅使用对端link做Post/Wait
         // gather read 模式使用rx, tx地址不生效，仅使用对端link做Post/Wait
 
@@ -166,16 +166,16 @@ HcclResult InsTempGatherMesh1dIntra::RunGatherMesh(
         std::vector<DataSlice> rxDstSlicesAll;
 
         for (u32 rpt = 0; rpt < tempAlgParams_.repeatNum; ++rpt) {
-            const u64 outBaseOff = tempAlgParams_.buffInfo.outBuffBaseOff + rpt * tempAlgParams_.outputRepeatStride;
             const u64 scratchRepeatStride = tempAlgParams_.sliceSize * templateRankSize_;
+            const u64 outBaseOff = tempAlgParams_.buffInfo.outBuffBaseOff + rpt * tempAlgParams_.outputRepeatStride;
             const u64 scratchBase = tempAlgParams_.buffInfo.hcclBuffBaseOff + rpt * scratchRepeatStride;
 
-            u64 txOutOffset = outBaseOff + myAlgOffset;
             u64 txScratchOffset = scratchBase + myAlgOffset;
+            u64 txOutOffset = outBaseOff + myAlgOffset;
             u64 txDstOffset = txScratchOffset;
 
-            u64 rxOutOffset = connectedAlgOffset + outBaseOff;
             u64 rxScratchOffset = scratchBase + connectedAlgOffset;
+            u64 rxOutOffset = connectedAlgOffset + outBaseOff;
             u64 rxDstOffset = rxScratchOffset;
 
             // 本地(send)
@@ -260,22 +260,22 @@ HcclResult InsTempGatherMesh1dIntra::PostLocalCopy(const std::vector<ThreadHandl
     HCCL_INFO("[InsTempGatherMesh1dIntra] PostLocalCopy.");
 
     for (u32 rpt = 0; rpt < tempAlgParams_.repeatNum; ++rpt) {
-        const u64 outBaseOff = tempAlgParams_.buffInfo.outBuffBaseOff + rpt * tempAlgParams_.outputRepeatStride;
         const u64 scratchRepeatStride = tempAlgParams_.sliceSize * templateRankSize_;
+        const u64 outBaseOff = tempAlgParams_.buffInfo.outBuffBaseOff + rpt * tempAlgParams_.outputRepeatStride;
         const u64 scratchBase = tempAlgParams_.buffInfo.hcclBuffBaseOff + rpt * scratchRepeatStride;
 
         for (auto rank : subCommRanks_[0]) {
             if (rank == myRank_) {
                 continue;
             }
-            u32 algRank = 0;
-            CHK_RET(GetAlgRank(rank, subCommRanks_[0], algRank));
+            u32 tAlgRank = 0;
+            CHK_RET(GetAlgRank(rank, subCommRanks_[0], tAlgRank));
             if (myRank_ != tempAlgParams_.root) {
                 continue;
             }
-            u64 sliceSize = tempAlgParams_.allRankSliceSize.at(algRank);
-            u64 sliceCount = tempAlgParams_.allRankProcessedDataCount.at(algRank);
-            u64 sliceOffset = tempAlgParams_.allRankDispls.at(algRank);
+            u64 sliceSize = tempAlgParams_.allRankSliceSize.at(tAlgRank);
+            u64 sliceCount = tempAlgParams_.allRankProcessedDataCount.at(tAlgRank);
+            u64 sliceOffset = tempAlgParams_.allRankDispls.at(tAlgRank);
 
             if (sliceSize == 0) {
                 continue;
@@ -289,7 +289,7 @@ HcclResult InsTempGatherMesh1dIntra::PostLocalCopy(const std::vector<ThreadHandl
                 "[InsTempGatherMesh1D][PostLocalCopy] LocalDataCopy RankID [%d] dataRank "
                 "[%d] dataAlgRank[%d] "
                 "scratchBase[%llu] outBaseOff[%llu] scratchOffset[%llu] outOffset[%llu].",
-                myRank_, rank, algRank, scratchBase, outBaseOff, scratchOffset, outOffset);
+                myRank_, rank, tAlgRank, scratchBase, outBaseOff, scratchOffset, outOffset);
             CHK_RET(LocalCopy(threads[0], srcSlice, dstSlice));
         }
     }

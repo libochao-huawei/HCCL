@@ -206,17 +206,17 @@ HcclResult SendExec(
 {
     HCCL_DEBUG("[SendExec][%s][%s] Start.", tag.c_str(), opMode == OpMode::OPBASE ? "OPBASE" : "OFFLOAD");
 
-    bool isGroupEnabled = false;
+    bool tIsGroupEnabled = false;
     if (HcommIsSupportHcclGroupStatusGet()) {
-        CHK_RET(HcclGroupStatusGet(&isGroupEnabled));
+        CHK_RET(HcclGroupStatusGet(&tIsGroupEnabled));
     }
     std::string tagTemp = tag;
-    if (isGroupEnabled) {
+    if (tIsGroupEnabled) {
         tagTemp += "_Group";
     }
 
     // Group模式下将Send算子信息按序加入hcomm任务队列缓存，延迟到HcclGroupEnd时批量执行
-    if (isGroupEnabled && opMode == OpMode::OPBASE && HcommIsSupportHcclGroupEnqueueOp()) {
+    if (tIsGroupEnabled && opMode == OpMode::OPBASE && HcommIsSupportHcclGroupEnqueueOp()) {
         HcclOpDesc opDesc;
         s32 memRet = memset_s(&opDesc, sizeof(HcclOpDesc), 0, sizeof(HcclOpDesc));
         CHK_PRT_RET(

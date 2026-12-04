@@ -74,12 +74,12 @@ HcclResult InsSendExecutor::CalcRes(
     HCCL_DEBUG("[InsSendExecutor][CalcRes][%d]->[%d] Start.", myRank_, remoteRank_);
 
     std::vector<HcclChannelDesc> level0Channels;
-    bool isGroupEnabled = false;
+    bool tIsGroupEnabled = false;
     if (HcommIsSupportHcclGroupStatusGet()) {
-        CHK_RET(HcclGroupStatusGet(&isGroupEnabled));
+        CHK_RET(HcclGroupStatusGet(&tIsGroupEnabled));
     }
     u32 channelNum = 1;
-    if (isGroupEnabled) {
+    if (tIsGroupEnabled) {
         CHK_RET(
             CreateChannelRequestByRankId(comm, param, myRank_, remoteRank_, level0Channels, P2P_CHANNEL_REPEAT_NUM));
     } else {
@@ -170,7 +170,7 @@ HcclResult InsSendExecutor::OrchestrateOffload(
     std::vector<std::vector<DataSlice>> srcSlicesByChannel(channelNum);
     std::vector<std::vector<DataSlice>> dstSlicesByChannel(channelNum);
     u64 dataCountToSend = dataCount_;
-    u64 currentOffset = 0;
+    u64 tTCurrentOffset = 0;
     // 根据UB大小限制，对数据进行切分
     while (dataCountToSend > 0) {
         u64 transferCount = dataCountToSend > maxLoopTransCount_ ? maxLoopTransCount_ : dataCountToSend;
@@ -185,11 +185,12 @@ HcclResult InsSendExecutor::OrchestrateOffload(
             }
             void* dstBufferPtr = static_cast<void*>(channels[channelIdx].remoteOutputGraphMode.addr);
             srcSlicesByChannel[channelIdx].emplace_back(
-                param.inputPtr, currentOffset + elemOffset[channelIdx], sizeOut[channelIdx], elemCountOut[channelIdx]);
+                param.inputPtr, tTCurrentOffset + elemOffset[channelIdx], sizeOut[channelIdx],
+                elemCountOut[channelIdx]);
             dstSlicesByChannel[channelIdx].emplace_back(
-                dstBufferPtr, currentOffset + elemOffset[channelIdx], sizeOut[channelIdx], elemCountOut[channelIdx]);
+                dstBufferPtr, tTCurrentOffset + elemOffset[channelIdx], sizeOut[channelIdx], elemCountOut[channelIdx]);
         }
-        currentOffset = currentOffset + transferSize;
+        tTCurrentOffset = tTCurrentOffset + transferSize;
         dataCountToSend = dataCountToSend - transferCount;
     }
     for (u32 channelIdx = 0; channelIdx < channelNum; channelIdx++) {
@@ -198,8 +199,8 @@ HcclResult InsSendExecutor::OrchestrateOffload(
         }
         SlicesList sendSlicesList{srcSlicesByChannel[channelIdx], dstSlicesByChannel[channelIdx]};
         DataInfo sendInfo{channels[channelIdx], sendSlicesList};
-        bool isDmaRead = (channels[channelIdx].protocol == CommProtocol::COMM_PROTOCOL_PCIE);
-        if (isDmaRead) {
+        bool tIsDmaRead = (channels[channelIdx].protocol == CommProtocol::COMM_PROTOCOL_PCIE);
+        if (tIsDmaRead) {
             CHK_RET(SendRead(sendInfo, dataThreads[channelIdx]));
         } else {
             CHK_RET(SendWrite(sendInfo, dataThreads[channelIdx]));
@@ -232,7 +233,7 @@ HcclResult InsSendExecutor::OrchestrateOpbase(
         remoteRank_, channelNum, dataThreads.size());
 
     u64 dataCountToSend = dataCount_;
-    u64 currentOffset = 0;
+    u64 tTCurrentOffset = 0;
     // 根据UB和ccl buffer大小限制，对数据进行切分
     while (dataCountToSend > 0) {
         u64 transferCount = dataCountToSend > maxLoopTransCount_ ? maxLoopTransCount_ : dataCountToSend;
@@ -245,14 +246,15 @@ HcclResult InsSendExecutor::OrchestrateOpbase(
             if (elemCountOut[channelIdx] == 0) {
                 continue;
             }
-            bool isDmaRead = (channels[channelIdx].protocol == CommProtocol::COMM_PROTOCOL_PCIE);
+            bool tIsDmaRead = (channels[channelIdx].protocol == CommProtocol::COMM_PROTOCOL_PCIE);
             DataSlice inputSlice{
-                param.inputPtr, currentOffset + elemOffset[channelIdx], sizeOut[channelIdx], elemCountOut[channelIdx]};
+                param.inputPtr, tTCurrentOffset + elemOffset[channelIdx], sizeOut[channelIdx],
+                elemCountOut[channelIdx]};
             // 因ccl buffer大小限制，每次往ccl buffer写一片数据
             DataSlice remoteCclSlice{
                 channels[channelIdx].remoteCclMem.addr, elemOffset[channelIdx], sizeOut[channelIdx],
                 elemCountOut[channelIdx]};
-            if (isDmaRead) {
+            if (tIsDmaRead) {
                 // Read模式下，先拷贝到自己的hcclBuffer上，再通知对端来读取数据
                 DataSlice cclSlice{
                     resCtx.cclMem.addr, elemOffset[channelIdx], sizeOut[channelIdx], elemCountOut[channelIdx]};
@@ -267,7 +269,7 @@ HcclResult InsSendExecutor::OrchestrateOpbase(
                 CHK_RET(SendWrite(sendInfo, dataThreads[channelIdx]));
             }
         }
-        currentOffset = currentOffset + transferSize;
+        tTCurrentOffset = tTCurrentOffset + transferSize;
         dataCountToSend = dataCountToSend - transferCount;
     }
 

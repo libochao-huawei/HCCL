@@ -357,9 +357,9 @@ HcclResult InsV2BroadcastConcurrentExecutor<AlgTopoMatch, InsAlgTemplate0, InsAl
     HcclMem cclMem1 = {cclMemType, cclMemAddr, cclMemSize};
     HcclMem cclMem0 = {cclMemType, cclMemAddr, cclMemSize};
     if (templateScratchMultiplier0 > 0 || templateScratchMultiplier1 > 0) {
-        const u64 bufferRatioTerm1 = portNum * templateScratchMultiplier1;
+        const u64 myBufferRatioTerm1 = portNum * templateScratchMultiplier1;
         const u64 bufferRatioTerm0 = portNum0 * templateScratchMultiplier0;
-        const double bufferRatio0 = static_cast<double>(bufferRatioTerm0) / (bufferRatioTerm0 + bufferRatioTerm1);
+        const double bufferRatio0 = static_cast<double>(bufferRatioTerm0) / (bufferRatioTerm0 + myBufferRatioTerm1);
         cclMem0.size = static_cast<u64>(cclMemSize * bufferRatio0);
         cclMem0.size = cclMem0.size / HCCL_MIN_SLICE_ALIGN * HCCL_MIN_SLICE_ALIGN; // cclbuffer需要128字节对齐
         cclMem1.addr = static_cast<void*>(static_cast<s8*>(cclMemAddr) + cclMem0.size);
@@ -505,9 +505,9 @@ HcclResult InsV2BroadcastConcurrentExecutor<AlgTopoMatch, InsAlgTemplate0, InsAl
 {
     (void)tempAlg1;
     // 流数量
-    u64 meshThreadsNum = tempAlg0->GetThreadNum();                             // check流数
-    temp0Threads_.assign(threads_.begin(), threads_.begin() + meshThreadsNum); // 从0开始前meshThreadNum是mesh的流
-    temp1Threads_.assign(threads_.begin() + meshThreadsNum, threads_.end());   // 后面几个是nhr的流
+    u64 myMyTTMeshThreadsNum = tempAlg0->GetThreadNum();                             // check流数
+    temp0Threads_.assign(threads_.begin(), threads_.begin() + myMyTTMeshThreadsNum); // 从0开始前meshThreadNum是mesh的流
+    temp1Threads_.assign(threads_.begin() + myMyTTMeshThreadsNum, threads_.end()); // 后面几个是nhr的流
     temp0ThreadMain_ = temp0Threads_.at(0);
     temp1ThreadMain_ = temp1Threads_.at(0);
     return HCCL_SUCCESS;

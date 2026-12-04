@@ -55,7 +55,7 @@ private:
     // 静态路径 (CalcOnlineResources/BuildTagVec 的公共实现见 hccl_op_utils)
     ge::graphStatus LaunchDirect(hccl::HcclOpState& st);
     ge::graphStatus LaunchRefresh(hccl::HcclOpState& st);
-    ge::graphStatus GenerateTagVec(hccl::HcclOpState& st);
+    ge::graphStatus GenerateTagVec(hccl::HcclOpState& st) const;
 
     // crack 零缓冲清理器 (无状态, 缓冲经 MallocWorkSpace 按次申请, 见 hccl_op_utils.h)
     hccl::CrackCleaner crackCleaner_;

@@ -49,8 +49,8 @@ std::vector<CostModelParam> ReduceSoleExecutor<AlgTopoMatch, AlgTemplate>::CalcC
             TopoProbeScene::PROBE_CALC_COST_COEFF)) {
         return {};
     }
-    u32 rankSize = topoInfo->userRankSize;
     bool isPod = topoInfo->isPod;
+    u32 myTRankSize = topoInfo->userRankSize;
     CommTopo netTypeLevel0
         = GetPhysicalLevelTopoType(topoInfo, static_cast<u32>(algHierarchyInfo.physicalIdxForAlgoLevels[0][0]));
     std::vector<u32> portNumLevel0
@@ -60,10 +60,10 @@ std::vector<CostModelParam> ReduceSoleExecutor<AlgTopoMatch, AlgTemplate>::CalcC
         return {};
     }
     HCCL_INFO(
-        "[ReduceSoleExecutor][CalcCostCoeff] rankSize=%d, portNumLevel0=%u, netTypeLevel0=%d", rankSize,
+        "[ReduceSoleExecutor][CalcCostCoeff] rankSize=%d, portNumLevel0=%u, netTypeLevel0=%d", myTRankSize,
         portNumLevel0[0], static_cast<int>(netTypeLevel0));
     return AlgTemplate::CalcCostCoeff(CalcCostCoeffParam{
-        rankSize, 1.0f / rankSize, netTypeLevel0, BufferType::INPUT, BufferType::OUTPUT, BufferType::HCCL_BUFFER,
+        myTRankSize, 1.0f / myTRankSize, netTypeLevel0, BufferType::INPUT, BufferType::OUTPUT, BufferType::HCCL_BUFFER,
         portNumLevel0, isPod, algName, comm, topoInfo});
 }
 
@@ -78,7 +78,7 @@ AlgNetMeta ReduceSoleExecutor<AlgTopoMatch, AlgTemplate>::GetAlgNetMeta(
             TopoProbeScene::PROBE_GET_ALG_NET_META)) {
         return {};
     }
-    u32 rankSize = topoInfo->userRankSize;
+    u32 myTRankSize = topoInfo->userRankSize;
     u32 physLevelIdx = (topoInfo->topoLevelNums > 1 && algHierarchyInfo.physicalIdxForAlgoLevels.size() > 1) ?
                            static_cast<u32>(algHierarchyInfo.physicalIdxForAlgoLevels[1][0]) :
                            static_cast<u32>(algHierarchyInfo.physicalIdxForAlgoLevels[0][0]);
@@ -87,8 +87,8 @@ AlgNetMeta ReduceSoleExecutor<AlgTopoMatch, AlgTemplate>::GetAlgNetMeta(
     meta.netTypes.push_back(netTypeLevel0);
     meta.intraGroupMode = CostAggMode::SUM;
     meta.groupSizes = {1};
-    meta.dataRatios = {1.0f / rankSize};
-    meta.rankSizes = {rankSize};
+    meta.dataRatios = {1.0f / myTRankSize};
+    meta.rankSizes = {myTRankSize};
     return meta;
 }
 template <typename AlgTopoMatch, typename AlgTemplate>

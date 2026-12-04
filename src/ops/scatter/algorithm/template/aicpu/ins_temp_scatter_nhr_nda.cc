@@ -98,11 +98,11 @@ InsTempScatterSequenceNHRNDA::GetStepInfo(u32 step, u32 nSteps, u32 rootAlgRank,
 {
     u32 myAlgRank = 0;
     CHK_RET(GetAlgRank(myRank_, subCommRanks_[0], myAlgRank));
-    const u32 deltaRoot = (rootAlgRank + templateRankSize_ - myAlgRank) % templateRankSize_;
     const u32 deltaRank = 1U << step;
+    const u32 deltaRoot = (rootAlgRank + templateRankSize_ - myAlgRank) % templateRankSize_;
     const u32 deltaSlice = deltaRank * 2;
-    const u32 nSlices = (templateRankSize_ - 1 + deltaRank) / deltaSlice;
     const bool powerOfTwo = (templateRankSize_ & (templateRankSize_ - 1)) == 0;
+    const u32 nSlices = (templateRankSize_ - 1 + deltaRank) / deltaSlice;
     const u32 nRanks = !powerOfTwo && step == nSteps - 1 ? templateRankSize_ - deltaRank : deltaRank;
     stepInfo.txSliceIdxs.clear();
     stepInfo.rxSliceIdxs.clear();

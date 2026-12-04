@@ -114,14 +114,14 @@ HcclResult CcuTempAllGatherOmniPipeNHR1DMem2Mem::GetStepInfo(u32 step, u32 nStep
 
     // 计算通信对象
     u32 deltaRank = 1 << (nSteps - 1 - step);
-    u32 recvFrom = (rankIdx + templateRankSize_ - deltaRank) % templateRankSize_;
     u32 sendTo = (rankIdx + deltaRank) % templateRankSize_;
+    u32 recvFrom = (rankIdx + templateRankSize_ - deltaRank) % templateRankSize_;
 
     // 数据份数和数据编号增量
-    u32 nSlices = (templateRankSize_ - 1 + (1 << (nSteps - 1 - step))) / (1 << (nSteps - step));
     u32 deltaSliceIndex = 1 << (nSteps - step);
-    u32 txSliceIdx = rankIdx;
+    u32 nSlices = (templateRankSize_ - 1 + (1 << (nSteps - 1 - step))) / (1 << (nSteps - step));
     u32 rxSliceIdx = (rankIdx - (1 << (nSteps - 1 - step)) + templateRankSize_) % templateRankSize_;
+    u32 txSliceIdx = rankIdx;
 
     stepInfo.nSlices = nSlices;
     stepInfo.toRank = sendTo;

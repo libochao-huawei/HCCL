@@ -225,7 +225,7 @@ void CcuTempAlltoAllVMesh1D2Die::FillRankGroupTaskArgs(
         }
 
         const uint64_t floorLoopNum = sendSize / UB_MAX_TRANS_SIZE;
-        uint64_t sendLoopNum = UINT64_MAX - 1 - floorLoopNum;
+        uint64_t tSendLoopNum = UINT64_MAX - 1 - floorLoopNum;
         uint64_t sendTailSize = sendSize - floorLoopNum * UB_MAX_TRANS_SIZE;
         taskArgs.push_back(sendOffset);
         taskArgs.push_back(recvOffset);
@@ -236,12 +236,12 @@ void CcuTempAlltoAllVMesh1D2Die::FillRankGroupTaskArgs(
                 taskArgs.push_back(val);
             }
         }
-        taskArgs.push_back(sendLoopNum);
+        taskArgs.push_back(tSendLoopNum);
 
         HCCL_DEBUG(
             "[CcuTempAlltoAllVMesh1D2Die][FillRankGroupTaskArgs] Rank[%d] kernel[%u] peer[%u] "
             "sendOffset[%llu] recvOffset[%llu] sendTailSize[%llu] floorLoopNum[%llu] sendLoopNum[%llu].",
-            myRank_, kernelIdx, peerId, sendOffset, recvOffset, sendTailSize, floorLoopNum, sendLoopNum);
+            myRank_, kernelIdx, peerId, sendOffset, recvOffset, sendTailSize, floorLoopNum, tSendLoopNum);
     }
     return;
 }
@@ -434,7 +434,7 @@ HcclResult CcuTempAlltoAllVMesh1D2Die::FastLaunch(const OpParam& param, const Te
             }
 
             const uint64_t floorLoopNum = sendSize / UB_MAX_TRANS_SIZE;
-            uint64_t sendLoopNum = UINT64_MAX - 1 - floorLoopNum;
+            uint64_t tSendLoopNum = UINT64_MAX - 1 - floorLoopNum;
             uint64_t sendTailSize = sendSize - floorLoopNum * UB_MAX_TRANS_SIZE;
             taskArgs.push_back(sendOffset);
             taskArgs.push_back(recvOffset);
@@ -445,7 +445,7 @@ HcclResult CcuTempAlltoAllVMesh1D2Die::FastLaunch(const OpParam& param, const Te
                     taskArgs.push_back(val);
                 }
             }
-            taskArgs.push_back(sendLoopNum);
+            taskArgs.push_back(tSendLoopNum);
         }
 
         uint64_t argSize = taskArgs.size();

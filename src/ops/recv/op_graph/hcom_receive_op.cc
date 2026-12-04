@@ -215,7 +215,7 @@ ge::graphStatus HcomReceiveOp::CalcResourcesStatic(hccl::HcclOpState& st)
     return ge::GRAPH_SUCCESS;
 }
 
-ge::graphStatus HcomReceiveOp::GenerateTagVec(hccl::HcclOpState& st)
+ge::graphStatus HcomReceiveOp::GenerateTagVec(hccl::HcclOpState& st) const
 {
     // SendRecv tag: srTag/srcRank 来自 attrs, destRank 为本端 rank (InfoStore GenerateOpTagFromTaskInfo 同源;
     // 与 Send 侧生成相同字符串以保证配对)
@@ -269,7 +269,7 @@ ge::graphStatus HcomReceiveOp::LaunchHcclOpStatic(hccl::HcclOpState& st)
     return LaunchRefresh(st);
 }
 
-ge::graphStatus HcomReceiveOp::LaunchDirect(hccl::HcclOpState& st)
+ge::graphStatus HcomReceiveOp::LaunchDirect(hccl::HcclOpState& st) const
 {
     // 对齐 InfoStore HcomReceiveOpKernel 直传分支: 无超限守卫, 直传用户 output buffer
     HcclResult ret = HcclRecvGraphMode(
@@ -288,7 +288,7 @@ ge::graphStatus HcomReceiveOp::LaunchDirect(hccl::HcclOpState& st)
     return ge::GRAPH_SUCCESS;
 }
 
-ge::graphStatus HcomReceiveOp::LaunchRefresh(hccl::HcclOpState& st)
+ge::graphStatus HcomReceiveOp::LaunchRefresh(hccl::HcclOpState& st) const
 {
     // 地址刷新路径 (对应 InfoStore HcomReceiveLoop 的多迭代循环; 先通信后拷回):
     //   ①④ (H2D 写 CCL buf 地址) 由 MallocReadOnlyDevArgs 统一管理

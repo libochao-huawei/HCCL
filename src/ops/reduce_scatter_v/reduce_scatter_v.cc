@@ -51,17 +51,17 @@ HcclResult HcclReduceScatterV(
     // 参数校验等工作;
     // 校验入参
     CHK_RET(CheckReduceScatterVInputParam(comm, sendBuf, recvBuf, recvCount, sendCounts, sendDispls, stream));
-    u32 rankSize = INVALID_VALUE_RANKSIZE;
-    CHK_RET(HcclGetRankSize(comm, &rankSize));
+    u32 tTRankSize = INVALID_VALUE_RANKSIZE;
+    CHK_RET(HcclGetRankSize(comm, &tTRankSize));
     // 校验sendCounts全部为0的情况
     const u64* sendCountsAddr = reinterpret_cast<const u64*>(sendCounts);
     CHK_PRT_RET(
         std::all_of(
-            sendCountsAddr, sendCountsAddr + rankSize,
+            sendCountsAddr, sendCountsAddr + tTRankSize,
             [](auto count) {
                 return count == 0;
             }),
-        HCCL_WARNING("input all %u elements in sendCounts are 0, return success", rankSize), HCCL_SUCCESS);
+        HCCL_WARNING("input all %u elements in sendCounts are 0, return success", tTRankSize), HCCL_SUCCESS);
     // sendCounts不全为0时，sendBuf必填，此时才需要校验sendBuf非空
     RPT_INPUT_ERR(
         sendBuf == nullptr, "EI0003", std::vector<std::string>({"ccl_op", "value", "parameter", "expect"}),
@@ -73,14 +73,14 @@ HcclResult HcclReduceScatterV(
     CHK_RET(HcclGetCommName(comm, commName));
     const string tag = "ReduceScatterV_" + string(commName);
     CHK_RET(HcclCheckTag(tag.c_str()));
-    CHK_RET_AND_PRINT_IDE(HcomCheckUserRank(rankSize, userRank), tag.c_str());
+    CHK_RET_AND_PRINT_IDE(HcomCheckUserRank(tTRankSize, userRank), tag.c_str());
     CHK_RET(CheckCount(recvCount));
     CHK_RET(CheckDataTypeRSV(dataType));
     CHK_RET(CheckReduceOp(dataType, op));
 
     /* 接口交互信息日志 */
     CHK_RET(ReduceScatterVEntryLog(
-        sendBuf, sendCounts, sendDispls, recvBuf, recvCount, dataType, op, stream, tag, rankSize,
+        sendBuf, sendCounts, sendDispls, recvBuf, recvCount, dataType, op, stream, tag, tTRankSize,
         "HcclReduceScatterV"));
 
     // 初始化参数
@@ -110,17 +110,17 @@ HcclResult HcclReduceScatterVGraphMode(
     // 参数校验等工作;
     CHK_RET(CheckReduceScatterVInputParam(comm, sendBuf, recvBuf, recvCount, sendCounts, sendDispls, stream));
 
-    u32 rankSize = INVALID_VALUE_RANKSIZE;
-    CHK_RET(HcclGetRankSize(comm, &rankSize));
+    u32 tTRankSize = INVALID_VALUE_RANKSIZE;
+    CHK_RET(HcclGetRankSize(comm, &tTRankSize));
     // 校验sendCounts全部为0的情况
     const u64* sendCountsAddr = reinterpret_cast<const u64*>(sendCounts);
     CHK_PRT_RET(
         std::all_of(
-            sendCountsAddr, sendCountsAddr + rankSize,
+            sendCountsAddr, sendCountsAddr + tTRankSize,
             [](auto count) {
                 return count == 0;
             }),
-        HCCL_WARNING("input all %u elements in sendCounts are 0, return success", rankSize), HCCL_SUCCESS);
+        HCCL_WARNING("input all %u elements in sendCounts are 0, return success", tTRankSize), HCCL_SUCCESS);
     // sendCounts不全为0时，sendBuf必填，此时才需要校验sendBuf非空
     RPT_INPUT_ERR(
         sendBuf == nullptr, "EI0003", std::vector<std::string>({"ccl_op", "value", "parameter", "expect"}),
@@ -133,7 +133,7 @@ HcclResult HcclReduceScatterVGraphMode(
     const string opTag = "ReduceScatterV_" + string(commName);
     CHK_RET(HcclCheckTag(opTag.c_str()));
     CHK_RET(HcclCheckTag(tag));
-    CHK_RET_AND_PRINT_IDE(HcomCheckUserRank(rankSize, userRank), opTag.c_str());
+    CHK_RET_AND_PRINT_IDE(HcomCheckUserRank(tTRankSize, userRank), opTag.c_str());
     CHK_RET(CheckCount(recvCount));
     CHK_RET(CheckDataTypeRSV(dataType));
     CHK_RET(CheckReduceOp(dataType, op));
@@ -157,7 +157,7 @@ HcclResult HcclReduceScatterVGraphMode(
 
     /* 接口交互信息日志 */
     CHK_RET(ReduceScatterVEntryLog(
-        sendBuf, sendCounts, sendDispls, recvBuf, recvCount, dataType, op, stream, opTag, rankSize,
+        sendBuf, sendCounts, sendDispls, recvBuf, recvCount, dataType, op, stream, opTag, tTRankSize,
         "HcclReduceScatterVGraphMode", true));
 
     // 执行

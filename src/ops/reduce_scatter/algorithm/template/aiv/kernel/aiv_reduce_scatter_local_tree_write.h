@@ -72,8 +72,8 @@ private:
         if (n <= 1) {
             return 0;
         }
-        uint32_t result = 0;
-        uint32_t value = 1;
+        uint32_t value{1};
+        uint32_t result{0};
         while (value < n) {
             value <<= 1;
             ++result;
@@ -126,8 +126,8 @@ private:
 
     __aicore__ inline void LocalTreeReduce()
     {
-        uint32_t curBlocks = rankSizeU32_;
         const uint32_t totalRounds = CeilLog2(rankSizeU32_);
+        uint32_t curBlocks = rankSizeU32_;
 
         for (uint32_t round = 0; round < totalRounds; ++round) {
             const uint32_t powerOf2 = GetLargestPowerOf2(curBlocks);
@@ -143,8 +143,8 @@ private:
                             WaitFlag(rank_, ReduceReadyFlagOffset(offset), static_cast<int32_t>(curTag_ + round));
                             WaitFlag(rank_, ReduceReadyFlagOffset(backIdx), static_cast<int32_t>(curTag_ + round));
                         }
-                        const uint64_t frontOffset = reinterpret_cast<uint64_t>(myGmIn_) + LocalStageOffset(offset);
                         const uint64_t backOffset = reinterpret_cast<uint64_t>(myGmIn_) + LocalStageOffset(backIdx);
+                        const uint64_t frontOffset = reinterpret_cast<uint64_t>(myGmIn_) + LocalStageOffset(offset);
                         CpGM2GM(
                             reinterpret_cast<__gm__ T*>(frontOffset), reinterpret_cast<__gm__ T*>(backOffset),
                             lenPerRank_, reduceOp_);
@@ -174,7 +174,7 @@ template <typename T>
 __aicore__ inline void AivReduceScatterV2LocalTreeWrite(KERNEL_ARGS_DEF)
 {
     AivReduceScatterLocalTreeWrite<T> op;
-    bool pingpong = false;
+    bool pingpong{false};
     if (len * sizeof(T) <= DATA_LIMIT && rankSize * len * sizeof(T) <= PINGPONG_TOTAL_DATA_LIMIT) {
         pingpong = true;
     }

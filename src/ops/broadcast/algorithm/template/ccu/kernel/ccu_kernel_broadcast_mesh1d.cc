@@ -57,16 +57,16 @@ static CcuResult InitResource(BroadcastMesh1DContext& ctx)
 static CcuResult LoadArgs(BroadcastMesh1DContext& ctx)
 {
     const auto* arg = ctx.arg;
-    uint32_t argId = 0;
+    uint32_t tArgId = 0;
 
-    CCU_CHK_RET(ccu::LoadArg(ctx.input, argId++));
-    CCU_CHK_RET(ccu::LoadArg(ctx.output[arg->rankId], argId++));
-    CCU_CHK_RET(ccu::LoadArg(ctx.token[arg->rankId], argId++));
-    CCU_CHK_RET(ccu::LoadArg(ctx.offset, argId++));
-    CCU_CHK_RET(ccu::LoadArg(ctx.goSize.addrOffset, argId++));
-    CCU_CHK_RET(ccu::LoadArg(ctx.goSize.loopParam, argId++));
-    CCU_CHK_RET(ccu::LoadArg(ctx.goSize.parallelParam, argId++));
-    CCU_CHK_RET(ccu::LoadArg(ctx.goSize.residual, argId++));
+    CCU_CHK_RET(ccu::LoadArg(ctx.input, tArgId++));
+    CCU_CHK_RET(ccu::LoadArg(ctx.output[arg->rankId], tArgId++));
+    CCU_CHK_RET(ccu::LoadArg(ctx.token[arg->rankId], tArgId++));
+    CCU_CHK_RET(ccu::LoadArg(ctx.offset, tArgId++));
+    CCU_CHK_RET(ccu::LoadArg(ctx.goSize.addrOffset, tArgId++));
+    CCU_CHK_RET(ccu::LoadArg(ctx.goSize.loopParam, tArgId++));
+    CCU_CHK_RET(ccu::LoadArg(ctx.goSize.parallelParam, tArgId++));
+    CCU_CHK_RET(ccu::LoadArg(ctx.goSize.residual, tArgId++));
 
     return CCU_SUCCESS;
 }
@@ -114,13 +114,13 @@ static CcuResult DoBroadcast(BroadcastMesh1DContext& ctx)
     src.token = ctx.token[arg->rankId];
 
     uint32_t dstId = 0;
-    uint32_t curId = 0;
+    uint32_t tCurId = 0;
     for (uint64_t rankIdx = 0; rankIdx < arg->rankSize; rankIdx++) {
         if (rankIdx != arg->rootId) {
-            curId = dstId;
-            dst[curId].addr = ctx.output[rankIdx];
-            dst[curId].addr += ctx.offset;
-            dst[curId].token = ctx.token[rankIdx];
+            tCurId = dstId;
+            dst[tCurId].addr = ctx.output[rankIdx];
+            dst[tCurId].addr += ctx.offset;
+            dst[tCurId].token = ctx.token[rankIdx];
             dstId++;
         } else {
             localdst.addr = ctx.output[rankIdx];

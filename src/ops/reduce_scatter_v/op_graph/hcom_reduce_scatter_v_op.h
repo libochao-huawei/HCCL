@@ -40,9 +40,9 @@ protected:
 
 private:
     // attr 提取 + dataType/reduceOp 转换校验 (reduction/group 为 RSV 的 attr, group 出参生命周期随 ctx)
-    ge::graphStatus ExtractVAttrs(hccl::HcclOpState& st, const char*& group);
+    ge::graphStatus ExtractVAttrs(hccl::HcclOpState& st, const char*& group) const;
     // outDim0 = rawRecvCount[0] (recv_count 为首维单位, 与上游 proto 行为一致); uint64 → int64 窄化校验
-    ge::graphStatus CheckOutDim0(uint64_t rawOutDim0, int64_t& outDim0);
+    ge::graphStatus CheckOutDim0(uint64_t rawOutDim0, int64_t& outDim0) const;
 };
 
 #endif // HCCL_HCOM_REDUCE_SCATTER_V_OP_H

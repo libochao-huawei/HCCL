@@ -144,17 +144,17 @@ InsV2ReduceScatterOmniPipeExecutor<AlgTopoMatch, InsAlgTemplate0, InsAlgTemplate
     const double thirdPlanBandwidth = axes.third > 1 ? thirdBandwidth / (axes.third - 1) : thirdBandwidth;
     const u64 outerStepNum
         = CalcStepNumByAxes(xyBandwidth, thirdPlanBandwidth, axes.mesh * axes.clos, axes.third, maxStepNum, true);
-    const u64 xyStepNum = innerStepNum * outerStepNum;
     const u64 thirdStepNum = axes.third > 1 ? outerStepNum : 0;
-    const bool innerReachesMax = innerStepNum == maxStepNum;
+    const u64 xyStepNum = innerStepNum * outerStepNum;
     const bool thirdActive = axes.third > 1;
-    const bool outerReachesMax = thirdActive && outerStepNum == maxStepNum;
+    const bool innerReachesMax = innerStepNum == maxStepNum;
     const bool thirdIsOuterSlow = thirdActive && xyBandwidth > thirdPlanBandwidth;
+    const bool outerReachesMax = thirdActive && outerStepNum == maxStepNum;
 
-    const bool meshActive = axes.mesh > 1;
     const bool closActive = axes.clos > 1;
-    double transferCoeff = 0.0;
-    if (meshActive && closActive) {
+    const bool meshActive = axes.mesh > 1;
+    double transferCoeff{0.0};
+    if (closActive && meshActive) {
         if (innerReachesMax) {
             transferCoeff = meshPlanBandwidth <= closPlanBandwidth ? (axes.mesh - 1) / costMeshBandwidth :
                                                                      (axes.clos - 1) / costClosBandwidth;
@@ -360,14 +360,14 @@ template <typename AlgTopoMatch, typename InsAlgTemplate0, typename InsAlgTempla
 HcclResult InsV2ReduceScatterOmniPipeExecutor<AlgTopoMatch, InsAlgTemplate0, InsAlgTemplate1, InsAlgTemplate2>::
     PrepareResForTemplateLevel(u32 level, std::shared_ptr<InsAlgTemplateBase>& tempBase)
 {
-    u32 levelThreadNum = tempBase->GetThreadNum();
+    u32 tLevelThreadNum = tempBase->GetThreadNum();
     if (level == OMNIPIPE_LEVEL0) {
-        levelThreads_[OMNIPIPE_LEVEL0].assign(threads_.begin() + 1, threads_.begin() + 1 + levelThreadNum);
+        levelThreads_[OMNIPIPE_LEVEL0].assign(threads_.begin() + 1, threads_.begin() + 1 + tLevelThreadNum);
         tempMainThreadsLevel01_.push_back(levelThreads_[0].at(0));
     } else if (level == OMNIPIPE_LEVEL1) {
         levelThreads_[OMNIPIPE_LEVEL1].assign(
             threads_.begin() + 1 + levelThreads_[0].size(),
-            threads_.begin() + 1 + levelThreads_[0].size() + levelThreadNum);
+            threads_.begin() + 1 + levelThreads_[0].size() + tLevelThreadNum);
         tempMainThreadsLevel01_.push_back(levelThreads_[1].at(0));
     } else if (level == OMNIPIPE_LEVEL2) {
         levelThreads_[OMNIPIPE_LEVEL2].assign(

@@ -104,7 +104,7 @@ HcclResult InsTempReduceScatterOmniPipeMesh1dDpu::DoLocalCopy(
         return HCCL_E_PARA;
     }
     // 这里的循环precopy是ranksize-1，postcopy是1
-    HCCL_INFO("MT tempAlgParams.sliceSize = %llu", tempAlgParams.sliceSize);
+    HCCL_INFO("[DoLocalCopy] MT tempAlgParams.sliceSize = %llu", tempAlgParams.sliceSize);
     for (auto i = 0; i < tempAlgParams.repeatNum; ++i) {
         auto srcSlice = DataSlice(
             srcAddr, tempAlgParams.buffInfo.inBuffBaseOff + i * tempAlgParams.inputSliceStride, tempAlgParams.sliceSize,
@@ -174,18 +174,18 @@ HcclResult InsTempReduceScatterOmniPipeMesh1dDpu::KernelRun(
         dpuRunInfo.channels = templateResource.channels;
         dpuRunInfo.myRank = myRank_;
         dpuRunInfo.subCommRanks = subCommRanks_;
-        u32 sendMsgId = 0;
+        u32 tSendMsgId = 0;
 
         auto dpuRunInfoSeqData = dpuRunInfo.Serialize();
         if (HcommSendRequest(
                 reinterpret_cast<uint64_t>(templateResource.npu2DpuShmemPtr), param.algTag,
-                static_cast<void*>(dpuRunInfoSeqData.data()), dpuRunInfoSeqData.size(), &sendMsgId)
+                static_cast<void*>(dpuRunInfoSeqData.data()), dpuRunInfoSeqData.size(), &tSendMsgId)
             != 0) {
             HCCL_ERROR("[InsTempReduceScatterOmniPipeMesh1dDpu] HcommSendRequest failed");
             return HCCL_E_INTERNAL;
         }
 
-        HCCL_INFO("[InsTempReduceScatterOmniPipeMesh1dDpu] HcommSendRequest run over, sendMsgId[%u]", sendMsgId);
+        HCCL_INFO("[InsTempReduceScatterOmniPipeMesh1dDpu] HcommSendRequest run over, sendMsgId[%u]", tSendMsgId);
         // 等待DPU数据传输，然后回写结果回来
         void* recvData = nullptr;
         u32 recvMsgId = 0;
@@ -203,10 +203,10 @@ HcclResult InsTempReduceScatterOmniPipeMesh1dDpu::KernelRun(
         }
         HCCL_INFO("[InsTempReduceScatterOmniPipeMesh1dDpu] HcommWaitResponse run over, recvMsgId[%u]", recvMsgId);
 
-        if (recvMsgId != sendMsgId) {
+        if (recvMsgId != tSendMsgId) {
             HCCL_ERROR(
                 "[InsTempReduceScatterOmniPipeMesh1dDpu] recvMsgId[%u] not equal to sendMsgId[%u]", recvMsgId,
-                sendMsgId);
+                tSendMsgId);
             return HCCL_E_INTERNAL;
         }
     }
@@ -241,14 +241,14 @@ HcclResult InsTempReduceScatterOmniPipeMesh1dDpu::PostReduce(
          repeatIdx++) {
         for (u32 tmpRank = 0; tmpRank < templateRankSize_; tmpRank++) {
             if (tmpRank != rankIdx) {
-                u64 srcCurrent = tempAlgParams.buffInfo.hcclBuffBaseOff
-                                 + tempAlgParams.stepSliceInfo.stepOutputSliceStride[tmpRank]
-                                 + tempAlgParams.stepSliceInfo.outputOmniPipeSliceStride[tmpRank][repeatIdx];
+                u64 tSrcCurrent = tempAlgParams.buffInfo.hcclBuffBaseOff
+                                  + tempAlgParams.stepSliceInfo.stepOutputSliceStride[tmpRank]
+                                  + tempAlgParams.stepSliceInfo.outputOmniPipeSliceStride[tmpRank][repeatIdx];
                 u64 dstCurrent = tempAlgParams.buffInfo.outBuffBaseOff
                                  + tempAlgParams.stepSliceInfo.stepInputSliceStride[rankIdx]
                                  + tempAlgParams.stepSliceInfo.inputOmniPipeSliceStride[rankIdx][repeatIdx];
                 auto srcSlice = DataSlice(
-                    cclBuffAddr, srcCurrent, tempAlgParams.stepSliceInfo.stepSliceSize[rankIdx][repeatIdx],
+                    cclBuffAddr, tSrcCurrent, tempAlgParams.stepSliceInfo.stepSliceSize[rankIdx][repeatIdx],
                     tempAlgParams.stepSliceInfo.stepCount[rankIdx][repeatIdx]);
                 auto dstSlice = DataSlice(
                     cclBuffAddr, dstCurrent, tempAlgParams.stepSliceInfo.stepSliceSize[rankIdx][repeatIdx],
@@ -292,9 +292,9 @@ HcclResult InsTempReduceScatterOmniPipeMesh1dDpu::RunDpuTransfer(
         // 按照偏移数组边计算位置
         for (u32 repeatIdx = 0; repeatIdx < tempAlgParam.stepSliceInfo.inputOmniPipeSliceStride[myAlgRank].size();
              repeatIdx++) {
-            u64 txSrcCurrent = tempAlgParam.buffInfo.inBuffBaseOff
-                               + tempAlgParam.stepSliceInfo.stepInputSliceStride[rankIdx]
-                               + tempAlgParam.stepSliceInfo.inputOmniPipeSliceStride[rankIdx][repeatIdx];
+            u64 tTxSrcCurrent = tempAlgParam.buffInfo.inBuffBaseOff
+                                + tempAlgParam.stepSliceInfo.stepInputSliceStride[rankIdx]
+                                + tempAlgParam.stepSliceInfo.inputOmniPipeSliceStride[rankIdx][repeatIdx];
             u64 txDstCurrent = tempAlgParam.buffInfo.hcclBuffBaseOff
                                + tempAlgParam.stepSliceInfo.stepOutputSliceStride[myAlgRank]
                                + tempAlgParam.stepSliceInfo.outputOmniPipeSliceStride[myAlgRank][repeatIdx];
@@ -307,7 +307,7 @@ HcclResult InsTempReduceScatterOmniPipeMesh1dDpu::RunDpuTransfer(
                                + tempAlgParam.stepSliceInfo.outputOmniPipeSliceStride[rankIdx][repeatIdx];
 
             DataSlice txSrcSlice = DataSlice(
-                localCclBuffAddr, txSrcCurrent, tempAlgParam.stepSliceInfo.stepSliceSize[rankIdx][repeatIdx],
+                localCclBuffAddr, tTxSrcCurrent, tempAlgParam.stepSliceInfo.stepSliceSize[rankIdx][repeatIdx],
                 tempAlgParam.stepSliceInfo.stepCount[rankIdx][repeatIdx]); // 发送源
             DataSlice txDstSlice = DataSlice(
                 remoteCclBuffAddr, txDstCurrent, tempAlgParam.stepSliceInfo.stepSliceSize[rankIdx][repeatIdx],

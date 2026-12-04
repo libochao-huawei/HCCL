@@ -44,13 +44,13 @@ std::vector<CostModelParam> AivTempAllGatherMesh1D::CalcCostCoeff(CalcCostCoeffP
     }
     bool isSymmetric
         = (param.topoInfo != nullptr && param.topoInfo->level0Symmetric && param.topoInfo->level1Symmetric);
-    bool isMultiNode = (level0RankSize > 0 && level0RankSize < param.rankSize);
+    bool tIsMultiNode = (level0RankSize > 0 && level0RankSize < param.rankSize);
 
-    if (isMultiNode && isSymmetric) {
-        float A0 = 0.0f;
+    if (tIsMultiNode && isSymmetric) {
         float A1 = 0.0f;
-        int level0Port = 1;
+        float A0 = 0.0f;
         int level1Port = portNum;
+        int level0Port = 1;
         CostModelManager::Global()->CalcMeshParam(
             param.dataRatio, CommTopo::COMM_TOPO_1DMESH, level0Port, level0RankSize, A0, param.isPod);
         u32 level1RankSize = param.rankSize - level0RankSize;
@@ -72,7 +72,7 @@ std::vector<CostModelParam> AivTempAllGatherMesh1D::CalcCostCoeff(CalcCostCoeffP
     params.push_back({A, B, C, D});
     HCCL_DEBUG(
         "[%s] CalcCostCoeff A=%f B=%f C=%f D=%f portNum=%d level0RankSize=%u multiNode=%d.", __func__, A, B, C, D,
-        portNum, level0RankSize, static_cast<int>(isMultiNode));
+        portNum, level0RankSize, static_cast<int>(tIsMultiNode));
     return params;
 }
 

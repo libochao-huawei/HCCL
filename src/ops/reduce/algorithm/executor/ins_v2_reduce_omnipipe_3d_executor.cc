@@ -206,20 +206,20 @@ HcclResult InsV2ReduceOmniPipe3DExecutor<
     AlgTopoMatch, InsRsAlgTemplateX, InsRsAlgTemplateY, InsRsAlgTemplateZ, InsAgAlgTemplateX, InsAgAlgTemplateY,
     InsAgAlgTemplateZ>::PrepareResForTemplateLevelRS(u32 level, std::shared_ptr<InsAlgTemplateBase>& tempBase)
 {
-    u64 levelThreadNum = tempBase->GetThreadNum();
+    u64 tTLevelThreadNum = tempBase->GetThreadNum();
     if (level == OMNIPIPE_LEVEL0) {
-        levelThreadsRS_[OMNIPIPE_LEVEL0].assign(threads_.begin() + 1, threads_.begin() + 1 + levelThreadNum);
+        levelThreadsRS_[OMNIPIPE_LEVEL0].assign(threads_.begin() + 1, threads_.begin() + 1 + tTLevelThreadNum);
         tempMainThreadsLevel01RS_.push_back(levelThreadsRS_[0].at(0));
     } else if (level == OMNIPIPE_LEVEL1) {
         levelThreadsRS_[OMNIPIPE_LEVEL1].assign(
             threads_.begin() + 1 + levelThreadsRS_[0].size(),
-            threads_.begin() + 1 + levelThreadsRS_[0].size() + levelThreadNum);
+            threads_.begin() + 1 + levelThreadsRS_[0].size() + tTLevelThreadNum);
         tempMainThreadsLevel01RS_.push_back(levelThreadsRS_[1].at(0));
     } else if (level == OMNIPIPE_LEVEL2) {
         levelThreadsRS_[OMNIPIPE_LEVEL2].assign(
             threads_.begin() + 1 + levelThreadsRS_[OMNIPIPE_LEVEL0].size() + levelThreadsRS_[OMNIPIPE_LEVEL1].size(),
             threads_.begin() + 1 + levelThreadsRS_[OMNIPIPE_LEVEL0].size() + levelThreadsRS_[OMNIPIPE_LEVEL1].size()
-                + levelThreadNum);
+                + tTLevelThreadNum);
         tempMainThreadsLevel2RS_.push_back(levelThreadsRS_[OMNIPIPE_LEVEL2].at(0));
     }
 
@@ -242,17 +242,17 @@ HcclResult InsV2ReduceOmniPipe3DExecutor<
     AlgTopoMatch, InsRsAlgTemplateX, InsRsAlgTemplateY, InsRsAlgTemplateZ, InsAgAlgTemplateX, InsAgAlgTemplateY,
     InsAgAlgTemplateZ>::PrepareResForTemplateLevelAG(u32 level, std::shared_ptr<InsAlgTemplateBase>& tempBase)
 {
-    u64 levelThreadNum = tempBase->GetThreadNum();
+    u64 tTLevelThreadNum = tempBase->GetThreadNum();
     u64 ThreadsNumStart = levelThreadsRS_[OMNIPIPE_LEVEL0].size() + levelThreadsRS_[OMNIPIPE_LEVEL1].size()
                           + levelThreadsRS_[OMNIPIPE_LEVEL2].size();
     if (level == OMNIPIPE_LEVEL0) {
         levelThreadsAG_[OMNIPIPE_LEVEL0].assign(
-            threads_.begin() + ThreadsNumStart + 1, threads_.begin() + ThreadsNumStart + 1 + levelThreadNum);
+            threads_.begin() + ThreadsNumStart + 1, threads_.begin() + ThreadsNumStart + 1 + tTLevelThreadNum);
         tempMainThreadsLevel01AG_.push_back(levelThreadsAG_[0].at(0));
     } else if (level == OMNIPIPE_LEVEL1) {
         levelThreadsAG_[OMNIPIPE_LEVEL1].assign(
             threads_.begin() + ThreadsNumStart + 1 + levelThreadsAG_[0].size(),
-            threads_.begin() + ThreadsNumStart + 1 + levelThreadsAG_[0].size() + levelThreadNum);
+            threads_.begin() + ThreadsNumStart + 1 + levelThreadsAG_[0].size() + tTLevelThreadNum);
         tempMainThreadsLevel01AG_.push_back(levelThreadsAG_[1].at(0));
     } else if (level == OMNIPIPE_LEVEL2) {
         levelThreadsAG_[OMNIPIPE_LEVEL2].assign(
@@ -849,12 +849,12 @@ HcclResult InsV2ReduceOmniPipe3DExecutor<
     AlgTopoMatch, InsRsAlgTemplateX, InsRsAlgTemplateY, InsRsAlgTemplateZ, InsAgAlgTemplateX, InsAgAlgTemplateY,
     InsAgAlgTemplateZ>::
     DoReduceLocalCopy(
-        const OpParam& param, TemplateDataParams& tempParamLocalcopy, u64& processedDataCount, u64 currDataCount,
+        const OpParam& param, TemplateDataParams& tempParamLocalcopy, u64& tProcessedDataCount, u64 currDataCount,
         const std::vector<u64>& allRankSplitData, const std::vector<u64>& curLoopAllRankSplitData)
 {
     tempParamLocalcopy.buffInfo.inBuffType = BufferType::HCCL_BUFFER;
     tempParamLocalcopy.buffInfo.inBuffBaseOff = 0;
-    tempParamLocalcopy.buffInfo.outBuffBaseOff = processedDataCount * dataTypeSize_;
+    tempParamLocalcopy.buffInfo.outBuffBaseOff = tProcessedDataCount * dataTypeSize_;
     tempParamLocalcopy.repeatNum = rankSize_;
 
     CHK_RET(PreSyncInterThreads(controlThread_, tempMainThreadsLevel01AG_, ntfIdxCtrlToTempLevel01AG_));
@@ -863,7 +863,7 @@ HcclResult InsV2ReduceOmniPipe3DExecutor<
     }
     CHK_RET(PostSyncInterThreads(controlThread_, tempMainThreadsLevel01AG_, ntfIdxTempToCtrlLevel01AG_));
 
-    processedDataCount += currDataCount;
+    tProcessedDataCount += currDataCount;
     return HCCL_SUCCESS;
 }
 
@@ -888,7 +888,7 @@ HcclResult InsV2ReduceOmniPipe3DExecutor<
         param, resCtx, tempMap, tempResMap, tempAlgParamMap, endpointAttrBwAG, endpointAttrBwNew, allRankSplitData,
         multiLoopAllRankSplitData, sliceParam, maxCountPerLoop, loopTimes));
 
-    u64 processedDataCount = 0;
+    u64 tProcessedDataCount = 0;
     OmniPipeSliceInfo OmniPipeSliceInfoRS;
     OmniPipeSliceInfo OmniPipeSliceInfoAG;
 
@@ -921,7 +921,7 @@ HcclResult InsV2ReduceOmniPipe3DExecutor<
         // input -> ccl
         // ccl : 从每个rank-inputmem 上面拿到的数据放到 ccl
         tempParamLocalcopy.buffInfo.inBuffType = BufferType::INPUT;
-        tempParamLocalcopy.buffInfo.inBuffBaseOff = processedDataCount * dataTypeSize_;
+        tempParamLocalcopy.buffInfo.inBuffBaseOff = tProcessedDataCount * dataTypeSize_;
         tempParamLocalcopy.buffInfo.outBuffBaseOff = 0;
         tempParamLocalcopy.repeatNum = rankSize_;
 
@@ -933,7 +933,7 @@ HcclResult InsV2ReduceOmniPipe3DExecutor<
 
         CHK_RET(ProcessAG(param, OmniPipeSliceInfoAG, tempMap, tempResMap, tempAlgParamMap));
         CHK_RET(DoReduceLocalCopy(
-            param, tempParamLocalcopy, processedDataCount, currDataCount, allRankSplitData,
+            param, tempParamLocalcopy, tProcessedDataCount, currDataCount, allRankSplitData,
             multiLoopAllRankSplitData[loop]));
     }
     return HCCL_SUCCESS;

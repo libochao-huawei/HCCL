@@ -473,7 +473,6 @@ SelectorEngine::Run(HcclComm comm, OpParam& param, TopoInfoWithNetLayerDetails* 
 
     // step 4: 引擎优先级分层取最优(最高优先级层内取cost最低, 参见GetEnginePriority)
     HcclResult ret = SelectMinCost(ct, param, tunerModified, enginePriority, algName);
-
     if (ret != HCCL_SUCCESS) {
         HCCL_ERROR("[SelectorEngine] Run failed, no algorithm selected.");
         LogAlgoNotMatchDetails(comm, param, topoInfo);

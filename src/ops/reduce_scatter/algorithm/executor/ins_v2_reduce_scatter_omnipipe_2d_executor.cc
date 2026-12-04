@@ -112,10 +112,10 @@ InsV2ReduceScatterOmniPipe2dExecutor<AlgTopoMatch, InsAlgTempLevel0, InsAlgTempL
         CostModelManager::Global()->CalcLocalCopyParams(1.0f, EngineType::CCU, costParam.B);
     }
 
-    const float meshLatency = meshActive ? CalcTemplateLatency(1, EngineType::CCU) : 0.0f;
+    const float myMeshLatency = meshActive ? CalcTemplateLatency(1, EngineType::CCU) : 0.0f;
     const float nhrLatency
         = closActive ? CalcTemplateLatency(GetNHRStepNum(static_cast<u32>(closRankSize)), EngineType::CCU) : 0.0f;
-    costParam.C = 2.0f * static_cast<float>(stepNum) * std::max(meshLatency, nhrLatency);
+    costParam.C = 2.0f * static_cast<float>(stepNum) * std::max(myMeshLatency, nhrLatency);
 
     HCCL_INFO(
         "[InsV2ReduceScatterOmniPipe2dExecutor][%s] algName[%s] axes[%llu,%llu] step[%llu] maxStep[%d] sched2dCost[%d] "

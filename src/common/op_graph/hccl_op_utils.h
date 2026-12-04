@@ -96,7 +96,7 @@ public:
     CrackCleaner& operator=(const CrackCleaner&) = delete;
 
     ge::graphStatus
-    Clean(HcclOpState& st, const std::vector<void*>& crackAddrs, const std::vector<uint64_t>& crackSizes);
+    Clean(HcclOpState& st, const std::vector<void*>& crackAddrs, const std::vector<uint64_t>& crackSizes) const;
 };
 
 // 仅从 host 内存数据读取 u64 向量 (InferShape 编译期 const 场景, 禁止 D2H)

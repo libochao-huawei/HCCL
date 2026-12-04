@@ -337,15 +337,22 @@ HcclResult InsV2AlltoAllVSerialSoleExecutor<AlgTopoMatch, InsAlgTemplate>::RunMe
 
 template <typename AlgTopoMatch, typename InsAlgTemplate>
 std::vector<CostModelParam> InsV2AlltoAllVSerialSoleExecutor<AlgTopoMatch, InsAlgTemplate>::CalcCostCoeff(
-    HcclComm, TopoInfoWithNetLayerDetails*, const char*, const OpParam&)
+    HcclComm comm, TopoInfoWithNetLayerDetails* topoInfo, const char* algName, const OpParam& param)
 {
+    (void)comm;
+    (void)topoInfo;
+    (void)algName;
+    (void)param;
     return {{0.0f, 0.0f, 1.0f, 0.0f}};
 }
 
 template <typename AlgTopoMatch, typename InsAlgTemplate>
 AlgNetMeta InsV2AlltoAllVSerialSoleExecutor<AlgTopoMatch, InsAlgTemplate>::GetAlgNetMeta(
-    const TopoInfoWithNetLayerDetails*, const OpParam&, const char*) const
+    const TopoInfoWithNetLayerDetails* topoInfo, const OpParam& param, const char* algName) const
 {
+    (void)topoInfo;
+    (void)param;
+    (void)algName;
     AlgNetMeta meta;
     meta.netTypes = {CommTopo::COMM_TOPO_1DMESH};
     meta.groupSizes = {1};

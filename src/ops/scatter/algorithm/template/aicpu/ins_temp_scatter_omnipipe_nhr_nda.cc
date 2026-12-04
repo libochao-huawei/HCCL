@@ -108,16 +108,16 @@ HcclResult InsTempScatterOmniPipeNHRNDA::KernelRun(
 
 HcclResult InsTempScatterOmniPipeNHRNDA::GetStepInfo(u32 step, u32 nSteps, AicpuNHRStepInfo& stepInfo) const
 {
-    u32 myAlgRank = 0;
     u32 rootAlgRank = 0;
+    u32 myAlgRank = 0;
     CHK_RET(GetAlgRank(myRank_, subCommRanks_[0], myAlgRank));
     CHK_RET(GetAlgRank(root_, subCommRanks_[0], rootAlgRank));
-    const u32 deltaRoot = (rootAlgRank + templateRankSize_ - myAlgRank) % templateRankSize_;
+    const bool powerOfTwo = (templateRankSize_ & (templateRankSize_ - 1)) == 0;
     const u32 deltaRank = 1U << step;
+    const u32 deltaRoot = (rootAlgRank + templateRankSize_ - myAlgRank) % templateRankSize_;
+    const u32 nRanks = !powerOfTwo && step == nSteps - 1 ? templateRankSize_ - deltaRank : deltaRank;
     const u32 deltaSlice = deltaRank * 2;
     const u32 nSlices = (templateRankSize_ - 1 + deltaRank) / deltaSlice;
-    const bool powerOfTwo = (templateRankSize_ & (templateRankSize_ - 1)) == 0;
-    const u32 nRanks = !powerOfTwo && step == nSteps - 1 ? templateRankSize_ - deltaRank : deltaRank;
     stepInfo.txSliceIdxs.clear();
     stepInfo.rxSliceIdxs.clear();
     // Stop at the root boundary: non-power-of-two groups must not forward slices they never received.

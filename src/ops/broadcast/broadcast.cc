@@ -294,15 +294,15 @@ HcclResult BroadcastEntryLog(
     const std::string& opName, bool forceLog)
 {
     if (forceLog || GetExternalInputHcclEnableEntryLog()) {
-        s32 deviceId = 0;
-        ACLCHECK(aclrtGetDevice(&deviceId));
+        s32 tDeviceId = 0;
+        ACLCHECK(aclrtGetDevice(&tDeviceId));
         s32 streamId = 0;
         ACLCHECK(aclrtStreamGetId(stream, &streamId));
         char stackLogBuffer[LOG_TMPBUF_SIZE];
         s32 ret = snprintf_s(
             stackLogBuffer, LOG_TMPBUF_SIZE, LOG_TMPBUF_SIZE - 1U,
             "tag[%s], buf[%p], count[%llu], dataType[%s], root[%u], streamId[%d], deviceId[%d]", tag, buf, count,
-            GetDataTypeEnumStr(dataType).c_str(), root, streamId, deviceId);
+            GetDataTypeEnumStr(dataType).c_str(), root, streamId, tDeviceId);
 
         CHK_PRT_CONT(ret == -1, HCCL_WARNING("Failed to build log info, tag[%s].", tag));
         std::string logInfo = "Entry-" + opName + ":" + std::string(stackLogBuffer);

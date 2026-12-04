@@ -202,7 +202,7 @@ private:
     static HcclResult
     FilterByTopoAndCalibrate(HcclComm comm, CostModel& cm, const OpParam& param, TopoInfoWithNetLayerDetails* topoInfo);
     // step5: topoPriority 排他
-    static void ApplyTopoPriority(CostModel& cm, const TopoInfoWithNetLayerDetails* topoInfo);
+    static void ApplyTopoPriority(CostModel& costModel, const TopoInfoWithNetLayerDetails* topoInfo);
 
     // 带宽的单位都是GB/s
     float localCopyBw_{};            // 本地拷贝带宽

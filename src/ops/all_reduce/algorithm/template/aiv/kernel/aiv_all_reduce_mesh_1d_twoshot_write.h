@@ -157,12 +157,12 @@ public:
         // slot(src) 零存储 flag 等待：源槽仅当 src >= k 时等待（[1,k) 已在作为目的槽被折入时等待过）；
         // 目的槽仅首次被折入时等待（新目的槽只出现在第 0/1 轮）
         uint64_t baseOffset = reduceBuffOffset + idxInGroup * chunkSize;
-        uint64_t base = reinterpret_cast<uint64_t>(myGmIn_) + baseOffset;
         uint32_t curBlocks = static_cast<uint32_t>(rankSize_);
+        uint64_t base = reinterpret_cast<uint64_t>(myGmIn_) + baseOffset;
         uint32_t m0 = GetLargestPowerOf2LessThan(curBlocks);
         uint32_t firstRoundDstNum = curBlocks - m0;
         uint32_t k = (firstRoundDstNum > (m0 >> 1)) ? firstRoundDstNum : (m0 >> 1);
-        uint32_t round = 0;
+        uint32_t round{0};
         while (curBlocks > 1) {
             uint32_t M = GetLargestPowerOf2LessThan(curBlocks);
             if (M == 0) {

@@ -340,8 +340,8 @@ ge::graphStatus CalcOnlineResources(
     return ge::GRAPH_SUCCESS;
 }
 
-ge::graphStatus
-CrackCleaner::Clean(HcclOpState& st, const std::vector<void*>& crackAddrs, const std::vector<uint64_t>& crackSizes)
+ge::graphStatus CrackCleaner::Clean(
+    HcclOpState& st, const std::vector<void*>& crackAddrs, const std::vector<uint64_t>& crackSizes) const
 {
     // 地址与长度两两配对: 长度不一致属调用方拼接错误, 在空检查之前拦截
     if (crackAddrs.size() != crackSizes.size()) {

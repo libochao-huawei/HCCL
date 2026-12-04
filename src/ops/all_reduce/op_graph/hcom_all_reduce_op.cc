@@ -285,7 +285,7 @@ ge::graphStatus HcomAllReduceOp::CalcResourcesStatic(hccl::HcclOpState& st)
         st, rankSize, cclBufferAvailSize, HCCL_KERNEL_OP_TYPE_ALLREDUCE, HCCL_CMD_ALLREDUCE);
 }
 
-ge::graphStatus HcomAllReduceOp::GenerateTagVec(hccl::HcclOpState& st)
+ge::graphStatus HcomAllReduceOp::GenerateTagVec(hccl::HcclOpState& st) const
 {
     // 对应 InfoStore GenerateOpTagFromTaskInfo: needRefresh 时算 loopMaxTime
     // loopMaxTime 与 LaunchRefresh 循环同源推导 (公共 hccl::CalcLoopMaxTime): maxCountPerLoop =
@@ -420,7 +420,7 @@ HcomAllReduceOp::CalcBatchSlices(const hccl::HcclOpState& st, uint64_t maxCommCo
 
 ge::graphStatus HcomAllReduceOp::CopyInputsToCCLbuff(
     const hccl::HcclOpState& st, uint32_t inputOffset, uint32_t inputsNum, void* cclBuff, uint64_t cclBuffSize,
-    uint64_t& commCount)
+    uint64_t& commCount) const
 {
     // 逐 input 异步拷贝用户数据入 CCL buffer (D2D, dst 按序前移), 累计本段通信元素数 commCount
     uint64_t unitSize = hccl::GetHcclDataTypeSize(st.dataType);
@@ -450,7 +450,7 @@ ge::graphStatus HcomAllReduceOp::CopyInputsToCCLbuff(
 }
 
 ge::graphStatus HcomAllReduceOp::CopyCCLbuffToOutputs(
-    const hccl::HcclOpState& st, uint32_t outputOffset, uint32_t outputsNum, void* cclBuff)
+    const hccl::HcclOpState& st, uint32_t outputOffset, uint32_t outputsNum, void* cclBuff) const
 {
     // 逐 output 异步拷贝 CCL buffer 数据回用户输出 (D2D, src 按序前移)
     uint64_t unitSize = hccl::GetHcclDataTypeSize(st.dataType);

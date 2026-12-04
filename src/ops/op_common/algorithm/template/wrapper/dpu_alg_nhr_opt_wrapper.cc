@@ -205,61 +205,62 @@ HcclResult CheckWriteReduceTransfer(const DpuTransferCtx& transfer, HcclDataType
     return HCCL_SUCCESS;
 }
 
-HcclResult ValidateReduceScatterNhrParams(const TemplateDataParams& params, u32 rankSize)
+HcclResult ValidateReduceScatterNhrParams(const TemplateDataParams& tempAlgParams, u32 rankSize)
 {
     CHK_PRT_RET(
-        !IsSupportedDataType(params.dataType),
-        HCCL_ERROR("[RunReduceScatterNhrDpu] unsupported dataType[%d].", params.dataType), HCCL_E_PARA);
+        !IsSupportedDataType(tempAlgParams.dataType),
+        HCCL_ERROR("[RunReduceScatterNhrDpu] unsupported dataType[%d].", tempAlgParams.dataType), HCCL_E_PARA);
     CHK_PRT_RET(
-        !IsSupportedReduceOp(params.reduceOp),
-        HCCL_ERROR("[RunReduceScatterNhrDpu] unsupported reduceOp[%d].", params.reduceOp), HCCL_E_PARA);
+        !IsSupportedReduceOp(tempAlgParams.reduceOp),
+        HCCL_ERROR("[RunReduceScatterNhrDpu] unsupported reduceOp[%d].", tempAlgParams.reduceOp), HCCL_E_PARA);
     CHK_PRT_RET(
-        params.allRankSliceSize.size() != rankSize || params.allRankDispls.size() != rankSize
-            || params.allRankProcessedDataCount.size() != rankSize,
+        tempAlgParams.allRankSliceSize.size() != rankSize || tempAlgParams.allRankDispls.size() != rankSize
+            || tempAlgParams.allRankProcessedDataCount.size() != rankSize,
         HCCL_ERROR(
             "[RunReduceScatterNhrDpu] inconsistent slice metadata: rankSize[%u], sizes[%zu], displs[%zu], "
             "counts[%zu].",
-            rankSize, params.allRankSliceSize.size(), params.allRankDispls.size(),
-            params.allRankProcessedDataCount.size()),
+            rankSize, tempAlgParams.allRankSliceSize.size(), tempAlgParams.allRankDispls.size(),
+            tempAlgParams.allRankProcessedDataCount.size()),
         HCCL_E_PARA);
-    const u64 dataTypeSize = DATATYPE_SIZE_TABLE[params.dataType];
+    const u64 dataTypeSize = DATATYPE_SIZE_TABLE[tempAlgParams.dataType];
     bool hasData = false;
     for (u32 sliceIdx = 0; sliceIdx < rankSize; ++sliceIdx) {
-        const u64 size = params.allRankSliceSize[sliceIdx];
+        const u64 size = tempAlgParams.allRankSliceSize[sliceIdx];
         hasData = hasData || size != 0;
-        const u64 count = params.allRankProcessedDataCount[sliceIdx];
+        const u64 count = tempAlgParams.allRankProcessedDataCount[sliceIdx];
         CHK_PRT_RET(
             count > UINT64_MAX / dataTypeSize || count * dataTypeSize != size,
             HCCL_ERROR(
                 "[RunReduceScatterNhrDpu] slice[%u] count[%llu] does not match size[%llu] for dataType[%d].", sliceIdx,
-                count, size, params.dataType),
+                count, size, tempAlgParams.dataType),
             HCCL_E_PARA);
         CHK_PRT_RET(
-            params.allRankDispls[sliceIdx] > UINT64_MAX - size,
+            tempAlgParams.allRankDispls[sliceIdx] > UINT64_MAX - size,
             HCCL_ERROR("[RunReduceScatterNhrDpu] slice[%u] offset overflow.", sliceIdx), HCCL_E_PARA);
         CHK_PRT_RET(
             size > UINT64_MAX / rankSize,
             HCCL_ERROR("[ValidateReduceScatterNhrParams] slice[%u] scratch repeat stride overflow.", sliceIdx),
             HCCL_E_PARA);
     }
-    if (!hasData || params.repeatNum == 0) {
+    if (!hasData || tempAlgParams.repeatNum == 0) {
         return HCCL_SUCCESS;
     }
     CHK_PRT_RET(
-        params.buffInfo.hcclBuff.addr == nullptr, HCCL_ERROR("[RunReduceScatterNhrDpu] local CCL buffer is null."),
-        HCCL_E_PTR);
-    for (u32 repeatIdx = 0; repeatIdx < params.repeatNum; ++repeatIdx) {
+        tempAlgParams.buffInfo.hcclBuff.addr == nullptr,
+        HCCL_ERROR("[RunReduceScatterNhrDpu] local CCL buffer is null."), HCCL_E_PTR);
+    for (u32 repeatIdx = 0; repeatIdx < tempAlgParams.repeatNum; ++repeatIdx) {
         for (u32 sliceIdx = 0; sliceIdx < rankSize; ++sliceIdx) {
-            const u64 scratchRepeatStride = rankSize * params.allRankSliceSize[sliceIdx];
+            const u64 scratchRepeatStride = rankSize * tempAlgParams.allRankSliceSize[sliceIdx];
             u64 scratchBase = 0;
-            CHK_RET(CalcRepeatBase(params.buffInfo.hcclBuffBaseOff, scratchRepeatStride, repeatIdx, scratchBase));
+            CHK_RET(
+                CalcRepeatBase(tempAlgParams.buffInfo.hcclBuffBaseOff, scratchRepeatStride, repeatIdx, scratchBase));
             CHK_PRT_RET(
-                scratchBase > UINT64_MAX - params.allRankDispls[sliceIdx],
+                scratchBase > UINT64_MAX - tempAlgParams.allRankDispls[sliceIdx],
                 HCCL_ERROR("[ValidateReduceScatterNhrParams] slice[%u] scratch offset overflow.", sliceIdx),
                 HCCL_E_PARA);
             CHK_RET(CheckBufferRange(
-                params.buffInfo.hcclBuff, scratchBase + params.allRankDispls[sliceIdx],
-                params.allRankSliceSize[sliceIdx], "local CCL buffer"));
+                tempAlgParams.buffInfo.hcclBuff, scratchBase + tempAlgParams.allRankDispls[sliceIdx],
+                tempAlgParams.allRankSliceSize[sliceIdx], "local CCL buffer"));
         }
     }
     return HCCL_SUCCESS;

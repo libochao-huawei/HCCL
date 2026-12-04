@@ -165,8 +165,8 @@ static ge::graphStatus AllocOutputsAndCalcCracks(hccl::HcclOpState& st, size_t& 
 
 ge::graphStatus HcomReduceOp::ExtractParamsStatic(hccl::HcclOpState& st)
 {
-    const gert::RuntimeAttrs* attrs = nullptr;
     const char* reduction = nullptr;
+    const gert::RuntimeAttrs* attrs = nullptr;
     const char* group = nullptr;
     HCCL_GE_CHK_RET(ExtractCommonParams(st, "ExtractParamsStatic", attrs, reduction, group));
 
@@ -306,7 +306,7 @@ ge::graphStatus HcomReduceOp::CalcResourcesStatic(hccl::HcclOpState& st)
     return hccl::CalcOnlineResources(st, rankSize, cclBufferAvailSize, HCCL_KERNEL_OP_TYPE_REDUCE, HCCL_CMD_REDUCE);
 }
 
-ge::graphStatus HcomReduceOp::GenerateTagVec(hccl::HcclOpState& st)
+ge::graphStatus HcomReduceOp::GenerateTagVec(hccl::HcclOpState& st) const
 {
     // 对应 InfoStore GenerateOpTagFromTaskInfo: needRefresh 时算 loopMaxTime
     // loopMaxTime 与 LaunchRefresh 循环同源推导 (公共 hccl::CalcLoopMaxTime): maxCountPerLoop =
@@ -417,16 +417,16 @@ ge::graphStatus HcomReduceOp::LaunchDirect(hccl::HcclOpState& st)
 // LaunchRefresh 循环上下文: CCL buf、args 字段 device 地址与 crack 清理器
 // (devXxx 为 args struct 各字段的 device 侧地址, D2D ADDR 经其二级指针间接寻址)
 struct HcomReduceRefreshCtx {
-    hccl::CrackCleaner* crackCleaner = nullptr;
     void* commInputPtr = nullptr;
-    uint64_t commInputSize = 0;
+    hccl::CrackCleaner* crackCleaner = nullptr;
     void* commOutputPtr = nullptr;
-    void* devCclInputPtr = nullptr;
+    uint64_t commInputSize{0};
     void* devInputAddr = nullptr;
-    void* devCclOutputPtr = nullptr;
+    void* devCclInputPtr = nullptr;
     void* devOutputAddr = nullptr;
-    void* devArgsData = nullptr;
+    void* devCclOutputPtr = nullptr;
     uint64_t outputMaxSize = 0;
+    void* devArgsData = nullptr;
     uint64_t maxCountPerLoop = 0;
 };
 
@@ -506,15 +506,15 @@ CleanCracksInWindow(hccl::HcclOpState& st, const HcomReduceRefreshCtx& ctx, uint
 {
     std::vector<void*> crackAddrs;
     std::vector<uint64_t> crackSizes;
-    const uint64_t windowEnd = inputOffset + curSize;
+    const uint64_t myWindowEnd = inputOffset + curSize;
     for (size_t i = 0; i < st.crackOffsets.size(); i++) {
-        const uint64_t gapStart = st.crackOffsets[i];
-        const uint64_t gapEnd = gapStart + st.crackSizes[i];
-        if (gapStart >= windowEnd || gapEnd <= inputOffset) {
+        const uint64_t tGapStart = st.crackOffsets[i];
+        const uint64_t gapEnd = tGapStart + st.crackSizes[i];
+        if (tGapStart >= myWindowEnd || gapEnd <= inputOffset) {
             continue; // 与本窗口无交集
         }
-        const uint64_t cleanStart = gapStart > inputOffset ? gapStart : inputOffset;
-        const uint64_t cleanEnd = gapEnd < windowEnd ? gapEnd : windowEnd;
+        const uint64_t cleanEnd = gapEnd < myWindowEnd ? gapEnd : myWindowEnd;
+        const uint64_t cleanStart = tGapStart > inputOffset ? tGapStart : inputOffset;
         crackAddrs.push_back(static_cast<char*>(ctx.commInputPtr) + (cleanStart - inputOffset));
         crackSizes.push_back(cleanEnd - cleanStart);
     }

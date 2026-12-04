@@ -85,53 +85,55 @@ private:
     ge::graphStatus
     ExtractParamsStaticFused(hccl::HcclOpState& st, size_t inputNum, uint64_t rankSize, const char* group);
     // 分配 N 个融合输出 (shape = 切片 shape 直通, dim0/rankSize 已由 GE SplitV 完成)
-    ge::graphStatus AllocFusedOutputs(hccl::HcclOpState& st, size_t fusedOps);
+    ge::graphStatus AllocFusedOutputs(hccl::HcclOpState& st, size_t fusedOps) const;
     // 静态路径 (CalcOnlineResources/BuildTagVec 的公共实现见 hccl_op_utils)
     // Direct/Refresh 双路径保留: Direct 直传用户 buffer, Refresh 走 CCL buffer 中转 + args struct 地址刷新
     ge::graphStatus LaunchDirect(hccl::HcclOpState& st);
     ge::graphStatus LaunchRefresh(hccl::HcclOpState& st);
-    ge::graphStatus GenerateTagVec(hccl::HcclOpState& st);
+    ge::graphStatus GenerateTagVec(hccl::HcclOpState& st) const;
 
     // SplitV 融合形态判定: GE RS fusion pass (fusion=2, 按 fusion_id 分组) 将 N 个原算子重写为
     // N×rankSize 输入/N 输出的融合节点; 返回 true 时 inputNum 为预扫描输入数
-    bool IsFusedSplitvForm(hccl::HcclOpState& st, uint64_t attrRankSizeU, size_t& inputNum);
+    bool IsFusedSplitvForm(hccl::HcclOpState& st, uint64_t attrRankSizeU, size_t& inputNum) const;
     // 静态/动态路径公共的 attr 提取: input/attrs 判空、reduction/group/rank_size attr 读取与校验、
     // dataType/reduceOp 转换校验; rankSizeI 出参 (>0 已校验), group 出参 (指向 attr 字符串, 生命周期随 ctx)
-    ge::graphStatus ExtractCommonAttrs(hccl::HcclOpState& st, const char*& group, int64_t& rankSizeI);
+    ge::graphStatus ExtractCommonAttrs(hccl::HcclOpState& st, const char*& group, int64_t& rankSizeI) const;
     // 单输入的 RS 输出 shape 变换 + 分配: dim0/rankSize 且 storage/origin 双 shape 同步改写
     // (MallocOutputTensor 按 storage shape 分配; 只改 origin 会漏改 storage),
     // UNKNOWN_DIM 直通、0 元素走 SetEmptyOutputTensor; 返回输出 Tensor (失败 nullptr, 调用方报错)
-    gert::Tensor* AllocRsOutput(hccl::HcclOpState& st, size_t index, const gert::Tensor* inTensor, int64_t rankSize);
+    gert::Tensor*
+    AllocRsOutput(hccl::HcclOpState& st, size_t index, const gert::Tensor* inTensor, int64_t rankSize) const;
     // ExtractParamsStatic 循环内: 512B 对齐 crack 缝隙累计 (对齐 InfoStore GetCrackParamsInfo,
     // 地址差槽位口径; HCCL_GE_LAYOUT_ALIGN_SIZE 对齐粒度与 crack 计算同源)
-    void AccumulateCrackInfo(uint64_t inputSize, uint64_t& crackTotalSize, hccl::HcclOpState& st);
+    void AccumulateCrackInfo(uint64_t inputSize, uint64_t& crackTotalSize, hccl::HcclOpState& st) const;
 
     // ---- LaunchRefresh 循环体拆分 (单迭代/多迭代输入搬运、crack 清零、输出回写) ----
     // Refresh 路径的 CCL buf 获取 (get-or-create 语义, 对照 InfoStore GetHcomInCCLbufferSize 查→建→重查)
     ge::graphStatus GetRefreshCclBufs(
         const char* group, void*& commInputPtr, uint64_t& commInputSize, void*& commOutputPtr,
-        uint64_t& commOutputSize);
+        uint64_t& commOutputSize) const;
     // 循环配置推导: maxCountPerLoop/outputMaxSize/singleIteration; maxCountPerLoop==0 (CCL buf 装不下
     // 单迭代最小数据) 时守卫报错
-    ge::graphStatus ResolveRefreshLoopConfig(const hccl::HcclOpState& st, uint64_t unitSize, RsRefreshLoopConfig& cfg);
+    ge::graphStatus
+    ResolveRefreshLoopConfig(const hccl::HcclOpState& st, uint64_t unitSize, RsRefreshLoopConfig& cfg) const;
     // args struct 组装: MallocReadOnlyDevArgs 分配 host+device 双份 (GE 统一 H2D), 推导 device 侧
     // 字段地址 (offsetof, 二级指针间接寻址用)
-    ge::graphStatus
-    SetupRefreshDevArgs(const hccl::HcclOpState& st, void* commInputPtr, void* commOutputPtr, RsRefreshDevArgs& out);
+    ge::graphStatus SetupRefreshDevArgs(
+        const hccl::HcclOpState& st, void* commInputPtr, void* commOutputPtr, RsRefreshDevArgs& out) const;
     // 每迭代 kernel launch 前的 tag 越界守卫, 对照 InfoStore HcomReduceScatterLoop
-    ge::graphStatus CheckRefreshTagBounds(const hccl::HcclOpState& st, uint64_t loopTime);
+    ge::graphStatus CheckRefreshTagBounds(const hccl::HcclOpState& st, uint64_t loopTime) const;
     // 每迭代 kernel launch: HcclReduceScatterGraphMode (独立 tag _looptime_N; 无 root 参数)
     ge::graphStatus LaunchRefreshIterationKernel(
-        hccl::HcclOpState& st, void* commInputPtr, void* commOutputPtr, uint64_t curCount, uint64_t loopTime);
+        hccl::HcclOpState& st, void* commInputPtr, void* commOutputPtr, uint64_t curCount, uint64_t loopTime) const;
     // 单迭代: 一次连续膨胀拷贝 curSize*rankSize (用户 input → CCL input buf)
     ge::graphStatus RefreshInputToCclOnce(
         const hccl::HcclOpState& st, void* devCclInputPtr, uint64_t commInputSize, void* devInputAddr, uint64_t curSize,
-        uint64_t inputOffset, uint64_t loopTime);
+        uint64_t inputOffset, uint64_t loopTime) const;
     // 多迭代: per-rank 分段拷贝 — 用户 input 按 rank 分块, 每迭代从 rank r chunk 的
     // [inputOffset, inputOffset+curSize) 段放入 CCL buf 的 r*curSize 处
     ge::graphStatus RefreshInputToCclPerRank(
         const hccl::HcclOpState& st, void* devCclInputPtr, uint64_t commInputSize, void* devInputAddr, uint64_t curSize,
-        uint64_t unitSize, uint64_t inputOffset, uint64_t loopTime);
+        uint64_t unitSize, uint64_t inputOffset, uint64_t loopTime) const;
     // 末迭代 crack 清零: gate = 末迭代 + 多输入 + 非空 crack, 窗口按 RS 膨胀布局
     // (单迭代全布局直译 / 多迭代 per-rank 映射)
     ge::graphStatus CleanFusedCracksForLoop(
@@ -140,16 +142,16 @@ private:
     // ⑤ CCL output buf → 用户 output 等长回写 (dstOffset = outputOffset)
     ge::graphStatus RefreshOutputFromCcl(
         const hccl::HcclOpState& st, void* devCclOutputPtr, void* devOutputAddr, uint64_t outputMaxSize,
-        uint64_t curSize, uint64_t outputOffset, uint64_t loopTime);
+        uint64_t curSize, uint64_t outputOffset, uint64_t loopTime) const;
 
     // InferShape 的 SplitV 融合分支: N×rankSize 输入切片/N 输出, 输出 shape = 切片 shape 直通
-    ge::graphStatus InferShapeFused(gert::InferShapeContext* ctx, size_t outputNum, int64_t rankSize);
+    ge::graphStatus InferShapeFused(gert::InferShapeContext* ctx, size_t outputNum, int64_t rankSize) const;
     // InferShape 的 rank_size attr 提取与校验 (index 4, 编译期无通信域)
-    ge::graphStatus GetInferRankSize(gert::InferShapeContext* ctx, int64_t& rankSize);
+    ge::graphStatus GetInferRankSize(gert::InferShapeContext* ctx, int64_t& rankSize) const;
     // ExtractParamsStatic 收尾日志: 多 input 告警 (HCCL 调用仍只用首地址) + 参数汇总 INFO
     void LogExtractParamsStaticSummary(
         const hccl::HcclOpState& st, size_t inputCount, uint64_t attrRankSizeU, const int64_t* fusion,
-        const int64_t* fusionId);
+        const int64_t* fusionId) const;
 
     // crack 零缓冲清理器 (无状态, 缓冲经 MallocWorkSpace 按次申请; RS 的清零 gate 含 tensorNum > 1, 见 LaunchRefresh)
     hccl::CrackCleaner crackCleaner_;

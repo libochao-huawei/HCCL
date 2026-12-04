@@ -61,10 +61,10 @@ public:
     static constexpr size_t ATTR_IDX_RANK_VC = 0;
 
 public:
-    ge::graphStatus InferVRecvShape(gert::InferShapeContext* ctx, gert::Shape* outputShape);
+    ge::graphStatus InferVRecvShape(gert::InferShapeContext* ctx, gert::Shape* outputShape) const;
     // VC 形态 shape 推导实现 (移植 proto 三段 InferShapeV2 中的两段, AllToAll 镜像分支内联在
     // InferShape)
-    ge::graphStatus InferVCRecvShape(gert::InferShapeContext* ctx, gert::Shape* outputShape);
+    ge::graphStatus InferVCRecvShape(gert::InferShapeContext* ctx, gert::Shape* outputShape) const;
 
 protected:
     ge::graphStatus ExtractParamsStatic(hccl::HcclOpState& st) override;
@@ -80,13 +80,13 @@ protected:
 
 private:
     // 静态路径: offline 资源计算 (OpParamGraphMode 创建/设置/计算/selector/销毁)
-    ge::graphStatus CalcOnlineResources(hccl::HcclOpState& st, uint32_t rankSize, uint64_t cclBufferAvailSize);
+    ge::graphStatus CalcOnlineResources(hccl::HcclOpState& st, uint32_t rankSize, uint64_t cclBufferAvailSize) const;
     // 共享: 生成单 tag — AllToAll 系列不在 GetOpKernelLoopTime 覆盖列表, 无 "_looptime_" 后缀
-    ge::graphStatus GenerateTag(hccl::HcclOpState& st);
+    ge::graphStatus GenerateTag(hccl::HcclOpState& st) const;
     // 共享: 按 kind 分发到三个 GraphMode 入口, 直传用户地址 (数组地址无法切片, 无 batch)
-    ge::graphStatus LaunchGraphMode(hccl::HcclOpState& st);
+    ge::graphStatus LaunchGraphMode(hccl::HcclOpState& st) const;
     // V/VC 刷新路径 (单次整块, 不分批): args struct + ② D2D ADDR 搬入 + ③ CCL buf 上通信 + ⑤ D2D ADDR 回写
-    ge::graphStatus LaunchRefresh(hccl::HcclOpState& st);
+    ge::graphStatus LaunchRefresh(hccl::HcclOpState& st) const;
 
     const char* GetOpTypeStr() const; // kind → HCCL_KERNEL_OP_TYPE_* (hcom.h)
     HcclCMDType GetCmdType() const;   // kind → HCCL_CMD_* (hccl_types.h)

@@ -132,9 +132,9 @@ HcclResult TopoMatchNLevel::TopoForLayerGeneric(
             continue;
         }
         CommLink* links;
-        uint32_t linkNum = 0;
-        CHK_RET(HcclRankGraphGetLinks(comm, netLayer, myRank, rankId, &links, &linkNum));
-        if (linkNum == 0) {
+        uint32_t tLinkNum = 0;
+        CHK_RET(HcclRankGraphGetLinks(comm, netLayer, myRank, rankId, &links, &tLinkNum));
+        if (tLinkNum == 0) {
             continue;
         }
         rankVecSameIdx.push_back(rankId);

@@ -280,11 +280,11 @@ HcclResult HcclSelectAlgGraphMode(
         param.all2AllVDataDes.sendType = dataType;
         param.all2AllVDataDes.recvType = dataType;
 
-        u64 arrSize = rankSize * sizeof(u64);
-        ACLCHECK(aclrtMallocHost(&sendCountsHost.ptr, arrSize));
-        ACLCHECK(aclrtMallocHost(&recvCountsHost.ptr, arrSize));
-        ACLCHECK(aclrtMallocHost(&sdisplsHost.ptr, arrSize));
-        ACLCHECK(aclrtMallocHost(&rdisplsHost.ptr, arrSize));
+        u64 tTArrSize = rankSize * sizeof(u64);
+        ACLCHECK(aclrtMallocHost(&sendCountsHost.ptr, tTArrSize));
+        ACLCHECK(aclrtMallocHost(&recvCountsHost.ptr, tTArrSize));
+        ACLCHECK(aclrtMallocHost(&sdisplsHost.ptr, tTArrSize));
+        ACLCHECK(aclrtMallocHost(&rdisplsHost.ptr, tTArrSize));
 
         u64* sendCountsPtr = static_cast<u64*>(sendCountsHost.ptr);
         u64* recvCountsPtr = static_cast<u64*>(recvCountsHost.ptr);
@@ -364,11 +364,11 @@ HcclResult RecordAivOpArgsGraphMode(
         param.all2AllVDataDes.sendType = dataType;
         param.all2AllVDataDes.recvType = dataType;
 
-        u64 arrSize = rankSize * sizeof(u64);
-        ACLCHECK(aclrtMallocHost(&sendCountsHost.ptr, arrSize));
-        ACLCHECK(aclrtMallocHost(&recvCountsHost.ptr, arrSize));
-        ACLCHECK(aclrtMallocHost(&sdisplsHost.ptr, arrSize));
-        ACLCHECK(aclrtMallocHost(&rdisplsHost.ptr, arrSize));
+        u64 tTArrSize = rankSize * sizeof(u64);
+        ACLCHECK(aclrtMallocHost(&sendCountsHost.ptr, tTArrSize));
+        ACLCHECK(aclrtMallocHost(&recvCountsHost.ptr, tTArrSize));
+        ACLCHECK(aclrtMallocHost(&sdisplsHost.ptr, tTArrSize));
+        ACLCHECK(aclrtMallocHost(&rdisplsHost.ptr, tTArrSize));
 
         u64* recvCountsPtr = static_cast<u64*>(recvCountsHost.ptr);
         u64* sendCountsPtr = static_cast<u64*>(sendCountsHost.ptr);

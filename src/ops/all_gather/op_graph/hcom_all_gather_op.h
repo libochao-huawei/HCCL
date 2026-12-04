@@ -51,9 +51,9 @@ protected:
 
 private:
     // 静态路径 (CalcOnlineResources/BuildTagVec 的公共实现见 hccl_op_utils)
-    ge::graphStatus LaunchDirect(hccl::HcclOpState& st);
-    ge::graphStatus LaunchRefresh(hccl::HcclOpState& st);
-    ge::graphStatus GenerateTagVec(hccl::HcclOpState& st);
+    ge::graphStatus LaunchDirect(hccl::HcclOpState& st) const;
+    ge::graphStatus LaunchRefresh(hccl::HcclOpState& st) const;
+    ge::graphStatus GenerateTagVec(hccl::HcclOpState& st) const;
 
     // ---------------- 融合节点契约 (GE 融合 pass 产出的多输入 AG, 详见 .cc 各融合分支) ----------------
     // 分组: 同 label (optype + group + fusion_id + dtype) 的 N 个 HcomAllGather 合为 1 节点
@@ -69,7 +69,7 @@ private:
     // (前置: 调用方已完成 attrs 解析与校验, st.dataType 已设置)
     ge::graphStatus ExtractParamsStaticFused(
         hccl::HcclOpState& st, size_t inputCount, uint64_t attrRankSizeU, const char* group, const int64_t* fusion,
-        const int64_t* fusionId);
+        const int64_t* fusionId) const;
 
     // AllGather 无 crack 清零 (InfoStore GenerateTask 的 crack tensor 列表不含 AG, tensorNum=0)
 };

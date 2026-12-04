@@ -80,7 +80,7 @@ private:
     u64 tailLen_{0};        // 末 unit 实际尺寸（executor 恒填 tailSize，防御 0 时取 sliceSize）
     HcclResult BuildUnitOffsets();
     HcclResult BuildSegSlices(
-        void* addr, u64 base, u32 segStart, u32 segSlots, u32 channelIdx,
+        void* addr, const u64 base, const u32 segStart, const u32 segSlots, const u32 channelIdx,
         std::vector<DataSlice>& slices) const; // 槽位段切片（合并发送：段级通道切分）
 
     TemplateDataParams tempAlgParams_;

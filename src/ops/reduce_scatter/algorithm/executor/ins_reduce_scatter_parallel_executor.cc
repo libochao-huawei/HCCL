@@ -63,10 +63,10 @@ InsReduceScatterParallelExecutor<AlgTopoMatch, InsAlgTemplate0, InsAlgTemplate1>
             TopoProbeScene::PROBE_CALC_COST_COEFF)) {
         return {};
     }
-    u32 rankSize = topoInfo->userRankSize;
     bool isPod = topoInfo->isPod;
-    u32 rankSizeLevel0 = algHierarchyInfo.infos[0][0].size();
+    u32 myRankSize = topoInfo->userRankSize;
     u32 rankSizeLevel1 = (algHierarchyInfo.infos.size() > 1) ? algHierarchyInfo.infos[1][0].size() : 1;
+    u32 rankSizeLevel0 = algHierarchyInfo.infos[0][0].size();
     u32 physIdxLevel0 = static_cast<u32>(algHierarchyInfo.physicalIdxForAlgoLevels[0][0]);
     u32 physIdxLevel1 = (algHierarchyInfo.physicalIdxForAlgoLevels.size() > 1) ?
                             static_cast<u32>(algHierarchyInfo.physicalIdxForAlgoLevels[1][0]) :
@@ -87,7 +87,7 @@ InsReduceScatterParallelExecutor<AlgTopoMatch, InsAlgTemplate0, InsAlgTemplate1>
         "[InsReduceScatterParallelExecutor][CalcCostCoeff] rankSize=%d, rankSizeLevel0=%d, rankSizeLevel1=%d, "
         "portNumLevel0=%d, portNumLevel1=%d, "
         "netTypeLevel0=%d, netTypeLevel1=%d, ratio=%f",
-        rankSize, rankSizeLevel0, rankSizeLevel1, portNumLevel0.empty() ? 0 : portNumLevel0[0],
+        myRankSize, rankSizeLevel0, rankSizeLevel1, portNumLevel0.empty() ? 0 : portNumLevel0[0],
         portNumLevel1.empty() ? 0 : portNumLevel1[0], static_cast<int>(netTypeLevel0), static_cast<int>(netTypeLevel1),
         ratio);
     std::vector<CostModelParam> params = [rankSizeLevel0, rankSizeLevel1, ratio0, ratio1, portNumLevel0, portNumLevel1,
@@ -664,13 +664,13 @@ HcclResult InsReduceScatterParallelExecutor<AlgTopoMatch, InsAlgTemplate0, InsAl
         u64 currCountPart0 = static_cast<u64>(dataSplitSize[0] * currCount);
         u64 currCountPart1 = currCount - currCountPart0;
         if (remainingLoopTimes > 1) {
-            u64 alignedCountPart0 = currCountPart0;
             u64 alignedCountPart1 = currCountPart1;
-            alignedCountPart0 = alignedCountPart0 * dataTypeSize_ / alignSize * alignSize / dataTypeSize_;
+            u64 alignedCountPart0 = currCountPart0;
             alignedCountPart1 = alignedCountPart1 * dataTypeSize_ / alignSize * alignSize / dataTypeSize_;
+            alignedCountPart0 = alignedCountPart0 * dataTypeSize_ / alignSize * alignSize / dataTypeSize_;
             if (alignedCountPart0 + alignedCountPart1 > 0) {
-                currCountPart0 = alignedCountPart0;
                 currCountPart1 = alignedCountPart1;
+                currCountPart0 = alignedCountPart0;
             }
         }
         CHK_PRT_RET(

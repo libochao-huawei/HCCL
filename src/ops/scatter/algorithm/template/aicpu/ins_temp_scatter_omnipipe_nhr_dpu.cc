@@ -252,11 +252,11 @@ HcclResult InsTempScatterOmniPipeNHRDpu::GetStepInfo(
     u32 deltaRankPair = 1 << step;
     u32 deltaRoot = (rootAlgRank + rankSize - myAlgRank) % rankSize;
 
-    u32 nSlices = (rankSize - 1 + (1 << step)) / (1 << (step + 1));
     u32 deltaSliceIndex = 1 << (step + 1);
+    u32 nSlices = (rankSize - 1 + (1 << step)) / (1 << (step + 1));
 
-    u32 nRanks = 0;
     bool isPerfect = (rankSize & (rankSize - 1)) == 0;
+    u32 nRanks = 0;
     if (!isPerfect && step == nSteps - 1) {
         nRanks = rankSize - deltaRankPair;
     } else {

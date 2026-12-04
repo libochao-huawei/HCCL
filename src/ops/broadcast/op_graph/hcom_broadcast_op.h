@@ -51,9 +51,9 @@ protected:
 
 private:
     // 静态路径 (CalcOnlineResources/BuildTagVec 的公共实现见 hccl_op_utils)
-    ge::graphStatus LaunchDirect(hccl::HcclOpState& st);
-    ge::graphStatus LaunchRefresh(hccl::HcclOpState& st);
-    ge::graphStatus GenerateTagVec(hccl::HcclOpState& st);
+    ge::graphStatus LaunchDirect(hccl::HcclOpState& st) const;
+    ge::graphStatus LaunchRefresh(hccl::HcclOpState& st) const;
+    ge::graphStatus GenerateTagVec(hccl::HcclOpState& st) const;
 
     // Broadcast 无 crack 清零 (InfoStore GetTensorNum 清零列表仅 RS/AllReduce/Reduce)
 };

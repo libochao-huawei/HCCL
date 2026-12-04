@@ -56,7 +56,7 @@ static CcuResult InitResource(ReduceScatterOmniPipeMesh1DContext& ctx)
     // 按照rank号从小到大遍历channels，遇到本rank就填充本地资源，否则依次取远端资源
     ctx.input.resize(arg->rankSize);
     ctx.token.resize(arg->rankSize);
-    uint32_t channelIdx = 0;
+    uint32_t tChannelIdx{0};
     for (uint64_t peerId = 0; peerId < arg->rankSize; peerId++) {
         if (peerId == arg->rankId) {
             // 本地资源，默认构造
@@ -64,10 +64,10 @@ static CcuResult InitResource(ReduceScatterOmniPipeMesh1DContext& ctx)
         } else {
             HCCL_DEBUG(
                 "[CcuKernelReduceScatterOmniPipeMesh1D] rankId[%u], peerId[%u], channelId[%u]", arg->rankId, peerId,
-                channelIdx);
-            ctx.input[peerId] = ccu::GetResByChannel<ccu::Variable>(arg->channels[channelIdx], INPUT_XN_ID);
-            ctx.token[peerId] = ccu::GetResByChannel<ccu::Variable>(arg->channels[channelIdx], TOKEN_XN_ID);
-            channelIdx++;
+                tChannelIdx);
+            ctx.input[peerId] = ccu::GetResByChannel<ccu::Variable>(arg->channels[tChannelIdx], INPUT_XN_ID);
+            ctx.token[peerId] = ccu::GetResByChannel<ccu::Variable>(arg->channels[tChannelIdx], TOKEN_XN_ID);
+            tChannelIdx++;
         }
     }
 
@@ -107,9 +107,9 @@ static CcuResult PreSync(ReduceScatterOmniPipeMesh1DContext& ctx)
             arg->channels[i], ctx.token[arg->rankId], TOKEN_XN_ID, CKE_IDX_0, 1 << TOKEN_XN_ID));
     }
 
-    uint32_t allBit = (1 << INPUT_XN_ID) | (1 << TOKEN_XN_ID);
+    uint32_t myTAllBit = (1 << INPUT_XN_ID) | (1 << TOKEN_XN_ID);
     for (uint32_t i = 0; i < arg->channelCount; i++) {
-        CCU_CHK_RET(ccu::NotifyWait(arg->channels[i], CKE_IDX_0, allBit));
+        CCU_CHK_RET(ccu::NotifyWait(arg->channels[i], CKE_IDX_0, myTAllBit));
     }
     return CcuResult::CCU_SUCCESS;
 }

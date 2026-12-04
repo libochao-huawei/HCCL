@@ -69,10 +69,10 @@ InsV2ReduceScatterSequenceExecutor<AlgTopoMatch, InsAlgTemplate0, InsAlgTemplate
             TopoProbeScene::PROBE_CALC_COST_COEFF)) {
         return {};
     }
-    u32 rankSize = topoInfo->userRankSize;
     bool isPod = topoInfo->isPod;
-    u32 rankSizeLevel0 = algHierarchyInfo.infos[0][0].size();
+    u32 rankSize = topoInfo->userRankSize;
     u32 rankSizeLevel1 = (algHierarchyInfo.infos.size() > 1) ? algHierarchyInfo.infos[1][0].size() : 1;
+    u32 rankSizeLevel0 = algHierarchyInfo.infos[0][0].size();
     u32 physIdxLevel0 = static_cast<u32>(algHierarchyInfo.physicalIdxForAlgoLevels[0][0]);
     u32 physIdxLevel1 = (algHierarchyInfo.physicalIdxForAlgoLevels.size() > 1) ?
                             static_cast<u32>(algHierarchyInfo.physicalIdxForAlgoLevels[1][0]) :

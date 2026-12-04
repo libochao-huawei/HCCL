@@ -109,14 +109,14 @@ HcclResult CcuTempAllGatherMesh1D::FastLaunch(const OpParam& param, const Templa
     constexpr u32 outputIdx = 1;
     constexpr u32 inputOffsetIdx = 8;
     constexpr u32 outputOffsetIdx = 9;
-    uint64_t argSize = 8;
+    uint64_t tArgSize = 8;
 
     args[inputIdx] = PointerToAddr(tempFastLaunchCtx.buffInfo.inputPtr) + args[inputOffsetIdx];
     args[outputIdx] = PointerToAddr(tempFastLaunchCtx.buffInfo.outputPtr) + args[outputOffsetIdx];
 
     void* taskArgs = reinterpret_cast<void*>(args);
     CcuResult launchRet = HcommCcuKernelLaunch(
-        tempFastLaunchCtx.threads[0], tempFastLaunchCtx.ccuKernelSubmitInfos[0].kernelHandle, taskArgs, argSize);
+        tempFastLaunchCtx.threads[0], tempFastLaunchCtx.ccuKernelSubmitInfos[0].kernelHandle, taskArgs, tArgSize);
     if (launchRet != CCU_SUCCESS) {
         HCCL_ERROR("[CcuTempAllGatherMesh1D::FastLaunch] kernel launch failed, ccuRet -> %d", launchRet);
         return ConvertCcuToHccl(launchRet);
@@ -156,14 +156,14 @@ HcclResult CcuTempAllGatherMesh1D::KernelRun(
     auto goSize = CalGoSize(sliceSize, config, GetCcuVersion());
 
     std::vector<uint64_t> taskArgs = {inputAddr, outputAddr, token, offset, goSize[0], goSize[1], goSize[2], goSize[3]};
-    uint64_t argSize = 8;
+    uint64_t tArgSize = 8;
 
     HCCL_INFO(
         "[CcuTempAllGatherMesh1D::KernelRun] TaskArgs: inputAddr[%llu], outputAddr[%llu], "
         "offset[%llu], sliceSize[%llu]",
         inputAddr, outputAddr, offset, sliceSize);
     CcuResult launchRet
-        = HcommCcuKernelLaunch(templateResource.threads[0], templateResource.ccuKernels[0], taskArgs.data(), argSize);
+        = HcommCcuKernelLaunch(templateResource.threads[0], templateResource.ccuKernels[0], taskArgs.data(), tArgSize);
     if (launchRet != CCU_SUCCESS) {
         HCCL_ERROR("[CcuTempAllGatherMesh1D::KernelRun] kernel launch failed, ccuRet -> %d", launchRet);
         return ConvertCcuToHccl(launchRet);

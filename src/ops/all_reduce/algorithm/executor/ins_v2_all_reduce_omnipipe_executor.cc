@@ -468,20 +468,20 @@ HcclResult InsV2AllReduceOmniPipeExecutor<
     AlgTopoMatch, InsRsAlgTemplateX, InsRsAlgTemplateY, InsRsAlgTemplateZ, InsAgAlgTemplateX, InsAgAlgTemplateY,
     InsAgAlgTemplateZ>::PrepareResForTemplateLevelRS(u32 level, std::shared_ptr<InsAlgTemplateBase>& tempBase)
 {
-    u64 levelThreadNum = tempBase->GetThreadNum();
+    u64 myMyLevelThreadNum = tempBase->GetThreadNum();
     if (level == OMNIPIPE_LEVEL0) {
-        levelThreadsRS_[OMNIPIPE_LEVEL0].assign(threads_.begin() + 1, threads_.begin() + 1 + levelThreadNum);
+        levelThreadsRS_[OMNIPIPE_LEVEL0].assign(threads_.begin() + 1, threads_.begin() + 1 + myMyLevelThreadNum);
         tempMainThreadsLevel01RS_.push_back(levelThreadsRS_[0].at(0));
     } else if (level == OMNIPIPE_LEVEL1) {
         levelThreadsRS_[OMNIPIPE_LEVEL1].assign(
             threads_.begin() + 1 + levelThreadsRS_[0].size(),
-            threads_.begin() + 1 + levelThreadsRS_[0].size() + levelThreadNum);
+            threads_.begin() + 1 + levelThreadsRS_[0].size() + myMyLevelThreadNum);
         tempMainThreadsLevel01RS_.push_back(levelThreadsRS_[1].at(0));
     } else if (level == OMNIPIPE_LEVEL2) {
         levelThreadsRS_[OMNIPIPE_LEVEL2].assign(
             threads_.begin() + 1 + levelThreadsRS_[OMNIPIPE_LEVEL0].size() + levelThreadsRS_[OMNIPIPE_LEVEL1].size(),
             threads_.begin() + 1 + levelThreadsRS_[OMNIPIPE_LEVEL0].size() + levelThreadsRS_[OMNIPIPE_LEVEL1].size()
-                + levelThreadNum);
+                + myMyLevelThreadNum);
         tempMainThreadsLevel2RS_.push_back(levelThreadsRS_[OMNIPIPE_LEVEL2].at(0));
     }
 
@@ -504,17 +504,17 @@ HcclResult InsV2AllReduceOmniPipeExecutor<
     AlgTopoMatch, InsRsAlgTemplateX, InsRsAlgTemplateY, InsRsAlgTemplateZ, InsAgAlgTemplateX, InsAgAlgTemplateY,
     InsAgAlgTemplateZ>::PrepareResForTemplateLevelAG(u32 level, std::shared_ptr<InsAlgTemplateBase>& tempBase)
 {
-    u64 levelThreadNum = tempBase->GetThreadNum();
+    u64 myMyLevelThreadNum = tempBase->GetThreadNum();
     u64 ThreadsNumStart = levelThreadsRS_[OMNIPIPE_LEVEL0].size() + levelThreadsRS_[OMNIPIPE_LEVEL1].size()
                           + levelThreadsRS_[OMNIPIPE_LEVEL2].size();
     if (level == OMNIPIPE_LEVEL0) {
         levelThreadsAG_[OMNIPIPE_LEVEL0].assign(
-            threads_.begin() + ThreadsNumStart + 1, threads_.begin() + ThreadsNumStart + 1 + levelThreadNum);
+            threads_.begin() + ThreadsNumStart + 1, threads_.begin() + ThreadsNumStart + 1 + myMyLevelThreadNum);
         tempMainThreadsLevel01AG_.push_back(levelThreadsAG_[0].at(0));
     } else if (level == OMNIPIPE_LEVEL1) {
         levelThreadsAG_[OMNIPIPE_LEVEL1].assign(
             threads_.begin() + ThreadsNumStart + 1 + levelThreadsAG_[0].size(),
-            threads_.begin() + ThreadsNumStart + 1 + levelThreadsAG_[0].size() + levelThreadNum);
+            threads_.begin() + ThreadsNumStart + 1 + levelThreadsAG_[0].size() + myMyLevelThreadNum);
         tempMainThreadsLevel01AG_.push_back(levelThreadsAG_[1].at(0));
     } else if (level == OMNIPIPE_LEVEL2) {
         levelThreadsAG_[OMNIPIPE_LEVEL2].assign(
@@ -834,10 +834,10 @@ HcclResult InsV2AllReduceOmniPipeExecutor<
         return HCCL_E_PARA;
     }
 
-    uint32_t intraSuperpodDeviceNum = rankSizeLevel0_ * rankSizeLevel1_;
-    rankIdxLevel0_ = (myRank_ % intraSuperpodDeviceNum) % rankSizeLevel0_;
-    rankIdxLevel1_ = (myRank_ % intraSuperpodDeviceNum) / rankSizeLevel0_;
-    rankIdxLevel2_ = myRank_ / intraSuperpodDeviceNum;
+    uint32_t myIntraSuperpodDeviceNum = rankSizeLevel0_ * rankSizeLevel1_;
+    rankIdxLevel0_ = (myRank_ % myIntraSuperpodDeviceNum) % rankSizeLevel0_;
+    rankIdxLevel1_ = (myRank_ % myIntraSuperpodDeviceNum) / rankSizeLevel0_;
+    rankIdxLevel2_ = myRank_ / myIntraSuperpodDeviceNum;
 
     if (rankSizeLevel0_ > 1) {
         tempMap[OMNIPIPE_RS_LEVEL0] = std::make_shared<InsRsAlgTemplateX>(param, myRank_, subCommRanks0);
@@ -984,7 +984,7 @@ HcclResult InsV2AllReduceOmniPipeExecutor<
     OmniPipeSliceParam sliceParam;
     CHK_RET(InitOmniPipeSliceParam(sliceParam, param, resCtx, endpointAttrBwNew, tempMap, maxCountPerLoop));
 
-    u64 processedDataCount = 0;
+    u64 processedDataCount{0};
     OmniPipeSliceInfo OmniPipeSliceInfoRS;
     OmniPipeSliceInfo OmniPipeSliceInfoAG;
 

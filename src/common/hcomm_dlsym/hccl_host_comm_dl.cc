@@ -8,6 +8,8 @@
  * See LICENSE in the root of the software repository for the full text of the License.
  */
 
+// DEFINE_WEAK_FUNC generates ABI-stub bodies that never touch their parameters
+#pragma GCC diagnostic ignored "-Wunused-parameter"
 #include "hccl_host_comm_dl.h"
 #include <dlfcn.h>
 #include <cstdio>

@@ -242,7 +242,7 @@ static ge::graphStatus AllocateFusedOutputs(hccl::HcclOpState& st, size_t inputC
 // 融合保证)。输出锚点 idx = r*N+i。
 ge::graphStatus HcomAllGatherOp::ExtractParamsStaticFused(
     hccl::HcclOpState& st, size_t inputCount, uint64_t attrRankSizeU, const char* group, const int64_t* fusion,
-    const int64_t* fusionId)
+    const int64_t* fusionId) const
 {
     uint64_t unitSize = 0;
     uint64_t totalAlignedSize = 0;
@@ -355,7 +355,7 @@ ge::graphStatus HcomAllGatherOp::CalcResourcesStatic(hccl::HcclOpState& st)
         st, rankSize, cclBufferAvailSize, HCCL_KERNEL_OP_TYPE_ALLGATHER, HCCL_CMD_ALLGATHER);
 }
 
-ge::graphStatus HcomAllGatherOp::GenerateTagVec(hccl::HcclOpState& st)
+ge::graphStatus HcomAllGatherOp::GenerateTagVec(hccl::HcclOpState& st) const
 {
     // 对应 InfoStore GenerateOpTagFromTaskInfo: needRefresh 时算 loopMaxTime
     // AG 属组 2 公式 (膨胀, maxCountPerLoop = cclBuffSize / (rankSize*unitSize)), rankSize 用通信域值
@@ -449,7 +449,7 @@ ge::graphStatus HcomAllGatherOp::LaunchHcclOpDynamic(hccl::HcclOpState& st)
     return ge::GRAPH_SUCCESS;
 }
 
-ge::graphStatus HcomAllGatherOp::LaunchDirect(hccl::HcclOpState& st)
+ge::graphStatus HcomAllGatherOp::LaunchDirect(hccl::HcclOpState& st) const
 {
     // Direct 路径: GE HCCL engine 的 needRefresh=false 路径不做 CCL buffer 检查
     // (HCCL 库内部 HcclExecOp 能自行处理大数据分块), 保留此行为
@@ -636,7 +636,7 @@ RefreshOneLoop(hccl::HcclOpState& st, const HcomAllGatherRefreshCtx& ctx, HcomAl
     return ScatterCclBufToOutput(st, ctx, cursor);
 }
 
-ge::graphStatus HcomAllGatherOp::LaunchRefresh(hccl::HcclOpState& st)
+ge::graphStatus HcomAllGatherOp::LaunchRefresh(hccl::HcclOpState& st) const
 {
     // 地址刷新路径: args struct + ArgsUpdater, GE 统一 H2D
     // 多迭代 loop: 结构对照 InfoStore HcomAllGatherLoop, 超限数据分迭代执行

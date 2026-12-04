@@ -211,9 +211,9 @@ HcclResult ReduceScatterOutPlace(
     }
 
     if (param.engine == CommEngine::COMM_ENGINE_AIV) {
-        bool aivCacheHit = false;
-        CHK_RET(HcclAivCacheCheckAndReplay(comm, param, aivCacheHit));
-        if (aivCacheHit) {
+        bool tAivCacheHit = false;
+        CHK_RET(HcclAivCacheCheckAndReplay(comm, param, tAivCacheHit));
+        if (tAivCacheHit) {
             return HCCL_SUCCESS;
         }
     }
@@ -258,8 +258,8 @@ HcclResult ReduceScatterEntryLog(
     const char* tag, const std::string& opName, bool forceLog)
 {
     if (forceLog || GetExternalInputHcclEnableEntryLog()) {
-        s32 deviceId = 0;
-        ACLCHECK(aclrtGetDevice(&deviceId));
+        s32 tDeviceId = 0;
+        ACLCHECK(aclrtGetDevice(&tDeviceId));
         s32 streamId = 0;
         ACLCHECK(aclrtStreamGetId(stream, &streamId));
         char stackLogBuffer[LOG_TMPBUF_SIZE];
@@ -268,7 +268,7 @@ HcclResult ReduceScatterEntryLog(
             "tag[%s], sendBuf[%p], recvBuf[%p], recvCount[%llu], dataType[%s], reduceOp[%s], streamId[%d], "
             "deviceId[%d]",
             tag, sendBuf, recvBuf, recvCount, GetDataTypeEnumStr(dataType).c_str(), GetReduceOpEnumStr(op).c_str(),
-            streamId, deviceId);
+            streamId, tDeviceId);
 
         CHK_PRT_CONT(ret == -1, HCCL_WARNING("Failed to build log info, tag[%s].", tag));
         std::string logInfo = "Entry-" + opName + ":" + std::string(stackLogBuffer);

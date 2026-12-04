@@ -35,16 +35,16 @@ std::vector<CostModelParam> InsTempAllGatherMesh1D1DZAxisDetour::CalcCostCoeff(C
     }
     // rankSize is the local mesh group size, including self, even for multi-server executors.
     const u32 level0Bandwidth = param.rankSize - 1;
-    CommTopo netType0 = CommTopo::COMM_TOPO_1DMESH;
     CommTopo netType1 = CommTopo::COMM_TOPO_CLOS;
+    CommTopo netType0 = CommTopo::COMM_TOPO_1DMESH;
     int portNum0 = param.portNum.empty() ? 0 : static_cast<int>(param.portNum[0]);
     // level1 端口总数(Σ); 列表为空走默认 8(旧行为)
     int level1PortTotal = 8;
     const bool hasPhyLevelInfo
         = param.phyLevelIdxs.size() >= 2 && param.phyLevelNetTypes.size() >= 2 && param.phyLevelPortNums.size() >= 2;
     if (hasPhyLevelInfo) {
-        netType0 = param.phyLevelNetTypes[0];
         netType1 = param.phyLevelNetTypes[1];
+        netType0 = param.phyLevelNetTypes[0];
         portNum0 = param.phyLevelPortNums[0].empty() ? 0 : static_cast<int>(param.phyLevelPortNums[0][0]);
         level1PortTotal = 0;
         // 上层须为物理层1, 否则按 0 回退纯 fullmesh

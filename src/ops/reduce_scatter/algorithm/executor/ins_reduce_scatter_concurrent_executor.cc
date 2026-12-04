@@ -29,6 +29,8 @@ constexpr u32 MESH_BW_SCHED = 10;
 constexpr u32 CLOS_BW_SCHED = 18;
 constexpr u32 MESH_BW_MS = 12;
 constexpr u32 CLOS_BW_MS = 9;
+// concurrent RS 默认引擎(AICPU_TS)下的 CLOS port 数
+constexpr u32 RS_CONCUR_CLOS_PORT_DEFAULT = 4;
 
 #include "alg_attrs_registry.h"
 #include "auto_selector_base.h"
@@ -541,7 +543,7 @@ void InsReduceScatterConcurrentExecutor<AlgTopoMatch, InsAlgTemplate0, InsAlgTem
     const OpParam& param, u32 rankSize, u32& meshPort, u32& closPort) const
 {
     meshPort = rankSize - 1;
-    closPort = 4;
+    closPort = RS_CONCUR_CLOS_PORT_DEFAULT;
     if (param.opExecuteConfig == OpExecuteConfig::CCU_SCHED) {
         meshPort = MESH_BW_SCHED;
         closPort = CLOS_BW_SCHED;

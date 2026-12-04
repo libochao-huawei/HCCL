@@ -42,8 +42,8 @@ std::vector<CostModelParam> InsTempReduceScatterMesh1DZAxisDetour::CalcCostCoeff
     const bool hasPhyLevelInfo
         = param.phyLevelIdxs.size() >= 2 && param.phyLevelNetTypes.size() >= 2 && param.phyLevelPortNums.size() >= 2;
     if (hasPhyLevelInfo) {
-        netType0 = param.phyLevelNetTypes[0];
         netType1 = param.phyLevelNetTypes[1];
+        netType0 = param.phyLevelNetTypes[0];
         portNum0 = param.phyLevelPortNums[0].empty() ? 0 : static_cast<int>(param.phyLevelPortNums[0][0]);
         level1PortTotal = 0;
         // 上层须为物理层1, 否则按 0 回退纯 fullmesh

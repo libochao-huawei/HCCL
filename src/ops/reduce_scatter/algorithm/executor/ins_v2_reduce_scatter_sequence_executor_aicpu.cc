@@ -43,11 +43,11 @@ namespace {
             const AlgAttrs& algAttrs) override
         {
             CHK_PTR_NULL(topoInfo);
-            const u32 railLayer = ResolveAicpuRailNetLayer(topoInfo);
-            if (railLayer == INVALID_UINT || algAttrs.algoTypes.size() != ALGO_LEVEL_NUM_TWO) {
+            const u32 tRailLayer = ResolveAicpuRailNetLayer(topoInfo);
+            if (tRailLayer == INVALID_UINT || algAttrs.algoTypes.size() != ALGO_LEVEL_NUM_TWO) {
                 return HCCL_E_NOT_SUPPORT;
             }
-            return MatchRailHierarchy(*topoInfo, algHierarchyInfo, algAttrs, railLayer);
+            return MatchRailHierarchy(*topoInfo, algHierarchyInfo, algAttrs, tRailLayer);
         }
     };
 } // namespace
@@ -97,10 +97,10 @@ InsV2ReduceScatterSequenceExecutorAicpu<AlgTopoMatch, InsAlgTemplate0, InsAlgTem
             TopoProbeScene::PROBE_CALC_COST_COEFF)) {
         return {};
     }
-    u32 rankSize = topoInfo->userRankSize;
     bool isPod = topoInfo->isPod;
-    u32 rankSizeLevel0 = algHierarchyInfo.infos[0][0].size();
+    u32 rankSize = topoInfo->userRankSize;
     u32 rankSizeLevel1 = (algHierarchyInfo.infos.size() > 1) ? algHierarchyInfo.infos[1][0].size() : 1;
+    u32 rankSizeLevel0 = algHierarchyInfo.infos[0][0].size();
     // algo level 对应物理层(MeshConcur 为 2元组)逐层下传, 供跨物理层模板用; 层数不足时高层复用低层
     const auto& physIdx = algHierarchyInfo.physicalIdxForAlgoLevels;
     CHK_PRT_RET(
@@ -112,8 +112,8 @@ InsV2ReduceScatterSequenceExecutorAicpu<AlgTopoMatch, InsAlgTemplate0, InsAlgTem
     std::vector<std::vector<CommTopo>> phyLevelNetTypes(physIdx.size());
     std::vector<std::vector<std::vector<u32>>> phyLevelPortNums(physIdx.size());
     AppendPhysicalLevelInfo(topoInfo, physIdx, phyLevelNetTypes, phyLevelPortNums);
-    CommTopo netTypeLevel0 = phyLevelNetTypes[0][0];
     CommTopo netTypeLevel1 = phyLevelNetTypes[1][0];
+    CommTopo netTypeLevel0 = phyLevelNetTypes[0][0];
     const std::vector<u32>& portNumLevel0 = phyLevelPortNums[0][0];
     const std::vector<u32>& portNumLevel1 = phyLevelPortNums[1][0];
     if (portNumLevel0.empty() || portNumLevel1.empty()) {

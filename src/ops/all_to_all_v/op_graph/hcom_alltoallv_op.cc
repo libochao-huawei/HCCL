@@ -429,7 +429,7 @@ static ge::graphStatus SelectAlgAndApplyAiv(hccl::HcclOpState& st, HcclCMDType c
 // (dataCount = max(sendCounts), selector count = CalcResourcesStatic 的 totalSize/unitSize),
 // 公共版单一 st.count 无法表达
 ge::graphStatus
-HcomAllToAllVOp::CalcOnlineResources(hccl::HcclOpState& st, uint32_t rankSize, uint64_t cclBufferAvailSize)
+HcomAllToAllVOp::CalcOnlineResources(hccl::HcclOpState& st, uint32_t rankSize, uint64_t cclBufferAvailSize) const
 {
     OpParamGraphMode* opParam = nullptr;
     HcclResult ret = HcclCreateOpParamGraphMode(&opParam);
@@ -473,7 +473,7 @@ HcomAllToAllVOp::CalcOnlineResources(hccl::HcclOpState& st, uint32_t rankSize, u
     return ge::GRAPH_SUCCESS;
 }
 
-ge::graphStatus HcomAllToAllVOp::GenerateTag(hccl::HcclOpState& st)
+ge::graphStatus HcomAllToAllVOp::GenerateTag(hccl::HcclOpState& st) const
 {
     // 对应 InfoStore GenerateOpTagFromTaskInfo + GetTagVectorInfo:
     // AllToAll 系列不在 GetOpKernelLoopTime 覆盖列表 → 永远单 tag, 无 "_looptime_N" 后缀
@@ -604,7 +604,7 @@ ge::graphStatus HcomAllToAllVOp::CalcAllToAllPerRankCount(const hccl::HcclOpStat
     return ge::GRAPH_SUCCESS;
 }
 
-ge::graphStatus HcomAllToAllVOp::LaunchGraphMode(hccl::HcclOpState& st)
+ge::graphStatus HcomAllToAllVOp::LaunchGraphMode(hccl::HcclOpState& st) const
 {
     if (st.tags.empty()) {
         HCCL_ERROR("[HcomAllToAllVOp][LaunchGraphMode] tags is empty.");
@@ -790,7 +790,7 @@ static ge::graphStatus LaunchD2DAddrCopy(
     return ge::GRAPH_SUCCESS;
 }
 
-ge::graphStatus HcomAllToAllVOp::LaunchRefresh(hccl::HcclOpState& st)
+ge::graphStatus HcomAllToAllVOp::LaunchRefresh(hccl::HcclOpState& st) const
 {
     // V/VC 地址刷新路径 (unknownShape 场景): args struct + ArgsUpdater, GE 统一 H2D —
     // 结构对照 AllReduce LaunchRefresh, 差异为单次整块执行 (无多迭代 loop):
@@ -878,7 +878,7 @@ ge::graphStatus HcomAllToAllVOp::UpdateHostArgs(gert::UpdateArgsContext* ctx)
 
 // V 形态 shape 推导 (proto HcomAllToAllVInferShapeV2): input[3] recv_counts + input[4] recv_displacements,
 // const counts 可读时 [max(rdispls[i]+recvCounts[i])], 否则 UNKNOWN_DIM_NUM
-ge::graphStatus HcomAllToAllVOp::InferVRecvShape(gert::InferShapeContext* ctx, gert::Shape* outputShape)
+ge::graphStatus HcomAllToAllVOp::InferVRecvShape(gert::InferShapeContext* ctx, gert::Shape* outputShape) const
 {
     std::vector<uint64_t> recvCounts;
     std::vector<uint64_t> rdispls;
@@ -916,7 +916,7 @@ ge::graphStatus HcomAllToAllVOp::InferVRecvShape(gert::InferShapeContext* ctx, g
 
 // VC 形态 shape 推导 (proto HcomAllToAllVCInferShapeV2): rank attr 校验 + 矩阵列和,
 // const 矩阵可读时 [Σ matrix[rank+i*rankSize]], 否则 UNKNOWN_DIM_NUM
-ge::graphStatus HcomAllToAllVOp::InferVCRecvShape(gert::InferShapeContext* ctx, gert::Shape* outputShape)
+ge::graphStatus HcomAllToAllVOp::InferVCRecvShape(gert::InferShapeContext* ctx, gert::Shape* outputShape) const
 {
     const gert::RuntimeAttrs* attrs = ctx->GetAttrs();
     if (attrs == nullptr) {

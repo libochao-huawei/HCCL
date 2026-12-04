@@ -56,15 +56,15 @@ private:
     // 静态路径 (CalcOnlineResources/GenerateTagVec 的公共实现见 hccl_op_utils)
     ge::graphStatus LaunchDirect(hccl::HcclOpState& st);
     ge::graphStatus LaunchRefresh(hccl::HcclOpState& st);
-    ge::graphStatus GenerateTagVec(hccl::HcclOpState& st);
+    ge::graphStatus GenerateTagVec(hccl::HcclOpState& st) const;
 
     // 动态路径
     ge::graphStatus LaunchBatchDynamic(hccl::HcclOpState& st);
     ge::graphStatus CopyInputsToCCLbuff(
         const hccl::HcclOpState& st, uint32_t inputOffset, uint32_t inputsNum, void* cclBuff, uint64_t cclBuffSize,
-        uint64_t& commCount);
+        uint64_t& commCount) const;
     ge::graphStatus
-    CopyCCLbuffToOutputs(const hccl::HcclOpState& st, uint32_t outputOffset, uint32_t outputsNum, void* cclBuff);
+    CopyCCLbuffToOutputs(const hccl::HcclOpState& st, uint32_t outputOffset, uint32_t outputsNum, void* cclBuff) const;
     ge::graphStatus ExecuteBatchSlices(
         hccl::HcclOpState& st, const std::vector<uint32_t>& sliceIdxs, void* commInputPtr, uint64_t commInputSize,
         void* commOutputPtr);
