@@ -157,20 +157,13 @@ HcclResult InsV2ReduceScatterVSoleExecutor<AlgTopoMatch, InsAlgTemplate>::Orches
     // 全0 sendCounts时无数据需要搬运, loopTimes为0直接空过, 防止u64下溢
     u64 loopTimes = (maxRecvDataCount == 0) ? 0 : (1 + ((maxRecvDataCount - 1) / maxDataCountPerLoop)); // 向上取整
 
-    // MeshChunk 须单轮：多轮会向对端同一 CCL 槽重复 WriteReduce
-    if (std::string(param.algName) == "AicpuReduceScatterVSoleMeshChunk" && maxRecvDataCount > 0) {
-        // 非对称单轮全量须受 scratch 容量约束
-        CHK_PRT_RET(
-            !param.supportSymmetricMemory && maxRecvDataCount > maxDataCountPerLoop,
-            HCCL_ERROR(
-                "[InsV2ReduceScatterVSoleExecutor][OrchestrateOpbase] non-symmetric MeshChunk requires single loop, "
-                "maxRecvDataCount[%llu] exceeds scratch bound[%llu]",
-                maxRecvDataCount, maxDataCountPerLoop),
-            HCCL_E_NOT_SUPPORT);
-        maxDataCountPerLoop = maxRecvDataCount;
-        loopTimes = 1;
-    }
+    // MeshChunk 对称路径直写对端 userOut（偏移不含轮次），须单轮全量；
+    // 非对称路径落对端 CCL 槽，每轮 KernelRun 重新打底并 PostCopy，可按 scratch 容量多轮
     if (param.supportSymmetricMemory && std::string(param.algName) == "AicpuReduceScatterVSoleMeshChunk") {
+        if (maxRecvDataCount > 0) {
+            maxDataCountPerLoop = maxRecvDataCount;
+            loopTimes = 1;
+        }
         tempAlgParams.enableRemoteMemAccess = true;
         HCCL_INFO("[InsV2ReduceScatterVSoleExecutor][OrchestrateLoop] %s: symmetric memory enabled", param.algName);
     }
@@ -294,9 +287,9 @@ REGISTER_ALG_ATTRS(DpuReduceScatterVSoleMesh, topo.isSupportLevel0PcieMix = true
 REGISTER_EXEC_V2(
     HcclCMDType::HCCL_CMD_REDUCE_SCATTER_V, AicpuReduceScatterVSoleMeshChunk, InsV2ReduceScatterVSoleExecutor,
     TopoMatchOneLevel, InsTempReduceScatterVMesh1DMeshChunk);
-REGISTER_ALG_ATTRS(AicpuReduceScatterVSoleMeshChunk, topo.supportLevel0Topos = LEVEL0_TOPO_MESH_1D;
-                   topo.isSupportLevel0PcieMix = false; op.isSupportProd = false; op.isSupportInplace = false;
-                   op.unsupportedDataTypes = UNSUPPORTED_64BIT;);
+REGISTER_ALG_ATTRS(AicpuReduceScatterVSoleMeshChunk, op.isSupportSymmetricMemory = true;
+                   topo.supportLevel0Topos = LEVEL0_TOPO_MESH_1D; topo.isSupportLevel0PcieMix = false;
+                   op.isSupportProd = false; op.isSupportInplace = false; op.unsupportedDataTypes = UNSUPPORTED_64BIT;);
 #ifndef AICPU_COMPILE
 #if CANN_VERSION_NUM >= CANN_VERSION(9, 0, 0)
 REGISTER_EXEC_V2(

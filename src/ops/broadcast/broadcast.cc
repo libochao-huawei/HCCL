@@ -275,7 +275,11 @@ HcclResult BroadcastOutPlace(
         CHK_RET(SingleRankProc(comm, param));
         return HcclResult::HCCL_SUCCESS;
     }
-
+    // 对称内存窗口探测须早于 Selector：cost model 按本次能否零拷贝扣减 savedB；
+    // 引擎/拓扑/白名单仍由 HcclExecOp 里的 RefreshSymmetricMemory 统一判定
+    if (hcommVersion >= CANN_VERSION(9, 1, 0) && param.opMode == OpMode::OPBASE) {
+        CheckAndSetSymmetricMemory(param);
+    }
     std::string algName;
     std::unique_ptr<TopoInfoWithNetLayerDetails> topoInfo = std::make_unique<TopoInfoWithNetLayerDetails>();
     CHK_RET(Selector(comm, param, topoInfo, algName));

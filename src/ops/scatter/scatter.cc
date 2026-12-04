@@ -177,16 +177,18 @@ HcclResult ScatterExecOp(
             return HcclResult::HCCL_SUCCESS;
         }
 
+        // 对称内存窗口探测须早于 Selector：cost model 按本次能否零拷贝扣减 savedB；
+        // 引擎/拓扑(含 PCIe 混合组网下各 rank read/write 谓词不一致的排除)仍由 HcclExecOp 里的
+        // RefreshSymmetricMemory 统一判定。CheckAndSetSymmetricMemory 依赖 hcclComm 查询对称窗口，
+        // 缺省为 nullptr 时会直接探测失败。
+        param.hcclComm = comm;
+        if (hcommVersion >= CANN_VERSION(9, 1, 0) && param.opMode == OpMode::OPBASE) {
+            CheckAndSetSymmetricMemory(param);
+        }
+
         std::string algName;
         std::unique_ptr<TopoInfoWithNetLayerDetails> topoInfo = std::make_unique<TopoInfoWithNetLayerDetails>();
         CHK_RET(Selector(comm, param, topoInfo, algName));
-
-        if (hcommVersion >= CANN_VERSION(9, 1, 0) && param.opMode == OpMode::OPBASE
-            && param.engine == CommEngine::COMM_ENGINE_AICPU_TS && topoInfo->level0Topo == Level0Shape::MESH_1D
-            && !topoInfo->level0PcieMix) {
-            // PCIe 混合组网下各 rank read/write 谓词可能不一致，排除
-            CheckAndSetSymmetricMemory(param);
-        }
 
         CHK_RET(HcclExecOp(comm, param, topoInfo, algName));
     } else {

@@ -61,6 +61,33 @@ bool IsReduceOpSymMemDeterministic(
     }
 }
 
+bool IsOpSymMemAllowed(const OpParam& param, const TopoInfoWithNetLayerDetails* topoInfo)
+{
+    // algName 未定时（Selector 选路前算法尚未选出）跳过算法白名单，仅判类型/inplace 门禁；
+    // 白名单由 RefreshSymmetricMemory 按最终 algName 终判。
+    const bool algNameReady = param.algName[0] != '\0';
+    switch (param.opType) {
+        case HcclCMDType::HCCL_CMD_ALLGATHER_V:
+            return !algNameReady || std::string(param.algName) == "AicpuAllGatherVSoleMesh";
+        case HcclCMDType::HCCL_CMD_ALLGATHER:
+        case HcclCMDType::HCCL_CMD_BROADCAST:
+        case HcclCMDType::HCCL_CMD_ALLTOALL:
+        case HcclCMDType::HCCL_CMD_ALLTOALLVC:
+        case HcclCMDType::HCCL_CMD_SCATTER:
+            return true;
+        case HcclCMDType::HCCL_CMD_ALLREDUCE:
+        case HcclCMDType::HCCL_CMD_REDUCE:
+            return IsReduceOpSymMemAllowed(param)
+                   && (!algNameReady || IsReduceOpSymMemDeterministic(param.algName, topoInfo, param.opType));
+        case HcclCMDType::HCCL_CMD_REDUCE_SCATTER:
+        case HcclCMDType::HCCL_CMD_REDUCE_SCATTER_V:
+            return IsReduceOpSymMemAllowed(param) && param.inputPtr != param.outputPtr
+                   && (!algNameReady || IsReduceOpSymMemDeterministic(param.algName, topoInfo, param.opType));
+        default:
+            return false;
+    }
+}
+
 // 仅 Scatter 与 Reduce 跳过 input 侧探测：Scatter 非 root sendBuf 可空/虚值（API 结构原因）；
 // Reduce 只写 root 的 output 窗口、不应额外要求注册 sendBuf。其余算子（含 RSV）双侧照常探测。
 bool NeedSymMemInputSide(HcclCMDType opType)

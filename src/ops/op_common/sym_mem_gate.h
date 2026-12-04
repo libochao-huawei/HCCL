@@ -28,6 +28,13 @@ bool IsReduceOpSymMemAllowed(const OpParam& param);
 bool IsReduceOpSymMemDeterministic(
     const std::string& algName, const TopoInfoWithNetLayerDetails* topoInfo, HcclCMDType opType);
 
+// 基础门禁（版本/单算子模式/引擎/组网）通过后的算子级对称内存资格判定：
+// AGV 仅放行 AicpuAllGatherVSoleMesh；AG/Bcast/A2A/A2AVC/Scatter 不做算子级限制；
+// AR/Reduce 要求类型门禁与确定性白名单；RS/RSV 额外要求非 inplace；其余算子不放行。
+// algName 未定时（Selector 选路前算法未选出）跳过算法白名单，仅判类型/inplace 门禁，
+// 白名单由 RefreshSymmetricMemory 按最终 algName 终判。
+bool IsOpSymMemAllowed(const OpParam& param, const TopoInfoWithNetLayerDetails* topoInfo);
+
 // 仅 Scatter 与 Reduce 跳过 input 侧探测：Scatter 非 root sendBuf 可空/虚值；Reduce 只写 root 的 output 窗口，
 // 不应额外要求注册 sendBuf。其余算子（含 RSV）保持双侧探测。
 bool NeedSymMemInputSide(HcclCMDType opType);

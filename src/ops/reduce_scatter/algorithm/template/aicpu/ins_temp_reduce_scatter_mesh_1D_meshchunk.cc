@@ -38,8 +38,12 @@ std::vector<CostModelParam> InsTempReduceScatterMesh1DMeshChunk::CalcCostCoeff(C
     float D = 0.0f;
 
     CostModelManager::Global()->CalcMeshParam(param.dataRatio, param.netType, portNum, param.rankSize, A, param.isPod);
+    // 对称零拷贝: RS WriteReduce 直写对端 input 窗口, PreCopy(user→ccl) 一份全省;
+    // PostCopy 变为同体积的 input[my]→output 落位拷贝(LocalDataCopy)保留, 净省 B 的一半
+    float savedB = 0.0f;
     if (param.inputBuffer != param.scratchBuffer) {
         CostModelManager::Global()->CalcLocalCopyParams(param.dataRatio, EngineType::AICPU, B);
+        savedB = B;
     } else {
         B = 0.0f;
     }
@@ -48,7 +52,7 @@ std::vector<CostModelParam> InsTempReduceScatterMesh1DMeshChunk::CalcCostCoeff(C
     CostModelManager::Global()->CalcLaunchParams(taskNum, EngineType::AICPU, D);
 
     std::vector<CostModelParam> params;
-    params.push_back({A, B, C, D});
+    params.push_back({A, B, C, D, 0.0f, savedB});
     return params;
 }
 

@@ -340,7 +340,7 @@ REGISTER_EXEC_V2(
     HcclCMDType::HCCL_CMD_SCATTER, AicpuScatterSoleMesh, InsV2ScatterSoleExecutor, TopoMatchOneLevel,
     InsTempScatterMesh1D);
 REGISTER_ALG_ATTRS(
-    AicpuScatterSoleMesh, topo.maxTopoLevelNum = TOPO_LEVEL_NUM_1;
+    AicpuScatterSoleMesh, op.isSupportSymmetricMemory = true; topo.maxTopoLevelNum = TOPO_LEVEL_NUM_1;
     topo.supportLevel0Topos = LEVEL0_TOPO_MESH_1D | LEVEL0_TOPO_MESH_1D_CLOS | LEVEL0_TOPO_CLOS;
     topo.isSupportLevel0PcieMix = true; topo.requireAllMeshConnected = true;
     topo.topoPrecondCheck = [](const TopoInfoWithNetLayerDetails* topo) -> bool {
@@ -353,7 +353,7 @@ REGISTER_EXEC_V2(
     HcclCMDType::HCCL_CMD_SCATTER, AicpuScatterSoleNHR, InsV2ScatterSoleExecutor, TopoMatchOneLevel, InsTempScatterNHR);
 // SoleNHR 是各非 Mesh 分支兜底：3 级非对称/Level1Nhr/localNetIns==1/CLOS 均选它。
 // MESH_1D_CLOS 形态由 SoleMesh(全连)/UBX/Pcie 算法处理，SoleNHR 不参与（对齐旧 selector）
-REGISTER_ALG_ATTRS(AicpuScatterSoleNHR, topo.maxTopoLevelNum = TOPO_LEVEL_NUM_3;
+REGISTER_ALG_ATTRS(AicpuScatterSoleNHR, op.isSupportSymmetricMemory = true; topo.maxTopoLevelNum = TOPO_LEVEL_NUM_3;
                    topo.supportLevel0Topos = LEVEL0_TOPO_MESH_1D | LEVEL0_TOPO_CLOS; topo.isSupportLevel1Nhr = true);
 #ifndef AICPU_COMPILE
 REGISTER_EXEC_V2(

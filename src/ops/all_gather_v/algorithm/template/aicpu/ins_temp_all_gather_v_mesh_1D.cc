@@ -19,18 +19,24 @@ std::vector<CostModelParam> InsTempAllGatherVMesh1D::CalcCostCoeff(CalcCostCoeff
         = CostModelManager::CalcTransTaskNum(param.rankSize) + CostModelManager::CalcSyncTaskNum(param.rankSize) * 2;
     float A = 0;
     float B = 0;
+    float savedB = 0;
     float C = 0;
     float D = 0;
 
     CostModelManager::Global()->CalcMeshParam(param.dataRatio, param.netType, portNum, param.rankSize, A, param.isPod);
     if (param.inputBuffer != param.scratchBuffer) {
-        CostModelManager::Global()->CalcLocalCopyParams(param.dataRatio, EngineType::AICPU, B);
+        // 非对称路径: own 1 份(input→output[my]) + 每个 peer 一次中转回写, 共 N 份。
+        // 对称路径仅保留 own 1 份, 回写 N-1 份整段免；图模式暂不参与 cost 扣减。
+        CostModelManager::Global()->CalcLocalCopyParams(param.dataRatio * param.rankSize, EngineType::AICPU, B);
+        float retainedB = 0.0f;
+        CostModelManager::Global()->CalcLocalCopyParams(param.dataRatio, EngineType::AICPU, retainedB);
+        savedB = B - retainedB;
     }
     CostModelManager::Global()->CalcLatencyParams(1, EngineType::AICPU, C);
     CostModelManager::Global()->CalcLaunchParams(taskNum, EngineType::AICPU, D);
 
     std::vector<CostModelParam> params;
-    params.push_back({A, B, C, D});
+    params.push_back({A, B, C, D, 0.0f, savedB});
     return params;
 }
 

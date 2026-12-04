@@ -610,6 +610,7 @@ REGISTER_EXECUTOR_BY_TWO_TEMPS(
 REGISTER_ALG_ATTRS(
     AicpuAllGatherSequenceMeshConcurNHR, topo.maxTopoLevelNum = TOPO_LEVEL_NUM_2;
     topo.minTopoLevelNum = TOPO_LEVEL_NUM_2; topo.supportLevel0Topos = LEVEL0_TOPO_MESH_1D;
+    op.isSupportSymmetricMemory = true;
     op.opCustomCheck = [](const OpParam& opParam, const TopoInfoWithNetLayerDetails* topo) -> bool {
         u64 totalSize = opParam.DataDes.count * DATATYPE_SIZE_TABLE[opParam.DataDes.dataType] * topo->userRankSize;
         return totalSize > 4ULL * 1024 * 1024 * 1024;

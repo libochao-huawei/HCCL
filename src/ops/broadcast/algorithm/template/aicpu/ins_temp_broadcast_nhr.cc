@@ -51,16 +51,19 @@ std::vector<CostModelParam> InsTempBroadcastNHR::CalcCostCoeff(CalcCostCoeffPara
     bool isPodForCost = param.rankSize > 64 && param.isPod;
     CostModelManager::Global()->CalcNHRParams(
         param.dataRatio * TWO_PHASE_DATA_FACTOR / param.rankSize, netType, portNum, param.rankSize, A, isPodForCost);
+    float savedB = 0.0f;
     if (param.inputBuffer != param.scratchBuffer) {
         // 原selector: CalcLocalCopyParams(param.n) 即全量数据的本地拷贝（root拷入、非root拷出，平均1份全量）
         CostModelManager::Global()->CalcLocalCopyParams(param.dataRatio, EngineType::AICPU, B);
+        // 对称零拷贝 root PreCopy 与非 root PostCopy 均被直读/直写 user 窗口替代，整份全免
+        savedB = B;
     }
     CostModelManager::Global()->CalcLatencyParams(kernelNum, EngineType::AICPU, C);
     // nhr实测和理论估计相差较大，先用经验值
     D = 1e-6 * taskNum;
     std::vector<CostModelParam> params;
-    params.push_back({A, B, C, D});
-    HCCL_DEBUG("[%s] CalcCostCoeff A=%f B=%f C=%f D=%f.", __func__, A, B, C, D);
+    params.push_back({A, B, C, D, 0.0f, savedB});
+    HCCL_DEBUG("[%s] CalcCostCoeff A=%f B=%f savedB=%f C=%f D=%f.", __func__, A, B, savedB, C, D);
     return params;
 }
 

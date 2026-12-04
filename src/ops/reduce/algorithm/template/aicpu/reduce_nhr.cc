@@ -30,14 +30,21 @@ std::vector<CostModelParam> ReduceNHR::CalcCostCoeff(CalcCostCoeffParam param)
     float D = 0.0f;
 
     CostModelManager::Global()->CalcNHRParams(param.dataRatio * 2, netType, portNum, param.rankSize, A, param.isPod);
+    float savedB = 0.0f;
     if (param.inputBuffer != param.scratchBuffer) {
         CostModelManager::Global()->CalcLocalCopyParams(param.dataRatio * param.rankSize * 2, EngineType::AICPU, B);
+        // 非对称 root: PreCopy(input→CCL) + PostCopy(CCL→userOut) = 2 份全量;
+        // 对称 root 工作区改到 userOut, PostCopy 整段免, 仅保留 PreCopy 1 份全量。
+        // ReduceNHR 被 AicpuReduceConcurMeshNHR 复用时, savedB 由 cost model 的算法白名单清零。
+        float retainedB = 0.0f;
+        CostModelManager::Global()->CalcLocalCopyParams(param.dataRatio * param.rankSize, EngineType::AICPU, retainedB);
+        savedB = B - retainedB;
     }
     C = 4e-6 * kernelNum;
     D = 1e-6 * taskNum;
     std::vector<CostModelParam> params;
-    params.push_back({A, B, C, D});
-    HCCL_DEBUG("[%s] CalcCostCoeff A=%f B=%f C=%f D=%f.", __func__, A, B, C, D);
+    params.push_back({A, B, C, D, 0.0f, savedB});
+    HCCL_DEBUG("[%s] CalcCostCoeff A=%f B=%f savedB=%f C=%f D=%f.", __func__, A, B, savedB, C, D);
     return params;
 }
 

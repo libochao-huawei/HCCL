@@ -8,6 +8,8 @@
  * See LICENSE in the root of the software repository for the full text of the License.
  */
 
+#include <algorithm>
+
 #include "ins_temp_reduce_scatter_v_mesh_1D_meshchunk.h"
 #include "cost_model.h"
 
@@ -22,9 +24,33 @@ InsTempReduceScatterVMesh1DMeshChunk::~InsTempReduceScatterVMesh1DMeshChunk() {}
 
 std::vector<CostModelParam> InsTempReduceScatterVMesh1DMeshChunk::CalcCostCoeff(CalcCostCoeffParam param)
 {
-    // 算法由算子入口切换选中（ReduceScatterVOutPlaceCommon），不参与 cost 竞争
-    (void)param;
-    return {};
+    // A: 与 SoleMesh 同口径(每链路搬运最大切片, dataRatio=1.0);
+    // B: 非对称为打底 + PostCopy 共 2 份拷贝, 其余 (R-1) 份规约并入远端写; 对称直写省 PostCopy, savedB 记 1 份;
+    // C: 等效展开次数 KN = (2R+3) + 9*(R-2) = 11R-15(固定段 + 步间双屏障按 18us/对折算, 8 卡/128MB 实机标定),
+    //    勿按字面 kernel 语义"修正"
+    int portNum = param.portNum[0];
+    int kernelNum = std::max(1, 11 * static_cast<int>(param.rankSize) - 15);
+    int taskNum
+        = CostModelManager::CalcTransTaskNum(param.rankSize) + CostModelManager::CalcSyncTaskNum(param.rankSize) * 2;
+    float A = 0.0f;
+    float B = 0.0f;
+    float C = 0.0f;
+    float D = 0.0f;
+
+    CostModelManager::Global()->CalcMeshParam(param.dataRatio, param.netType, portNum, param.rankSize, A, param.isPod);
+    float savedB = 0.0f;
+    float copyB = 0.0f;
+    if (param.inputBuffer != param.scratchBuffer) {
+        CostModelManager::Global()->CalcLocalCopyParams(param.dataRatio, EngineType::AICPU, copyB);
+    }
+    B = 2.0f * copyB;
+    savedB = copyB;
+    CostModelManager::Global()->CalcLatencyParams(kernelNum, EngineType::AICPU, C);
+    CostModelManager::Global()->CalcLaunchParams(taskNum, EngineType::AICPU, D);
+
+    std::vector<CostModelParam> params;
+    params.push_back({A, B, C, D, 0.0f, savedB});
+    return params;
 }
 
 HcclResult InsTempReduceScatterVMesh1DMeshChunk::CalcRes(

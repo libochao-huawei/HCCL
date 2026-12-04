@@ -39,16 +39,21 @@ std::vector<CostModelParam> InsTempAllReduceMesh1DTwoShotMeshChunk::CalcCostCoef
 
     CostModelManager::Global()->CalcMeshParam(
         2 * param.dataRatio, param.netType, portNum, param.rankSize, A, param.isPod);
+    // 对称零拷贝: RS 直写对端 input 窗口、AG 直读对端 output 窗口, PreCopy 与 AG 自槽搬移全免;
+    // 保留的 mySlice 落位拷贝(input→output)量恰为 B 未建模的另一半, 扣减 B 整份
+    float savedB = 0.0f;
     if (param.inputBuffer != param.scratchBuffer) {
         CostModelManager::Global()->CalcLocalCopyParams(param.dataRatio, EngineType::AICPU, B);
+        savedB = B;
     }
     CostModelManager::Global()->CalcLatencyParams(kernelNum, EngineType::AICPU, C);
     CostModelManager::Global()->CalcLaunchParams(taskNum, EngineType::AICPU, D);
 
     std::vector<CostModelParam> params;
-    params.push_back({A, B, C, D});
+    params.push_back({A, B, C, D, 0.0f, savedB});
     HCCL_DEBUG(
-        "[InsTempAllReduceMesh1DTwoShotMeshChunk][%s][CalcCostCoeff] A=%f B=%f C=%f D=%f.", __func__, A, B, C, D);
+        "[InsTempAllReduceMesh1DTwoShotMeshChunk][%s][CalcCostCoeff] A=%f B=%f savedB=%f C=%f D=%f.", __func__, A, B,
+        savedB, C, D);
     return params;
 }
 

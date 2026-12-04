@@ -67,14 +67,18 @@ std::vector<CostModelParam> InsTempAlltoAllVMesh1D::CalcCostCoeff(CalcCostCoeffP
     }
     // AICPU模板使用hcclBuff做中转，input->hcclBuff(PreCopy)和hcclBuff->output(PostCopy)都需要local copy
     // 但inputBuffer(INPUT) != scratchBuffer(HCCL_BUFFER)，且outputBuffer(OUTPUT) != scratchBuffer(HCCL_BUFFER)
+    float savedB = 0.0f;
     if (param.inputBuffer != param.scratchBuffer) {
         CostModelManager::Global()->CalcLocalCopyParams(param.dataRatio, EngineType::AICPU, B);
+        // 对称零拷贝直写/直读对端 user 窗口，仅剩本 rank 自发自收拷贝，省掉 1-1/rankSize 份
+        CostModelManager::Global()->CalcLocalCopyParams(
+            param.dataRatio * (1.0f - 1.0f / static_cast<float>(param.rankSize)), EngineType::AICPU, savedB);
     }
     CostModelManager::Global()->CalcLatencyParams(kernelNum, EngineType::AICPU, C);
     CostModelManager::Global()->CalcLaunchParams(taskNum, EngineType::AICPU, D);
 
     std::vector<CostModelParam> params;
-    params.push_back({A, B, C, D});
+    params.push_back({A, B, C, D, 0.0f, savedB});
     return params;
 }
 

@@ -237,6 +237,9 @@ Selector(HcclComm comm, OpParam& param, std::unique_ptr<TopoInfoWithNetLayerDeta
     // 算法选择，选择完后顺便param.algTag设置了，资源的保存是以算子+算法为单位
     HcclResult selectRet = HCCL_SUCCESS;
     if (!useNdaSelector && ((topoInfo->level0Topo == Level0Shape::MESH_1D) || AutoSelectorBase::IsDevType960())) {
+        if (topoInfo->level0PcieMix || !IsOpSymMemAllowed(param, topoInfo.get())) {
+            param.supportSymmetricMemory = false;
+        }
         selectRet = SelectorEngine::Global()->Run(comm, param, topoInfo.get(), algName);
     } else {
         std::shared_ptr<ExecuteSelector> collAlgSelector = std::make_shared<ExecuteSelector>(ExecuteSelector());
@@ -5433,8 +5436,6 @@ bool IsBarrierHostDpu(HcclComm comm)
     return false;
 }
 
-// 对称内存门禁的纯逻辑函数（IsReduceOpSymMemAllowed / IsReduceOpSymMemDeterministic /
-// NeedSymMemInputSide / IsSymMemWindowValid）拆分至 sym_mem_gate.cc，便于 UT 以最小闭包编入。
 // 上游 Concurrent AR/RS、RSV/Scatter 及 UBX/AIV 白名单已同步至 sym_mem_gate.cc。
 
 // 对端取址要求「通信域 rank 能换算成 LSA WorldTeam memberId」：host 按
@@ -5561,7 +5562,8 @@ static bool IsUbxAicpuTsSymAlg(const OpParam& param, const TopoInfoWithNetLayerD
             if (!twoLevelMeshNhrOmni && !concurrent) {
                 return false;
             }
-            // 与入口一致：UBX concurrent 拓扑（np<=4 单级且 mesh 数 == clos 数）下 <4MB 小数据仍走非对称
+            // 入口已按版本+OPBASE 无条件探测: UBX concurrent 拓扑(np<=4 单级且 mesh 数 == clos 数)
+            // <4MB 小数据仍走非对称的阈值仅由本白名单在执行期生效
             bool ubxConcurrentTopo = false;
             if ((topoInfo->userRankSize <= UBX_CONCURRENT_MAX_RANK_SIZE) && singleLevel) {
                 (void)AutoSelectorBase::CheckMeshNumEqualToClosNum(topoInfo, ubxConcurrentTopo);
@@ -5654,36 +5656,8 @@ HcclResult RefreshSymmetricMemory(OpParam& param, const TopoInfoWithNetLayerDeta
     const bool symMemAllowedDayu
         = isDayu && param.engine == CommEngine::COMM_ENGINE_AICPU_TS && topoInfo->topoLevelNums == TOPO_LEVEL_NUM_1;
     bool symMemAllowed = hcommVersion >= CANN_VERSION(9, 1, 0) && param.opMode == OpMode::OPBASE
-                         && (symMemAllowedUBX || symMemAllowedServer || symMemAllowedDayu);
-    if (symMemAllowed) {
-        switch (param.opType) {
-            case HcclCMDType::HCCL_CMD_ALLGATHER_V:
-                symMemAllowed = std::string(param.algName) == "AicpuAllGatherVSoleMesh";
-                break;
-            case HcclCMDType::HCCL_CMD_ALLGATHER:
-            case HcclCMDType::HCCL_CMD_BROADCAST:
-            case HcclCMDType::HCCL_CMD_ALLTOALL:
-            case HcclCMDType::HCCL_CMD_ALLTOALLVC:
-            case HcclCMDType::HCCL_CMD_SCATTER:
-                break;
-            case HcclCMDType::HCCL_CMD_ALLREDUCE:
-                symMemAllowed = IsReduceOpSymMemAllowed(param)
-                                && IsReduceOpSymMemDeterministic(param.algName, topoInfo, param.opType);
-                break;
-            case HcclCMDType::HCCL_CMD_REDUCE_SCATTER:
-            case HcclCMDType::HCCL_CMD_REDUCE_SCATTER_V:
-                symMemAllowed = IsReduceOpSymMemAllowed(param) && param.inputPtr != param.outputPtr
-                                && IsReduceOpSymMemDeterministic(param.algName, topoInfo, param.opType);
-                break;
-            case HcclCMDType::HCCL_CMD_REDUCE:
-                symMemAllowed = IsReduceOpSymMemAllowed(param)
-                                && IsReduceOpSymMemDeterministic(param.algName, topoInfo, param.opType);
-                break;
-            default:
-                symMemAllowed = false;
-                break;
-        }
-    }
+                         && (symMemAllowedUBX || symMemAllowedServer || symMemAllowedDayu)
+                         && IsOpSymMemAllowed(param, topoInfo);
     if (symMemAllowed && symMemAllowedDayu && !IsDayuSymMemAllowedOp(param.opType)) {
         symMemAllowed = false;
     }
@@ -5707,6 +5681,10 @@ HcclResult RefreshSymmetricMemory(OpParam& param, const TopoInfoWithNetLayerDeta
 
 void CheckAndSetSymmetricMemory(OpParam& param)
 {
+    // 注意: 本函数与 RefreshSymmetricMemory 均无 960 的显式设备门禁。当前 960 不提供对称窗口,
+    // HcclCommSymWinGet 探测恒失败, supportSymmetricMemory 保持 false, Selector 之后的 cost model
+    // 也就不会按 savedB 扣减; 若后续 hcomm 在 960 上支持窗口, 需同步补设备门禁/白名单,
+    // 否则 UBX 上已注册的算法会在选路期被误扣 savedB。
     param.symMemChecked = true;
     // 仅 AIV 的 AG/RS/A2A 在 inplace 下不支持对称内存：直接不置 supportSymmetricMemory，kernel 自动回退非对称路径
     if (IsSymMemInplaceOverlap(param)) {

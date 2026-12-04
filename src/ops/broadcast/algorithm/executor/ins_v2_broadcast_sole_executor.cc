@@ -336,7 +336,7 @@ HcclResult InsV2BroadcastSoleExecutor<AlgTopoMatch, InsAlgTemplate>::FastLaunch(
 REGISTER_ALG_ATTRS(
     AicpuBroadcastSoleMeshTwoShot, topo.supportLevel0Topos = LEVEL0_TOPO_MESH_1D | LEVEL0_TOPO_MESH_1D_CLOS;
     topo.isSupportLevel0PcieMix = true; topo.requireAllMeshConnected = true; topo.maxTopoLevelNum = 1;
-    topo.topoPrecondCheck = [](const TopoInfoWithNetLayerDetails* topo) -> bool {
+    op.isSupportSymmetricMemory = true; topo.topoPrecondCheck = [](const TopoInfoWithNetLayerDetails* topo) -> bool {
         return topo->level0Topo != Level0Shape::MESH_1D_CLOS
                || AutoSelectorBase::IsLayerAllConnetedWithTopo(topo, 0, CommTopo::COMM_TOPO_1DMESH);
     };);
@@ -345,7 +345,7 @@ REGISTER_EXEC_V2(
     InsTempBroadcastMesh1DTwoShot);
 REGISTER_ALG_ATTRS(
     AicpuBroadcastSoleNHR, topo.isSupportLevel1Nhr = true;
-    topo.supportLevel0Topos = LEVEL0_TOPO_MESH_1D | LEVEL0_TOPO_MESH_1D_CLOS;
+    topo.supportLevel0Topos = LEVEL0_TOPO_MESH_1D | LEVEL0_TOPO_MESH_1D_CLOS; op.isSupportSymmetricMemory = true;
     topo.topoPrecondCheck = [](const TopoInfoWithNetLayerDetails* topo) -> bool {
         if (topo->level0Topo != Level0Shape::MESH_1D_CLOS) {
             return true;

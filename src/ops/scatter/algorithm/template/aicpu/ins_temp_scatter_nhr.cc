@@ -59,11 +59,23 @@ std::vector<CostModelParam> InsTempScatterNHR::CalcCostCoeff(CalcCostCoeffParam 
         CostModelManager::Global()->CalcLocalCopyParams(param.dataRatio, EngineType::AICPU, postCopyB);
     }
     B = preCopyB + postCopyB;
+    // 对称零拷贝(仅 write 模式): root PreCopy 由铺开 R 份缩为自槽 1 份(其余发送源直读 userIn);
+    // INPUT→OUTPUT 落点层各 rank 末跳直写 userOut, 再省 PostCopy 1 份;
+    // HCCL→OUTPUT 中转出段 root 仍需自槽 CCL→userOut 落位 1 份, 关键路径不变, 不扣减
+    float savedB = 0.0f;
+    if (param.inputBuffer != BufferType::HCCL_BUFFER) {
+        float selfCopyB = 0.0f;
+        CostModelManager::Global()->CalcLocalCopyParams(param.dataRatio, EngineType::AICPU, selfCopyB);
+        savedB = preCopyB - selfCopyB;
+        if (param.outputBuffer != BufferType::HCCL_BUFFER) {
+            savedB += postCopyB;
+        }
+    }
     CostModelManager::Global()->CalcLatencyParams(kernelNum, EngineType::AICPU, C);
     CostModelManager::Global()->CalcLaunchParams(taskNum, EngineType::AICPU, D);
 
     std::vector<CostModelParam> params;
-    params.push_back({A, B, C, D});
+    params.push_back({A, B, C, D, 0.0f, savedB});
     return params;
 }
 

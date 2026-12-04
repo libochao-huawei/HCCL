@@ -41,14 +41,18 @@ std::vector<CostModelParam> InsTempAllGatherNHR::CalcCostCoeff(CalcCostCoeffPara
     float C = 0.0f;
     float D = 0.0f;
     CostModelManager::Global()->CalcNHRParams(param.dataRatio, param.netType, portNum, param.rankSize, A, param.isPod);
+    // 对称零拷贝：input=OUTPUT 段数据已落位 user output(对端直读)，pre-copy 整段省；
+    // input=INPUT 段 pre-copy 变为同体积的 userin->userout 落位，净节省为 0
+    float savedB = 0.0f;
     if (param.inputBuffer != param.scratchBuffer) {
         CostModelManager::Global()->CalcLocalCopyParams(param.dataRatio, EngineType::AICPU, B);
+        savedB = (param.inputBuffer == BufferType::OUTPUT) ? B : 0.0f;
     }
 
     CostModelManager::Global()->CalcLatencyParams(kernelNum, EngineType::AICPU, C);
     D = 1.2e-6f * taskNum;
     std::vector<CostModelParam> params;
-    params.push_back({A, B, C, D});
+    params.push_back({A, B, C, D, 0.0f, savedB});
     return params;
 }
 

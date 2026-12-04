@@ -48,8 +48,14 @@ std::vector<CostModelParam> InsTempAllReduceNHR::CalcCostCoeff(CalcCostCoeffPara
     float D = 0.0f;
 
     CostModelManager::Global()->CalcNHRParams(param.dataRatio * 2, netType, portNum, param.rankSize, A, param.isPod);
+    float savedB = 0.0f;
     if (param.inputBuffer != param.scratchBuffer) {
         CostModelManager::Global()->CalcLocalCopyParams(param.dataRatio * param.rankSize * 2, EngineType::AICPU, B);
+        // 对称零拷贝: RS 直写对端 input 窗口、AG 直读对端 output 窗口, PreCopy/PostCopy 整段免,
+        // 仅保留 RS 后 mySlice 的 input→output 落位拷贝(dataRatio 一份)
+        float retainedB = 0.0f;
+        CostModelManager::Global()->CalcLocalCopyParams(param.dataRatio, EngineType::AICPU, retainedB);
+        savedB = B - retainedB;
     } else {
         B = 0.0f;
     }
@@ -57,8 +63,8 @@ std::vector<CostModelParam> InsTempAllReduceNHR::CalcCostCoeff(CalcCostCoeffPara
     C = 4e-6 * kernelNum;
     D = 1e-6 * taskNum;
     std::vector<CostModelParam> params;
-    params.push_back({A, B, C, D});
-    HCCL_DEBUG("[%s] CalcCostCoeff A=%f B=%f C=%f D=%f.", __func__, A, B, C, D);
+    params.push_back({A, B, C, D, 0.0f, savedB});
+    HCCL_DEBUG("[%s] CalcCostCoeff A=%f B=%f savedB=%f C=%f D=%f.", __func__, A, B, savedB, C, D);
     return params;
 }
 

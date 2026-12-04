@@ -351,7 +351,7 @@ REGISTER_ALG_ATTRS(
 REGISTER_EXEC_V2(HcclCMDType::HCCL_CMD_REDUCE, AicpuReduceSoleNHR, ReduceSoleExecutor, TopoMatchOneLevel, ReduceNHR);
 REGISTER_ALG_ATTRS(
     AicpuReduceSoleNHR, topo.supportLevel0Topos = LEVEL0_TOPO_MESH_1D | LEVEL0_TOPO_CLOS | LEVEL0_TOPO_MESH_1D_CLOS;
-    topo.isSupportLevel1Nhr = true; op.isSupportProd = false;
+    topo.isSupportLevel1Nhr = true; op.isSupportProd = false; op.isSupportSymmetricMemory = true;
     op.unsupportedDataTypes
     = {HcclDataType::HCCL_DATA_TYPE_INT64, HcclDataType::HCCL_DATA_TYPE_UINT64, HcclDataType::HCCL_DATA_TYPE_FP64};
     // 硬前提(强制指定/tuner均不可绕过): MESH_1D_CLOS 非全互连形态;

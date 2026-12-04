@@ -66,6 +66,10 @@ struct CostModelParam {
     // AICPU 规约总量折算为 dataSize 的份数(字节口径, 与 dtype 无关): 规约总字节 = reduceCopies×dataSize;
     // 64bit/PROD 时由框架 per-call 按 count×1.2ns 折算进 B。存量 {A,B,C,D} 聚合初始化自动补 0
     float reduceCopies = 0.0f;
+    // 对称零拷贝能省掉的本地拷贝项(B 的子集, 秒/字节口径): 由各模板按其 sym 执行路径声明, B 恒按
+    // 非对称口径计算; 每次调用算 cost 时本次窗口有效则用 max(B-savedB, 0)。仅消费对称内存的算法
+    // 保留非零值(cost model 构建时白名单外清零), 存量 {A,B,C,D} 聚合初始化自动补 0
+    float savedB = 0.0f;
 };
 
 // host 内联标量规约实测斜率(1.2ns/count, fp64 1GB 0.162s / 128M count); 64bit/PROD 的 LocalReduce 走该路径

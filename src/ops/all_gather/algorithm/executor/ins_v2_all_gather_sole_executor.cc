@@ -379,8 +379,9 @@ REGISTER_EXEC_V2(
     HcclCMDType::HCCL_CMD_ALLGATHER, AicpuAllGatherSoleMesh, InsV2AllGatherSoleExecutor, TopoMatchOneLevel,
     InsTempAllGatherMesh1D);
 REGISTER_ALG_ATTRS(
-    AicpuAllGatherSoleMesh, topo.isSupportLevel0PcieMix = true; topo.requireAllMeshConnected = true;
-    topo.maxTopoLevelNum = 1; topo.supportLevel0Topos = LEVEL0_TOPO_MESH_1D | LEVEL0_TOPO_MESH_1D_CLOS;
+    AicpuAllGatherSoleMesh, op.isSupportSymmetricMemory = true; topo.isSupportLevel0PcieMix = true;
+    topo.requireAllMeshConnected = true; topo.maxTopoLevelNum = 1;
+    topo.supportLevel0Topos = LEVEL0_TOPO_MESH_1D | LEVEL0_TOPO_MESH_1D_CLOS;
     topo.topoPrecondCheck = [](const TopoInfoWithNetLayerDetails* topo) -> bool {
         if (topo->level0Topo == Level0Shape::MESH_1D_CLOS) {
             if (topo->level0PcieMix) {
@@ -397,14 +398,14 @@ REGISTER_ALG_ATTRS(
 REGISTER_EXEC_V2(
     HcclCMDType::HCCL_CMD_ALLGATHER, AicpuAllGatherSoleMeshConcur, InsV2AllGatherSoleExecutor, TopoMatchOneLevel,
     InsTempAllGatherMesh1D1DZAxisDetour);
-REGISTER_ALG_ATTRS(AicpuAllGatherSoleMeshConcur, topo.maxTopoLevelNum = 1;
+REGISTER_ALG_ATTRS(AicpuAllGatherSoleMeshConcur, op.isSupportSymmetricMemory = true; topo.maxTopoLevelNum = 1;
                    topo.supportLevel0Topos = LEVEL0_TOPO_MESH_1D);
 
 REGISTER_EXEC_V2(
     HcclCMDType::HCCL_CMD_ALLGATHER, AicpuAllGatherSoleNHR, InsV2AllGatherSoleExecutor, TopoMatchOneLevel,
     InsTempAllGatherNHR);
 REGISTER_ALG_ATTRS(
-    AicpuAllGatherSoleNHR, topo.isSupportLevel1Nhr = true;
+    AicpuAllGatherSoleNHR, op.isSupportSymmetricMemory = true; topo.isSupportLevel1Nhr = true;
     topo.supportLevel0Topos = LEVEL0_TOPO_MESH_1D | LEVEL0_TOPO_MESH_1D_CLOS;
     // 规避: 2 server 16P MESH_1D 总数据量 32~64MB(per-rank 2~4MB)区段 costmodel 对 SoleNHR 估值偏低导致误选,
     // 先在该区段排除该算法, 待 costmodel 对应区段系数修正后移除

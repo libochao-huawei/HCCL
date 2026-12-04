@@ -92,8 +92,13 @@ ReduceParallelExecutor<AlgTopoMatch, AlgTemplate0, AlgTemplate1, AlgTemplate2, A
         static_cast<int>(netTypeLevel1), ratio);
     const AlgAttrs* ccuAttrs = ResolveProbeAlgAttrs(algName);
     bool isCcuSched = (ccuAttrs != nullptr && ccuAttrs->engine == OpExecuteConfig::CCU_SCHED);
+    // 只有显式注册消费对称内存的 AICPU Reduce 并行算法才做终局回拷的 B 补全/savedB 声明；
+    // CCU/MultiJetty 等未注册算法保持原系数，避免改到非对称路径的既有标定。
+    const bool symCostEligible = ccuAttrs != nullptr && ccuAttrs->op.isSupportSymmetricMemory;
+    const BufferType finalOutBuff = symCostEligible ? BufferType::HCCL_BUFFER : BufferType::OUTPUT;
     std::vector<CostModelParam> params = [rankSize, rankSizeLevel0, rankSizeLevel1, portNumLevel0, portNumLevel1,
-                                          netTypeLevel0, netTypeLevel1, ratio, isPod, isCcuSched] {
+                                          netTypeLevel0, netTypeLevel1, ratio, isPod, isCcuSched, symCostEligible,
+                                          finalOutBuff] {
         std::vector<CostModelParam> v;
         auto p0 = AlgTemplate0::CalcCostCoeff(CalcCostCoeffParam{
             rankSizeLevel0, ratio / rankSizeLevel0, netTypeLevel0, BufferType::INPUT, BufferType::HCCL_BUFFER,
@@ -114,10 +119,10 @@ ReduceParallelExecutor<AlgTopoMatch, AlgTemplate0, AlgTemplate1, AlgTemplate2, A
             rankSizeLevel1, ratio / rankSize, netTypeLevel1, BufferType::HCCL_BUFFER, BufferType::HCCL_BUFFER,
             BufferType::HCCL_BUFFER, portNumLevel1, isPod});
         auto p6 = AlgTemplate2::CalcCostCoeff(CalcCostCoeffParam{
-            rankSizeLevel0, ratio / rankSizeLevel0, netTypeLevel0, BufferType::HCCL_BUFFER, BufferType::OUTPUT,
+            rankSizeLevel0, ratio / rankSizeLevel0, netTypeLevel0, BufferType::HCCL_BUFFER, finalOutBuff,
             BufferType::HCCL_BUFFER, portNumLevel0, isPod});
         auto p7 = AlgTemplate3::CalcCostCoeff(CalcCostCoeffParam{
-            rankSizeLevel1, (1 - ratio) / rankSizeLevel1, netTypeLevel1, BufferType::HCCL_BUFFER, BufferType::OUTPUT,
+            rankSizeLevel1, (1 - ratio) / rankSizeLevel1, netTypeLevel1, BufferType::HCCL_BUFFER, finalOutBuff,
             BufferType::HCCL_BUFFER, portNumLevel1, isPod});
         if (p0.empty() || p1.empty() || p2.empty() || p3.empty() || p4.empty() || p5.empty() || p6.empty()
             || p7.empty()) {
@@ -126,6 +131,31 @@ ReduceParallelExecutor<AlgTopoMatch, AlgTemplate0, AlgTemplate1, AlgTemplate2, A
                 "p6=%zu p7=%zu).",
                 p0.size(), p1.size(), p2.size(), p3.size(), p4.size(), p5.size(), p6.size(), p7.size());
             return v;
+        }
+        if (symCostEligible) {
+            // Reduce 只注册 output 对称窗口(NeedSymMemInputSide=false)，RS/中间 AG 段不能 input 直写；
+            // PR 在共享 RS/AG 模板里声明的 savedB 对 Reduce 不成立，统一清零，仅终局 root 回拷可省。
+            for (auto* vec : {&p0, &p1, &p2, &p3, &p4, &p5}) {
+                for (auto& p : *vec) {
+                    p.savedB = 0.0f;
+                }
+            }
+            // 非对称终局 AG 结束后, executor 在 root 上统一做一次全量 CCL→userOut 回拷
+            // (见 OrchestrateLoop 结尾的 LocalCopy); 模板系数原先只用 p6 的 output=OUTPUT 代理了
+            // 部分量, 这里改回 CCL 输出后按 1 份全量补 B。对称路径由 rootOutputWritten_ 跳过该回拷,
+            // 同量记 savedB。
+            // 依赖 GetAlgNetMeta 的 groupSizes={2,2,2,2}/intraGroupMode=MAX: p6/p7 同属第 4 组,
+            // 两段各加一次等价于 MAX 后只加一次; 调整 group 配置时必须同步维护这里。
+            // 仅对注册了 sym 的算法生效: MultiJetty/CCU 等未注册变体沿用旧标定保持冻结(运行时同样
+            // 有该回拷, 是否补正需另行评估)。
+            float finalCopyB = 0.0f;
+            CostModelManager::Global()->CalcLocalCopyParams(1.0f, EngineType::AICPU, finalCopyB);
+            for (auto* vec : {&p6, &p7}) {
+                for (auto& p : *vec) {
+                    p.B += finalCopyB;
+                    p.savedB = finalCopyB;
+                }
+            }
         }
         v.insert(v.end(), p0.begin(), p0.end());
         v.insert(v.end(), p1.begin(), p1.end());
@@ -1098,7 +1128,7 @@ REGISTER_ALG_ATTRS(
     AicpuReduceParallelMeshNHR, topo.minTopoLevelNum = TOPO_LEVEL_NUM_1; topo.maxTopoLevelNum = TOPO_LEVEL_NUM_2;
     topo.supportLevel0Topos = LEVEL0_TOPO_MESH_1D | LEVEL0_TOPO_MESH_1D_CLOS; topo.isSupportLevel0PcieMix = true;
     op.unsupportedDataTypes = UNSUPPORTED_64BIT; op.isSupportInplace = true; op.isSupportProd = false;
-    topo.topoPrecondCheck = [](const TopoInfoWithNetLayerDetails* topo) -> bool {
+    op.isSupportSymmetricMemory = true; topo.topoPrecondCheck = [](const TopoInfoWithNetLayerDetails* topo) -> bool {
         if (topo->level0Topo == Level0Shape::MESH_1D_CLOS) {
             return topo->level0PcieMix
                    && !AutoSelectorBase::IsLayerAllConnetedWithTopo(topo, 0, CommTopo::COMM_TOPO_1DMESH);
@@ -1120,7 +1150,7 @@ REGISTER_EXECUTOR_BY_FOUR_TEMPS(
 REGISTER_ALG_ATTRS(
     AicpuReduceParallelNHRNHR, topo.minTopoLevelNum = TOPO_LEVEL_NUM_2; topo.maxTopoLevelNum = TOPO_LEVEL_NUM_3;
     topo.supportLevel0Topos = LEVEL0_TOPO_MESH_1D | LEVEL0_TOPO_MESH_1D_CLOS; op.isSupportProd = false;
-    op.unsupportedDataTypes = UNSUPPORTED_64BIT; op.isSupportInplace = true;
+    op.unsupportedDataTypes = UNSUPPORTED_64BIT; op.isSupportInplace = true; op.isSupportSymmetricMemory = true;
     topo.topoPrecondCheck = [](const TopoInfoWithNetLayerDetails* topo) -> bool {
         if (topo->topoLevelNums == TOPO_LEVEL_NUM_3) {
             return topo->topLevelUboe && (topo->level0Symmetric && topo->level1Symmetric)

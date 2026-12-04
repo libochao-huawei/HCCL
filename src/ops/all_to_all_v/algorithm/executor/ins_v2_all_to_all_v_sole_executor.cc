@@ -579,7 +579,8 @@ REGISTER_EXEC_V2(
     InsTempAlltoAllVMesh1D);
 REGISTER_ALG_ATTRS(
     AicpuAllToAllSoleMesh, topo.supportLevel0Topos = LEVEL0_TOPO_MESH_1D | LEVEL0_TOPO_MESH_1D_CLOS | LEVEL0_TOPO_CLOS;
-    topo.isSupportLevel0PcieMix = true; topo.topoPrecondCheck = [](const TopoInfoWithNetLayerDetails* t) -> bool {
+    op.isSupportSymmetricMemory = true; topo.isSupportLevel0PcieMix = true;
+    topo.topoPrecondCheck = [](const TopoInfoWithNetLayerDetails* t) -> bool {
         if (t->level0Topo == Level0Shape::MESH_1D_CLOS) {
             return t->level0PcieMix;
         }
@@ -588,7 +589,7 @@ REGISTER_ALG_ATTRS(
 REGISTER_EXEC_V2(
     HcclCMDType::HCCL_CMD_ALLTOALL, AicpuAllToAllSoleMeshSingleChannel, InsV2AlltoAllVSoleExecutor, TopoMatchOneLevel,
     InsTempAlltoAllVMesh1D);
-REGISTER_ALG_ATTRS(AicpuAllToAllSoleMeshSingleChannel,
+REGISTER_ALG_ATTRS(AicpuAllToAllSoleMeshSingleChannel, op.isSupportSymmetricMemory = true;
                    topo.supportLevel0Topos = LEVEL0_TOPO_MESH_1D | LEVEL0_TOPO_CLOS;);
 REGISTER_EXEC_V2(
     HcclCMDType::HCCL_CMD_ALLTOALLV, AicpuAllToAllVSoleMesh, InsV2AlltoAllVSoleExecutor, TopoMatchOneLevel,
@@ -621,8 +622,8 @@ REGISTER_ALG_ATTRS(AicpuAllToAllVCSoleMeshMultiJetty, topo.supportLevel0Topos = 
 REGISTER_EXEC_V2(
     HcclCMDType::HCCL_CMD_ALLTOALLVC, AicpuAllToAllVCSoleMesh, InsV2AlltoAllVSoleExecutor, TopoMatchOneLevel,
     InsTempAlltoAllVMesh1D);
-REGISTER_ALG_ATTRS(AicpuAllToAllVCSoleMesh, topo.supportLevel0Topos = LEVEL0_TOPO_ANY;
-                   topo.isSupportLevel0PcieMix = true;);
+REGISTER_ALG_ATTRS(AicpuAllToAllVCSoleMesh, op.isSupportSymmetricMemory = true;
+                   topo.supportLevel0Topos = LEVEL0_TOPO_ANY; topo.isSupportLevel0PcieMix = true;);
 
 REGISTER_EXEC_V2(
     HcclCMDType::HCCL_CMD_ALLTOALL, AicpuAllToAllSolePairwise, InsV2AlltoAllVSoleExecutor, TopoMatchOneLevel,

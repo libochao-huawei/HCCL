@@ -865,6 +865,9 @@ HcclResult AlltoAllVOutPlaceCommon(
 
     CHK_RET(HcclGetOpExpansionMode(comm, param));
 
+    // 探测结果提前带入：Selector 的 cost model 按本次能否零拷贝扣减 savedB；
+    // 是否生效仍由 HcclExecOp 里的 RefreshSymmetricMemory 统一判定
+    param.supportSymmetricMemory = probeParam.supportSymmetricMemory;
     CHK_RET(AlltoAllVExecDispatch(comm, param, probeParam, opMode, rankSize, useInnerOp, resPack));
     return HCCL_SUCCESS;
 }

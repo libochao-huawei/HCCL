@@ -955,7 +955,7 @@ template class BroadcastSequenceMesh1dNHRNHRExecutor<
 
 REGISTER_ALG_ATTRS(AicpuBroadcastSequenceMeshConcurNHRNHR, topo.supportLevel0Topos = LEVEL0_TOPO_MESH_1D;
                    topo.minTopoLevelNum = TOPO_LEVEL_NUM_3; topo.maxTopoLevelNum = TOPO_LEVEL_NUM_3;
-                   topo.isSupportLevel1Nhr = false;);
+                   topo.isSupportLevel1Nhr = false; op.isSupportSymmetricMemory = true;);
 REGISTER_EXEC_V2_MULTI(
     HcclCMDType::HCCL_CMD_BROADCAST, AicpuBroadcastSequenceMeshConcurNHRNHR, BroadcastSequenceMesh1dNHRNHRExecutor,
     TopoMatchThreeLevel,

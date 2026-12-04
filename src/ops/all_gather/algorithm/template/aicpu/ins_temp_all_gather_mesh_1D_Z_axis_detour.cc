@@ -80,15 +80,18 @@ std::vector<CostModelParam> InsTempAllGatherMesh1D1DZAxisDetour::CalcCostCoeff(C
     }
 
     // B: 本地拷贝，两级合计处理完整数据
-    float B = 0.0f;
+    float B1 = 0.0f; // userin->ccl
+    float B2 = 0.0f; // userin->userout
     if (param.inputBuffer != param.scratchBuffer) {
-        CostModelManager::Global()->CalcLocalCopyParams(param.dataRatio, EngineType::AICPU, B);
+        CostModelManager::Global()->CalcLocalCopyParams(param.dataRatio, EngineType::AICPU, B1);
     }
     if (param.inputBuffer != param.outputBuffer) {
-        float B2 = 0.0f;
         CostModelManager::Global()->CalcLocalCopyParams(param.dataRatio, EngineType::AICPU, B2);
-        B += B2;
     }
+    float B = B1 + B2;
+    // 对称零拷贝省掉的本地拷贝项：user 源→ccl 暂存被对端直读 user 窗口替代。input=INPUT 且
+    // output=OUTPUT 时本rank落位拷贝(B2)保留仅省 B1；其余段布局(中继/写回)整段 B 被直读直写替代
+    float savedB = (param.inputBuffer == BufferType::INPUT && param.outputBuffer == BufferType::OUTPUT) ? B1 : B;
 
     float C = 0.0f;
     float D = 0.0f;
@@ -96,10 +99,10 @@ std::vector<CostModelParam> InsTempAllGatherMesh1D1DZAxisDetour::CalcCostCoeff(C
     D = std::max(94e-6f, 0.5e-6f * taskNum);
 
     std::vector<CostModelParam> params;
-    params.push_back({A, B, C, D});
+    params.push_back({A, B, C, D, 0.0f, savedB});
     HCCL_DEBUG(
-        "[%s] CalcCostCoeff A0=%f A1=%f A=%f B=%f C=%f D=%f (level0Ratio=%f).", __func__, A0, A1, A, B, C, D,
-        level0Ratio);
+        "[%s] CalcCostCoeff A0=%f A1=%f A=%f B=%f savedB=%f C=%f D=%f (level0Ratio=%f).", __func__, A0, A1, A, B,
+        savedB, C, D, level0Ratio);
     return params;
 }
 

@@ -78,6 +78,8 @@ struct OpAttrs {
     std::set<HcclDataType> supportedDataTypes = {};
     bool isSupportInplace = true;
     bool isSupportFloatOrderPreserved = false;
+    // 数据面消费对称内存(零拷贝)的显式注册标记：cost model 构建时仅保留标记算法的 savedB 扣减资格
+    bool isSupportSymmetricMemory = false;
 
     // 定制算子过滤条件，由 costtable 每次算子调用时过滤。
     // 返回 true：保留该算法参与 cost 竞争；返回 false：过滤掉该算法。

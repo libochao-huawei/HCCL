@@ -436,6 +436,7 @@ float CostTableManager::CalcAlgCost(
 
     std::vector<float> utils(static_cast<size_t>(algoParams.count), 1.0f);
     std::vector<float> bReduces(static_cast<size_t>(algoParams.count), 0.0f);
+    bool canZeroCopy = opParam.supportSymmetricMemory;
     float cost = 0.0f;
     float totalD = 0.0f;
     u32 idx = 0;
@@ -463,7 +464,9 @@ float CostTableManager::CalcAlgCost(
             utils[idx] = util;
             // host 规约项: 64bit/PROD 时按 1.2ns×count 折算进 B 的斜率(不除 util)
             bReduces[idx] = CalcHostReduceSlope(params[idx].reduceCopies, dataTypeSize, opParam.reduceType);
-            float abCost = (params[idx].A / util + params[idx].B + bReduces[idx]) * static_cast<float>(dataSize);
+            // 对称零拷贝扣减: B 恒按非对称口径固化, 本次可零拷贝才用 max(B-savedB, 0)
+            float effB = canZeroCopy ? std::max(params[idx].B - params[idx].savedB, 0.0f) : params[idx].B;
+            float abCost = (params[idx].A / util + effB + bReduces[idx]) * static_cast<float>(dataSize);
             float segCost = abCost + params[idx].C;
             groupCost = (meta.intraGroupMode == CostAggMode::MAX) ? std::max(groupCost, segCost) : groupCost + segCost;
             totalD += params[idx].D;
@@ -473,10 +476,10 @@ float CostTableManager::CalcAlgCost(
 
     cost = std::max(cost, totalD);
     HCCL_INFO(
-        "[CalcAlgCost] algName=%s segCount=%d dataSize=%llu cost=%f totalD=%f "
+        "[CalcAlgCost] algName=%s segCount=%d dataSize=%llu cost=%f totalD=%f symZeroCopy=%d "
         "groupCount=%zu intraMode=%d interMode=%d groups=[%s].",
-        algName.c_str(), algoParams.count, dataSize, cost, totalD, groups.size(), static_cast<int>(meta.intraGroupMode),
-        static_cast<int>(meta.interGroupMode),
+        algName.c_str(), algoParams.count, dataSize, cost, totalD, static_cast<int>(canZeroCopy), groups.size(),
+        static_cast<int>(meta.intraGroupMode), static_cast<int>(meta.interGroupMode),
         [&]() {
             std::string s;
             for (auto g : groups) {
@@ -488,11 +491,14 @@ float CostTableManager::CalcAlgCost(
         }()
             .c_str());
     for (int j = 0; j < algoParams.count; ++j) {
+        float effB = canZeroCopy ? std::max(params[j].B - params[j].savedB, 0.0f) : params[j].B;
         HCCL_INFO(
-            "[CalcAlgCost]   seg[%d] A=%e B=%e Bre=%e A*ds=%e B*ds=%e C=%e D=%e util=%f segCost=%e.", j, params[j].A,
-            params[j].B, bReduces[j], params[j].A / utils[j] * static_cast<float>(dataSize),
-            (params[j].B + bReduces[j]) * static_cast<float>(dataSize), params[j].C, params[j].D, utils[j],
-            (params[j].A / utils[j] + params[j].B + bReduces[j]) * static_cast<float>(dataSize) + params[j].C);
+            "[CalcAlgCost]   seg[%d] A=%e B=%e savedB=%e effB=%e Bre=%e A*ds=%e B*ds=%e C=%e D=%e util=%f "
+            "segCost=%e.",
+            j, params[j].A, params[j].B, params[j].savedB, effB, bReduces[j],
+            params[j].A / utils[j] * static_cast<float>(dataSize), (effB + bReduces[j]) * static_cast<float>(dataSize),
+            params[j].C, params[j].D, utils[j],
+            (params[j].A / utils[j] + effB + bReduces[j]) * static_cast<float>(dataSize) + params[j].C);
     }
     return cost;
 }

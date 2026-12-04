@@ -369,17 +369,17 @@ HcclResult AllGatherVOutPlace(
         return HcclAllGatherVInner(sendBuf, sendCount, recvBuf, recvCounts, recvDispls, dataType, comm, stream);
     }
 
+    // 对称内存窗口探测须早于 Selector：cost model 按本次能否零拷贝扣减 savedB；
+    // 引擎/拓扑/白名单仍由 HcclExecOp 里的 RefreshSymmetricMemory 统一判定。
+    // CheckAndSetSymmetricMemory 依赖 hcclComm 查询对称窗口，缺省为 nullptr 时会直接探测失败。
+    param.hcclComm = comm;
+    if (hcommVersion >= CANN_VERSION(9, 1, 0) && param.opMode == OpMode::OPBASE) {
+        CheckAndSetSymmetricMemory(param);
+    }
+
     std::string algName;
     std::unique_ptr<TopoInfoWithNetLayerDetails> topoInfo = std::make_unique<TopoInfoWithNetLayerDetails>();
     CHK_RET(Selector(comm, param, topoInfo, algName));
-
-    // 与RefreshSymmetricMemory的ALLGATHER_V白名单同条件：仅SoleMesh在单级MESH_1D上有对称收益，
-    // 探测后symMemChecked置位，HcclExecOp内白名单兜底只按窗口有效性恢复，不重复探测。
-    if (hcommVersion >= CANN_VERSION(9, 1, 0) && param.opMode == OpMode::OPBASE
-        && param.engine == CommEngine::COMM_ENGINE_AICPU_TS && topoInfo->level0Topo == Level0Shape::MESH_1D
-        && !topoInfo->level0PcieMix && algName == "AicpuAllGatherVSoleMesh") {
-        CheckAndSetSymmetricMemory(param);
-    }
 
     CHK_RET(HcclExecOp(comm, param, topoInfo, algName));
     HCCL_INFO("Execute AllGatherVOutPlace success.");

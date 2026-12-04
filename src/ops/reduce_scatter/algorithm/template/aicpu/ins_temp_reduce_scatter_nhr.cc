@@ -51,8 +51,12 @@ std::vector<CostModelParam> InsTempReduceScatterNHR::CalcCostCoeff(CalcCostCoeff
     float B2 = 0.0f;
     // RS NHR: 1dpod64单server pod内CLOS无跨pod端口预留, 不做isPod端口减半(减半使A斜率高估~1.74x)
     CostModelManager::Global()->CalcNHRParams(param.dataRatio, netType, portNum, param.rankSize, A, param.isPod, false);
+    // 对称零拷贝: RS WriteReduce 直写对端 input 窗口, PreCopy(user→ccl) 整段省;
+    // PostLocalCopy(input[my]→output) 保留且本就不在 B 内(sole 口径 output==scratch)
+    float savedB = 0.0f;
     if (param.inputBuffer != param.scratchBuffer) {
         CostModelManager::Global()->CalcLocalCopyParams(param.dataRatio, EngineType::AICPU, B1);
+        savedB = B1 * (param.rankSize / 2);
     }
     if (param.outputBuffer != param.scratchBuffer) {
         CostModelManager::Global()->CalcLocalCopyParams(param.dataRatio, EngineType::AICPU, B2);
@@ -64,7 +68,7 @@ std::vector<CostModelParam> InsTempReduceScatterNHR::CalcCostCoeff(CalcCostCoeff
     D = 1e-6 * taskNum;
 
     std::vector<CostModelParam> params;
-    params.push_back({A, B, C, D});
+    params.push_back({A, B, C, D, 0.0f, savedB});
     return params;
 }
 

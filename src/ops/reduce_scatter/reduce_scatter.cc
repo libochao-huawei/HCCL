@@ -236,10 +236,10 @@ HcclResult ReduceScatterOutPlace(
         return HcclResult::HCCL_SUCCESS;
     }
 
-    constexpr u64 UBX_REDUCE_SCATTER_SYM_DATA_SIZE = 4ULL * 1024 * 1024;
-    // 输出数据量达到 4 MiB 时，在选路前查询对称窗口，供算法选择使用。
-    if (hcommVersion >= CANN_VERSION(9, 1, 0) && param.opMode == OpMode::OPBASE
-        && param.outputSize >= UBX_REDUCE_SCATTER_SYM_DATA_SIZE) {
+    // 对称窗口探测口径对齐其它入口(版本+OPBASE 即探测): Refresh 的 Server 通道无数据量阈值,
+    // 入口保留 4MiB 门槛会使小数据选路 canZeroCopy 恒 false、Refresh 补探测后执行仍开对称,
+    // savedB 进不了算法比较; UBX concurrent 拓扑的 4MiB 小数据阈值仅由 Refresh 白名单生效
+    if (hcommVersion >= CANN_VERSION(9, 1, 0) && param.opMode == OpMode::OPBASE) {
         CheckAndSetSymmetricMemory(param);
     }
     std::string algName;

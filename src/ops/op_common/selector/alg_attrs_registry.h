@@ -60,15 +60,16 @@ private:
             "algoTypes=%s, minTopoLevelNum=%d, maxTopoLevelNum=%d, "                                                 \
             "maxSupportRankSize=%u, dataTypes=%s, "                                                                  \
             "isSupportProd=%d, isSupportInplace=%d, "                                                                \
-            "isSupportFloatOrderPreserved=%d, hasTopoCustomCheck=%d, "                                               \
+            "isSupportFloatOrderPreserved=%d, isSupportSymmetricMemory=%d, "                                         \
+            "hasTopoCustomCheck=%d, "                                                                                \
             "hasOpCustomCheck=%d.",                                                                                  \
             a.name.c_str(), ::ops_hccl::HcclCMDTypeToString(a.opType).c_str(),                                       \
             ::ops_hccl::OpExecuteConfigToString(a.engine).c_str(),                                                   \
             ::ops_hccl::AlgAttrsRegistry::GetAlgAttrsSummary(a).c_str(), a.topo.minTopoLevelNum,                     \
             a.topo.maxTopoLevelNum, a.topo.maxSupportRankSize,                                                       \
             ::ops_hccl::AlgAttrsRegistry::GetDataTypesSummary(a).c_str(), a.op.isSupportProd, a.op.isSupportInplace, \
-            a.op.isSupportFloatOrderPreserved, a.topo.topoCustomCheck != nullptr ? 1 : 0,                            \
-            a.op.opCustomCheck != nullptr ? 1 : 0);                                                                  \
+            a.op.isSupportFloatOrderPreserved, a.op.isSupportSymmetricMemory,                                        \
+            a.topo.topoCustomCheck != nullptr ? 1 : 0, a.op.opCustomCheck != nullptr ? 1 : 0);                       \
         ::ops_hccl::AlgAttrsRegistry::Instance().Register(a);                                                        \
         return true;                                                                                                 \
     }()

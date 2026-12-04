@@ -172,8 +172,6 @@ HcclResult HcclReduceScatterVGraphMode(
 }
 
 namespace ops_hccl {
-// 实机分界点调优结论：64~128MB 未实测区间保守维持已验证的 SoleMesh，>128MB MeshChunk 实测更优
-constexpr u64 RSV_MESHCHUNK_MIN_DATA_SIZE = 128 * 1024 * 1024;
 
 HcclResult CheckReduceScatterVInputParam(
     const HcclComm comm, const void* sendBuf, const void* recvBuf, uint64_t recvCount, const void* sendCounts,
@@ -374,12 +372,21 @@ HcclResult ReduceScatterVOutPlaceCommon(
         sendBuf, sendDispls, sendCounts, recvBuf, recvCount, dataType, op, comm, stream, tag, opMode, userRankSize,
         varMemSize, param));
 
+    int32_t hcommVersion = 0;
+    CHK_RET(GetHcommVersion(&hcommVersion));
+
+    // 对称内存窗口探测须早于 Selector：cost model 按本次能否零拷贝扣减 savedB；
+    // 引擎/拓扑/白名单仍由 HcclExecOp 里的 RefreshSymmetricMemory 统一判定。
+    // CheckAndSetSymmetricMemory 依赖 hcclComm 查询对称窗口，缺省为 nullptr 时会直接探测失败。
+    param.hcclComm = comm;
+    if (hcommVersion >= CANN_VERSION(9, 1, 0) && param.opMode == OpMode::OPBASE) {
+        CheckAndSetSymmetricMemory(param);
+    }
+
     std::string algName;
     std::unique_ptr<TopoInfoWithNetLayerDetails> topoInfo = std::make_unique<TopoInfoWithNetLayerDetails>();
     CHK_RET(HcclGetOpExpansionMode(comm, param));
 
-    int32_t hcommVersion = 0;
-    CHK_RET(GetHcommVersion(&hcommVersion));
     // 9.0.0 ccu模式走老流程
     if (opMode == OpMode::OPBASE && hcommVersion == CANN_VERSION(9, 0, 0)
         && param.engine == CommEngine::COMM_ENGINE_CCU) {
@@ -394,42 +401,9 @@ HcclResult ReduceScatterVOutPlaceCommon(
 
     CHK_RET(Selector(comm, param, topoInfo, algName));
 
-    if (hcommVersion >= CANN_VERSION(9, 1, 0) && param.opMode == OpMode::OPBASE
-        && param.engine == CommEngine::COMM_ENGINE_AICPU_TS && topoInfo->level0Topo == Level0Shape::MESH_1D
-        && !topoInfo->level0PcieMix && topoInfo->topoLevelNums == TOPO_LEVEL_NUM_1
-        && algName == "AicpuReduceScatterVSoleMesh" && param.inputPtr != nullptr && param.inputPtr != param.outputPtr
-        && param.outputPtr != nullptr && param.outputSize > 0
-        && param.vDataDes.dataType != HcclDataType::HCCL_DATA_TYPE_INT64
-        && param.vDataDes.dataType != HcclDataType::HCCL_DATA_TYPE_UINT64
-        && param.vDataDes.dataType != HcclDataType::HCCL_DATA_TYPE_FP64
-        && param.reduceType != HcclReduceOp::HCCL_REDUCE_PROD) {
-        const u64* countsAddr = reinterpret_cast<const u64*>(param.varData);
-        bool allRanksRecvPositive = true;
-        for (u32 i = 0; i < userRankSize; i++) {
-            if (countsAddr[i] == 0) {
-                allRanksRecvPositive = false;
-                break;
-            }
-        }
-        if (param.inputSize > RSV_MESHCHUNK_MIN_DATA_SIZE) {
-            CheckAndSetSymmetricMemory(param);
-            if (param.supportSymmetricMemory && allRanksRecvPositive) {
-                algName = "AicpuReduceScatterVSoleMeshChunk";
-                // algTag 是资源上下文的 key，切换 algName 后必须同步更新
-                CHK_RET(SetOpParamAlgTag(param, algName));
-                HCCL_INFO(
-                    "[ReduceScatterVOutPlaceCommon] switch to symmetric AicpuReduceScatterVSoleMeshChunk, "
-                    "inputSize[%llu], algName[%s]",
-                    param.inputSize, algName.c_str());
-            } else {
-                param.supportSymmetricMemory = false;
-            }
-        } else {
-            // 小数据量维持既有 SoleMesh；标记已查过避免 RefreshSymmetricMemory 补探测
-            param.symMemChecked = true;
-            param.supportSymmetricMemory = false;
-        }
-    }
+    // SoleMesh 与 MeshChunk 的选择由 cost model 决定(MeshChunk 模板 CalcCostCoeff 按 kernelNum=11R-15
+    // 参与竞争, 8 卡交点约在 128MB 量级; 对称窗口有效时按 savedB 扣减 PostCopy);
+    // 对称内存最终生效由 HcclExecOp 内 RefreshSymmetricMemory 按 algName 白名单统一负责, 入口不再按数据量硬切换。
 
     CHK_RET(HcclExecOp(comm, param, topoInfo, algName, resPack));
     return HCCL_SUCCESS;

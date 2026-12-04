@@ -445,6 +445,14 @@ HcclResult CostModelManager::FilterByTopoAndCalibrate(
             HCCL_WARNING("[CostModelManager] CalcCostCoeff uncalibrated, skip algName=%s.", alg.algName);
             continue;
         }
+
+        const AlgAttrs* symAttrs = AlgAttrsRegistry::Instance().Get(algName);
+        bool symCostEligible = symAttrs != nullptr && symAttrs->op.isSupportSymmetricMemory;
+        if (!symCostEligible) {
+            for (auto& p : params) {
+                p.savedB = 0.0f;
+            }
+        }
         int paramCount = static_cast<int>(params.size());
 
         // 深拷贝 param 到堆，costModel 持有独立内存所有权

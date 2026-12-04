@@ -402,7 +402,7 @@ REGISTER_EXEC_V2(
     InsTempAllReduceNHR);
 REGISTER_ALG_ATTRS(
     AicpuAllReduceSoleNHR, topo.supportLevel0Topos = LEVEL0_TOPO_MESH_1D | LEVEL0_TOPO_CLOS | LEVEL0_TOPO_MESH_1D_CLOS;
-    topo.isSupportLevel1Nhr = true; op.isSupportProd = false;
+    op.isSupportSymmetricMemory = true; topo.isSupportLevel1Nhr = true; op.isSupportProd = false;
     // 单级 MESH_1D 拒绝为选路偏好(该场景默认由 SoleMesh 承接), 与 AicpuAllGatherSoleNHR 拆分口径一致留软策略
     topo.topoCustomCheck = [](const TopoInfoWithNetLayerDetails* topo) -> bool {
         return !(topo->topoLevelNums == 1 && topo->level0Topo == Level0Shape::MESH_1D);
@@ -427,7 +427,7 @@ REGISTER_EXEC_V2(
 REGISTER_ALG_ATTRS(
     AicpuAllReduceSoleMeshChunkTwoShot, topo.maxTopoLevelNum = 1;
     topo.supportLevel0Topos = LEVEL0_TOPO_MESH_1D | LEVEL0_TOPO_MESH_1D_CLOS; topo.isSupportLevel0PcieMix = true;
-    topo.requireAllMeshConnected = true; op.isSupportProd = false;
+    topo.requireAllMeshConnected = true; op.isSupportProd = false; op.isSupportSymmetricMemory = true;
     op.unsupportedDataTypes
     = {HcclDataType::HCCL_DATA_TYPE_INT64, HcclDataType::HCCL_DATA_TYPE_UINT64, HcclDataType::HCCL_DATA_TYPE_FP64};
     topo.topoPrecondCheck = [](const TopoInfoWithNetLayerDetails* topo) -> bool {

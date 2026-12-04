@@ -259,20 +259,17 @@ HcclResult ReduceOutPlaceCommon(
         return HcclResult::HCCL_SUCCESS;
     }
 
+    // 对称内存窗口探测须早于 Selector：cost model 按本次能否零拷贝扣减 savedB；
+    // 引擎/拓扑/白名单仍由 HcclExecOp 里的 RefreshSymmetricMemory 统一判定。
+    // CheckAndSetSymmetricMemory 依赖 hcclComm 查询对称窗口，缺省为 nullptr 时会直接探测失败。
+    param.hcclComm = comm;
+    if (hcommVersion >= CANN_VERSION(9, 1, 0) && param.opMode == OpMode::OPBASE) {
+        CheckAndSetSymmetricMemory(param);
+    }
+
     std::string algName;
     std::unique_ptr<TopoInfoWithNetLayerDetails> topoInfo = std::make_unique<TopoInfoWithNetLayerDetails>();
     CHK_RET(Selector(comm, param, topoInfo, algName));
-
-    // 与RefreshSymmetricMemory的REDUCE白名单同条件：root侧零拷贝仅覆盖白名单算法，同址inplace放行；
-    // 显式校验64bit/PROD（IsReduceOpSymMemAllowed）与AllReduce入口及Refresh的Reduce分支同口径，
-    // 避免依赖attrs隐式挡——强制选路/回退换算法时入口置true而Refresh判false不清标志的静默风险。
-    // Reduce仅探测output侧。
-    if (hcommVersion >= CANN_VERSION(9, 1, 0) && param.opMode == OpMode::OPBASE
-        && param.engine == CommEngine::COMM_ENGINE_AICPU_TS && topoInfo->level0Topo == Level0Shape::MESH_1D
-        && !topoInfo->level0PcieMix && IsReduceOpSymMemAllowed(param)
-        && IsReduceOpSymMemDeterministic(algName, topoInfo.get(), param.opType)) {
-        CheckAndSetSymmetricMemory(param);
-    }
 
     CHK_RET(HcclExecOp(comm, param, topoInfo, algName, resPack));
     HCCL_INFO("Execute ReduceOutPlaceCommon success.");

@@ -278,7 +278,7 @@ REGISTER_EXEC_V2(
     InsTempAllGatherVMesh1D);
 REGISTER_ALG_ATTRS(
     AicpuAllGatherVSoleMesh, topo.supportLevel0Topos = LEVEL0_TOPO_ANY; topo.isSupportLevel0PcieMix = true;
-    topo.topoPrecondCheck = [](const TopoInfoWithNetLayerDetails* topo) -> bool {
+    op.isSupportSymmetricMemory = true; topo.topoPrecondCheck = [](const TopoInfoWithNetLayerDetails* topo) -> bool {
         if (topo->level0PcieMix) {
             return AutoSelectorBase::IsLayerAllConnetedWithTopo(topo, 0, CommTopo::COMM_TOPO_1DMESH);
         }

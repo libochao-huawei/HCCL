@@ -44,9 +44,12 @@ std::vector<CostModelParam> InsTempScatterMesh1D::CalcCostCoeff(CalcCostCoeffPar
         CostModelManager::Global()->CalcLocalCopyParams(param.dataRatio, EngineType::AICPU, postCopyB);
     }
     B = preCopyB + postCopyB;
+    // 对称零拷贝: write 模式直写对端 output 窗口, 非 root 的 PostCopy(CCL→userOut) 全省;
+    // root 自留份 PreCopy 保留; 中转段(outBuffType==HCCL_BUFFER)不走直写, 无扣减
+    float savedB = (param.outputBuffer != BufferType::HCCL_BUFFER) ? postCopyB : 0.0f;
     CostModelManager::Global()->CalcLatencyParams(remoteSyncNum, EngineType::AICPU, C);
     CostModelManager::Global()->CalcLaunchParams(taskNum, EngineType::AICPU, D);
-    return {{A, B, C, D}};
+    return {{A, B, C, D, 0.0f, savedB}};
 }
 InsTempScatterMesh1D::InsTempScatterMesh1D(
     const OpParam& param, const u32 rankId, // 传通信域的rankId，userRank

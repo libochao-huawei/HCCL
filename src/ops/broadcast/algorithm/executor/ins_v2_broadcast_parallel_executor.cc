@@ -365,6 +365,11 @@ InsBroadcastParallelExecutor<AlgTopoMatch, InsAlgTemplate0, InsAlgTemplate1, Ins
     auto p1 = InsAlgTemplate1::CalcCostCoeff(CalcCostCoeffParam{
         rankSizeLevel1, (1.0f - ratio) / rankSizeLevel1, netTypeLevel1, BufferType::INPUT, BufferType::HCCL_BUFFER,
         BufferType::HCCL_BUFFER, portNumLevel1, isPod});
+    // 对称路径 scatter NHR 段 PreCopy/PostCopy 被 fullLayoutTransit 直达消除，整段 B 全省；
+    // p0 scatter mesh 段 root 自槽搬移保留不省，p6/p7 写回段由模板声明覆盖
+    for (auto& p : p1) {
+        p.savedB = p.B;
+    }
     params.insert(params.end(), p1.begin(), p1.end());
     // Step2: Scatter L1(CLOS) part0 ‖ Scatter L0(MESH) part1（HCCL_BUFFER内转发）
     // part0跨L1 NHR转发，R1子组内每步每partner发ratio*D/R1 → n=ratio/R1
@@ -1564,7 +1569,8 @@ InsBroadcastParallelExecutor<AlgTopoMatch, InsAlgTemplate0, InsAlgTemplate1, Ins
 REGISTER_ALG_ATTRS(
     AicpuBroadcastParallelMeshNHR, topo.supportLevel0Topos = LEVEL0_TOPO_MESH_1D | LEVEL0_TOPO_MESH_1D_CLOS;
     topo.minTopoLevelNum = TOPO_LEVEL_NUM_1; topo.maxTopoLevelNum = TOPO_LEVEL_NUM_2; topo.isSupportLevel1Nhr = false;
-    topo.isSupportLevel0PcieMix = true; topo.topoPrecondCheck = [](const TopoInfoWithNetLayerDetails* topo) -> bool {
+    op.isSupportSymmetricMemory = true; topo.isSupportLevel0PcieMix = true;
+    topo.topoPrecondCheck = [](const TopoInfoWithNetLayerDetails* topo) -> bool {
         if (topo->level0Topo == Level0Shape::MESH_1D_CLOS) {
             return topo->level0PcieMix
                    && !AutoSelectorBase::IsLayerAllConnetedWithTopo(topo, 0, CommTopo::COMM_TOPO_1DMESH);
