@@ -122,6 +122,57 @@ TEST(StringToReduceOpTest, NullAndUnknownGoReserved)
 }
 
 // ---------------------------------------------------------------------------
+// CalcFusedSlotBytes: 0 元素占位/非空 512B 对齐的纯公式推导
+// ---------------------------------------------------------------------------
+TEST(CalcFusedSlotBytesTest, RoundUpAndSum)
+{
+    // RS N=2, rankSize=2: 16B/32B 切片均各占 512B, 全部输入总槽位 2048B
+    std::vector<uint64_t> slotBytes;
+    uint64_t totalSlotBytes = 0;
+    ASSERT_EQ(
+        ge::GRAPH_SUCCESS, CalcFusedSlotBytes({16, 32, 16, 32}, slotBytes, totalSlotBytes, "HcomReduceScatterOp"));
+    EXPECT_EQ(std::vector<uint64_t>({512, 512, 512, 512}), slotBytes);
+    EXPECT_EQ(2048U, totalSlotBytes);
+}
+
+TEST(CalcFusedSlotBytesTest, AlreadyAlignedSizeStaysUnchanged)
+{
+    std::vector<uint64_t> slotBytes;
+    uint64_t totalSlotBytes = 0;
+    ASSERT_EQ(
+        ge::GRAPH_SUCCESS,
+        CalcFusedSlotBytes({512, 1024, 512, 1024}, slotBytes, totalSlotBytes, "HcomReduceScatterOp"));
+    EXPECT_EQ(std::vector<uint64_t>({512, 1024, 512, 1024}), slotBytes);
+    EXPECT_EQ(3072U, totalSlotBytes);
+}
+
+TEST(CalcFusedSlotBytesTest, MixedEmptyInputUsesOneAlignmentSlot)
+{
+    std::vector<uint64_t> slotBytes;
+    uint64_t totalSlotBytes = 0;
+    ASSERT_EQ(ge::GRAPH_SUCCESS, CalcFusedSlotBytes({0, 16}, slotBytes, totalSlotBytes, "HcomReduceScatterOp"));
+    EXPECT_EQ(std::vector<uint64_t>({512, 512}), slotBytes);
+    EXPECT_EQ(1024U, totalSlotBytes);
+}
+
+TEST(CalcFusedSlotBytesTest, AllEmptyInputsReturnZero)
+{
+    std::vector<uint64_t> slotBytes;
+    uint64_t totalSlotBytes = 1;
+    ASSERT_EQ(ge::GRAPH_SUCCESS, CalcFusedSlotBytes({0, 0}, slotBytes, totalSlotBytes, "HcomReduceScatterOp"));
+    EXPECT_EQ(std::vector<uint64_t>({0, 0}), slotBytes);
+    EXPECT_EQ(0U, totalSlotBytes);
+}
+
+TEST(CalcFusedSlotBytesTest, InvalidInputFails)
+{
+    std::vector<uint64_t> slotBytes;
+    uint64_t totalSlotBytes = 0;
+    EXPECT_EQ(ge::GRAPH_FAILED, CalcFusedSlotBytes({}, slotBytes, totalSlotBytes, "HcomReduceScatterOp"));
+    EXPECT_EQ(ge::GRAPH_FAILED, CalcFusedSlotBytes({UINT64_MAX}, slotBytes, totalSlotBytes, "HcomReduceScatterOp"));
+}
+
+// ---------------------------------------------------------------------------
 // CalcLoopMaxTime: 公式表 + 边界 + 受检窄化 (de995fd8)
 // ---------------------------------------------------------------------------
 TEST(CalcLoopMaxTimeTest, Group1AllReduce)

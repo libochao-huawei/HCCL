@@ -15,6 +15,7 @@
 #include <gtest/gtest.h>
 #include <cstdint>
 #include <cstring>
+#include <string>
 #include <vector>
 
 #include "gert_context_helper.h"
@@ -757,6 +758,60 @@ TEST_F(ExecuteTest, ReduceScatterRefreshMultiIterationTagConservation)
     EXPECT_EQ("UT_BASE_TAG_looptime_1", g_stubRsCalls[1].tag);
     EXPECT_EQ(4U, g_stubRsCalls[0].count); // 每迭代 count = min(countLeft, maxCountPerLoop)
     EXPECT_EQ(4U, g_stubRsCalls[1].count);
+}
+
+// ---------------------------------------------------------------------------
+// RS SplitV 融合公式: slotBytes = Σalign512(sliceBytes), count = slotBytes/unitSize
+// ---------------------------------------------------------------------------
+TEST_F(ExecuteTest, ReduceScatterFusedStaticFormulaCount)
+{
+    constexpr size_t rankSize = 8;
+    constexpr size_t slotElems = 256; // 两个 512B 槽位, FP32 共 256 元素
+    alignas(512) float inArena[rankSize * slotElems] = {};
+    alignas(512) float outArena[slotElems] = {};
+    HcomReduceScatterOp op;
+    hcut::CtxBuilder ctx;
+    for (size_t r = 0; r < rankSize; r++) {
+        // 每 rank 两个切片: 16B/32B, 公式对齐后各占 512B
+        ctx.Input({4}, ge::DT_FLOAT, inArena + r * slotElems).Input({8}, ge::DT_FLOAT, inArena + r * slotElems + 128);
+    }
+    ctx.Output({4}, ge::DT_FLOAT, outArena).Output({8}, ge::DT_FLOAT, outArena + 128);
+    ctx.Attr(0, "sum").Attr(1, static_cast<int64_t>(2)).Attr(2, static_cast<int64_t>(7));
+    ctx.Attr(3, "ut_group").Attr(4, static_cast<int64_t>(rankSize));
+
+    EXPECT_EQ(ge::GRAPH_SUCCESS, op.Execute(ctx.Build()));
+    ASSERT_EQ(1U, g_stubRsCalls.size());
+    EXPECT_EQ(256U, g_stubRsCalls[0].count); // (512B + 512B) / 4B
+    EXPECT_EQ(static_cast<const void*>(inArena), g_stubRsCalls[0].buf1);
+    EXPECT_EQ(static_cast<const void*>(outArena), g_stubRsCalls[0].buf2);
+    EXPECT_EQ("UT_BASE_TAG", g_stubRsCalls[0].tag);
+}
+
+TEST_F(ExecuteTest, ReduceScatterFusedRefreshFormulaTagConservation)
+{
+    constexpr size_t rankSize = 8;
+    constexpr size_t slotElems = 384; // align512(512B) + align512(1024B) = 1536B = 384 个 FP32
+    alignas(512) float inArena[rankSize * slotElems] = {};
+    alignas(512) float outArena[slotElems] = {};
+    g_stubCtxVal[kIdxAddrRefresh] = 1;
+    g_stubCclBufSize = 4096; // maxCountPerLoop = 4096/(8*4) = 128, count=384 → 3 轮
+    HcomReduceScatterOp op;
+    hcut::CtxBuilder ctx;
+    for (size_t r = 0; r < rankSize; r++) {
+        // 已对齐切片: 128/256 元素, 无 crack, 聚焦验证 count 与 Refresh 分轮守恒
+        ctx.Input({128}, ge::DT_FLOAT, inArena + r * slotElems)
+            .Input({256}, ge::DT_FLOAT, inArena + r * slotElems + 128);
+    }
+    ctx.Output({128}, ge::DT_FLOAT, outArena).Output({256}, ge::DT_FLOAT, outArena + 128);
+    ctx.Attr(0, "sum").Attr(1, static_cast<int64_t>(2)).Attr(2, static_cast<int64_t>(7));
+    ctx.Attr(3, "ut_group").Attr(4, static_cast<int64_t>(rankSize));
+
+    EXPECT_EQ(ge::GRAPH_SUCCESS, op.Execute(ctx.Build()));
+    ASSERT_EQ(3U, g_stubRsCalls.size());
+    for (size_t i = 0; i < g_stubRsCalls.size(); i++) {
+        EXPECT_EQ(128U, g_stubRsCalls[i].count);
+        EXPECT_EQ("UT_BASE_TAG_looptime_" + std::to_string(i), g_stubRsCalls[i].tag);
+    }
 }
 
 // ---------------------------------------------------------------------------

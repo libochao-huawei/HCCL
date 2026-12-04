@@ -60,24 +60,13 @@ public:
     static constexpr size_t ATTR_GROUP = 3;
     static constexpr size_t ATTR_RANK_SIZE = 4;
 
-    // ---- SplitV 融合形态的逐项布局校验/推导 (ExtractParamsStaticFused 拆分) ----
-    // 校验 1: 同一 op 的各槽位切片 shape 一致 (input[r*N+op] ≡ input[op])
+    // ---- SplitV 融合形态的切片校验与公式推导 (ExtractParamsStaticFused 拆分) ----
+    // 同一 op 的各 rank 切片 shape 一致 (input[r*N+op] ≡ input[op])
     static ge::graphStatus
     ValidateFusedSliceSizes(const std::vector<uint64_t>& inBytes, size_t fusedOps, uint64_t rankSize);
-    // 校验 2: 输入地址连续升序不重叠
-    static ge::graphStatus
-    ValidateFusedContiguity(const std::vector<void*>& inAddrs, const std::vector<uint64_t>& inBytes);
-    // 校验 3: 槽位均匀 (slotBytes = input[N]-input[0], 各槽位步长相等) + 元素对齐检查
-    static ge::graphStatus CalcUniformSlotBytes(
-        const std::vector<void*>& inAddrs, size_t fusedOps, uint64_t rankSize, uint64_t unitSize, uint64_t& slotBytes);
-    // 校验 4: 输出与输入槽位布局镜像 (各 op 输出偏移 == 槽内输入偏移); 镜像通过即输出块容量
-    // = slotBytes (GE eager 512 对齐分配保证, 见 .cc 注释), 无额外容量判定
-    static ge::graphStatus
-    ValidateFusedOutputMirror(const std::vector<void*>& inAddrs, const std::vector<void*>& outAddrs, size_t fusedOps);
-    // crack 由实际地址间隙推导: 相邻输入间隙 + 尾隙 (末输入末尾到总覆盖末尾)
+    // crack 按 GE 512B 对齐公式推导: 每输入槽位前缀 + 数据字节, 长度为槽位字节 - 数据字节
     static void DeriveFusedCracks(
-        const std::vector<void*>& inAddrs, const std::vector<uint64_t>& inBytes, size_t inputNum, uint64_t slotBytes,
-        uint64_t rankSize, hccl::HcclOpState& st);
+        const std::vector<uint64_t>& inBytes, const std::vector<uint64_t>& tensorSlotBytes, hccl::HcclOpState& st);
 
 protected:
     ge::graphStatus ExtractParamsStatic(hccl::HcclOpState& st) override;
@@ -96,7 +85,7 @@ private:
     ge::graphStatus
     ExtractParamsStaticFused(hccl::HcclOpState& st, size_t inputNum, uint64_t rankSize, const char* group);
     // 分配 N 个融合输出 (shape = 切片 shape 直通, dim0/rankSize 已由 GE SplitV 完成)
-    ge::graphStatus AllocFusedOutputs(hccl::HcclOpState& st, size_t fusedOps, std::vector<void*>& outAddrs);
+    ge::graphStatus AllocFusedOutputs(hccl::HcclOpState& st, size_t fusedOps);
     // 静态路径 (CalcOnlineResources/BuildTagVec 的公共实现见 hccl_op_utils)
     // Direct/Refresh 双路径保留: Direct 直传用户 buffer, Refresh 走 CCL buffer 中转 + args struct 地址刷新
     ge::graphStatus LaunchDirect(hccl::HcclOpState& st);

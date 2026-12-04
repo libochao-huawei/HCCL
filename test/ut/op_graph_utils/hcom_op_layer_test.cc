@@ -8,12 +8,11 @@
  * See LICENSE in the root of the software repository for the full text of the License.
  */
 
-// 算子层纯函数 UT (M2/M10): RS SplitV 融合布局校验/推导链 + AllReduce 动态分段
+// 算子层纯函数 UT (M2/M10): RS SplitV 融合切片校验/公式推导 + AllReduce 动态分段
 // — 真实算子 TU 链接 (hcom_reduce_scatter_op.cc / hcom_all_reduce_op.cc),
 // 上下文/引擎/通信入口经 stub 桩化, 布局函数以向量直测各分支与推导结果
 #include <gtest/gtest.h>
 #include <cstdint>
-#include <cstring>
 #include <vector>
 
 #include "hccl_custom_op.h"
@@ -22,18 +21,30 @@
 
 using hccl::HcclOpState;
 
-namespace {
-// 地址辅助: 以 base 为起点按字节偏移构造指针向量
-std::vector<void*> Addrs(uintptr_t base, const std::vector<uint64_t>& offsets)
+// ---------------------------------------------------------------------------
+// DeriveFusedCracks: 按对齐槽位前缀和推导, 不依赖输入地址
+// ---------------------------------------------------------------------------
+TEST(FusedLayoutTest, DeriveCracksByFormula)
 {
-    std::vector<void*> v;
-    v.reserve(offsets.size());
-    for (uint64_t o : offsets) {
-        v.push_back(reinterpret_cast<void*>(base + o));
-    }
-    return v;
+    std::vector<uint64_t> inBytes = {16, 32, 16, 32};
+    std::vector<uint64_t> tensorSlotBytes = {512, 512, 512, 512};
+    HcclOpState st;
+    HcomReduceScatterOp::DeriveFusedCracks(inBytes, tensorSlotBytes, st);
+
+    const std::vector<uint64_t> expectedOffsets = {16, 544, 1040, 1568};
+    const std::vector<uint64_t> expectedSizes = {496, 480, 496, 480};
+    EXPECT_EQ(expectedOffsets, st.crackOffsets);
+    EXPECT_EQ(expectedSizes, st.crackSizes);
 }
-} // namespace
+
+TEST(FusedLayoutTest, AlignedSlotsHaveNoCracks)
+{
+    std::vector<uint64_t> inBytes = {512, 1024, 512, 1024};
+    HcclOpState st;
+    HcomReduceScatterOp::DeriveFusedCracks(inBytes, inBytes, st);
+    EXPECT_TRUE(st.crackOffsets.empty());
+    EXPECT_TRUE(st.crackSizes.empty());
+}
 
 // ---------------------------------------------------------------------------
 // ValidateFusedSliceSizes (校验 1): 同一 op 的各槽位切片字节数一致
@@ -51,102 +62,6 @@ TEST(FusedLayoutTest, SliceSizeMismatchFails)
     // op1 的 rank2 切片 255B ≠ 同槽位其它 256B
     std::vector<uint64_t> inBytes = {128, 128, 128, 256, 256, 255};
     EXPECT_EQ(ge::GRAPH_FAILED, HcomReduceScatterOp::ValidateFusedSliceSizes(inBytes, 2, 3));
-}
-
-// ---------------------------------------------------------------------------
-// ValidateFusedContiguity (校验 2): 输入地址连续升序不重叠
-// ---------------------------------------------------------------------------
-TEST(FusedLayoutTest, ContiguousAddrsSucceeds)
-{
-    const uintptr_t base = 0x10000;
-    std::vector<uint64_t> bytes = {128, 128, 128};
-    // 相邻恰好首尾相接 (addr[i+1] = addr[i] + bytes[i])
-    auto addrs = Addrs(base, {0, 128, 256});
-    EXPECT_EQ(ge::GRAPH_SUCCESS, HcomReduceScatterOp::ValidateFusedContiguity(addrs, bytes));
-}
-
-TEST(FusedLayoutTest, OverlapAddrsFail)
-{
-    const uintptr_t base = 0x10000;
-    std::vector<uint64_t> bytes = {128, 128};
-    // 第二个输入起点落进第一个输入范围内 → 重叠
-    auto addrs = Addrs(base, {0, 64});
-    EXPECT_EQ(ge::GRAPH_FAILED, HcomReduceScatterOp::ValidateFusedContiguity(addrs, bytes));
-}
-
-TEST(FusedLayoutTest, GapsAreLegalCrackRegions)
-{
-    const uintptr_t base = 0x10000;
-    std::vector<uint64_t> bytes = {128, 128};
-    // 中间缝隙合法: 间隙正是 crack 清零来源, 连续性校验仅拒绝重叠/降序
-    auto addrs = Addrs(base, {0, 256});
-    EXPECT_EQ(ge::GRAPH_SUCCESS, HcomReduceScatterOp::ValidateFusedContiguity(addrs, bytes));
-}
-
-// ---------------------------------------------------------------------------
-// CalcUniformSlotBytes (校验 3): 槽位均匀 (input[N]-input[0] 为槽位步长, 各槽位步长相等) + 对齐
-// ---------------------------------------------------------------------------
-TEST(FusedLayoutTest, UniformSlotsSucceed)
-{
-    const uintptr_t base = 0x10000;
-    // N=2, rankSize=2: 槽0 = [0,128),[128,256); 槽1 = [512,640),[640,768) — slotBytes=512
-    auto addrs = Addrs(base, {0, 128, 512, 640});
-    uint64_t slotBytes = 0;
-    EXPECT_EQ(ge::GRAPH_SUCCESS, HcomReduceScatterOp::CalcUniformSlotBytes(addrs, 2, 2, 4, slotBytes));
-    EXPECT_EQ(512U, slotBytes);
-}
-
-TEST(FusedLayoutTest, UnevenSlotsFail)
-{
-    const uintptr_t base = 0x10000;
-    // N=2, rankSize=3: slotBytes=addr[2]-addr[0]=512; 中间槽位步长 addr[4]-addr[2]=1536 ≠ 512 → 失败
-    auto addrs = Addrs(base, {0, 128, 512, 640, 2048, 2176});
-    uint64_t slotBytes = 0;
-    EXPECT_EQ(ge::GRAPH_FAILED, HcomReduceScatterOp::CalcUniformSlotBytes(addrs, 2, 3, 4, slotBytes));
-}
-
-// ---------------------------------------------------------------------------
-// ValidateFusedOutputMirror (校验 4): 输出槽位布局镜像输入
-// ---------------------------------------------------------------------------
-TEST(FusedLayoutTest, MirroredOutputsSucceed)
-{
-    const uintptr_t inBase = 0x100000;
-    const uintptr_t outBase = 0x200000;
-    auto inAddrs = Addrs(inBase, {0, 128, 256});
-    auto outAddrs = Addrs(outBase, {0, 128, 256});
-    EXPECT_EQ(ge::GRAPH_SUCCESS, HcomReduceScatterOp::ValidateFusedOutputMirror(inAddrs, outAddrs, 3));
-}
-
-TEST(FusedLayoutTest, NonMirroredOutputsFail)
-{
-    const uintptr_t inBase = 0x100000;
-    const uintptr_t outBase = 0x200000;
-    auto inAddrs = Addrs(inBase, {0, 128, 256});
-    auto outAddrs = Addrs(outBase, {0, 128, 999}); // 第 3 输出偏移不镜像
-    EXPECT_EQ(ge::GRAPH_FAILED, HcomReduceScatterOp::ValidateFusedOutputMirror(inAddrs, outAddrs, 3));
-}
-
-// ---------------------------------------------------------------------------
-// DeriveFusedCracks: crack 由实际地址间隙推导 (相邻输入间隙 + 尾隙)
-// ---------------------------------------------------------------------------
-TEST(FusedLayoutTest, DeriveCracksFromGaps)
-{
-    // N=2, rankSize=2 → inputNum=4, slotBytes=288; 相邻输入间隙 16/0/16, 尾隙 32
-    // inAddrs 偏移: 0, 144(128+16), 272(144+128+0), 416(272+128+16); 末输入尾 544, 总覆盖 288*2=576
-    const uintptr_t base = 0x10000;
-    auto inAddrs = Addrs(base, {0, 144, 272, 416});
-    std::vector<uint64_t> inBytes = {128, 128, 128, 128};
-    HcclOpState st;
-    HcomReduceScatterOp::DeriveFusedCracks(inAddrs, inBytes, 4, 288, 2, st);
-    // 期望: gap0 {offset 128 size 16} / gap2 {offset 400 size 16} / 尾隙 {offset 544 size 32}
-    ASSERT_EQ(3U, st.crackOffsets.size());
-    ASSERT_EQ(3U, st.crackSizes.size());
-    EXPECT_EQ(128U, st.crackOffsets[0]);
-    EXPECT_EQ(16U, st.crackSizes[0]);
-    EXPECT_EQ(400U, st.crackOffsets[1]);
-    EXPECT_EQ(16U, st.crackSizes[1]);
-    EXPECT_EQ(544U, st.crackOffsets[2]);
-    EXPECT_EQ(32U, st.crackSizes[2]);
 }
 
 // ---------------------------------------------------------------------------

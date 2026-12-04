@@ -145,8 +145,7 @@ bool HcomReduceScatterOp::IsFusedSplitvForm(hccl::HcclOpState& st, uint64_t attr
         inputNum++;
     }
     // fusion=2 (HCOM_ATTR_FUSION_BY_FUSION_ID) 且 rankSize > 1 且输入数为 rankSize 整数倍即融合节点;
-    // rankSize==1 时 fusedOps==inputNum, CalcUniformSlotBytes 会读 inAddrs[inputNum] 尾后越界,
-    // 与 InferShape 融合分支的 rankSize > 1 判定对齐
+    // rankSize==1 不属于 GE SplitV 融合形态, 与 InferShape 融合分支的 rankSize > 1 判定对齐
     const gert::RuntimeAttrs* attrs = st.ctx->GetAttrs();
     const int64_t* fusion = attrs->GetInt(ATTR_FUSION);
     return (fusion != nullptr) && (*fusion == FUSION_BY_FUSION_ID) && (attrRankSizeU > 1) && (inputNum > 1)
@@ -254,53 +253,10 @@ HcomReduceScatterOp::ValidateFusedSliceSizes(const std::vector<uint64_t>& inByte
     return ge::GRAPH_SUCCESS;
 }
 
-ge::graphStatus
-HcomReduceScatterOp::ValidateFusedContiguity(const std::vector<void*>& inAddrs, const std::vector<uint64_t>& inBytes)
-{
-    // 校验 2: 地址连续升序不重叠
-    for (size_t i = 0; i + 1 < inAddrs.size(); i++) {
-        if (static_cast<char*>(inAddrs[i + 1]) < static_cast<char*>(inAddrs[i]) + inBytes[i]) {
-            HCCL_ERROR(
-                "[HcomReduceScatterOp][ValidateFusedContiguity] input[%zu] addr=%p overlaps previous end=%p "
-                "- non-contiguous layout, not supported.",
-                i + 1, inAddrs[i + 1], static_cast<void*>(static_cast<char*>(inAddrs[i]) + inBytes[i]));
-            return ge::GRAPH_FAILED;
-        }
-    }
-    return ge::GRAPH_SUCCESS;
-}
-
-ge::graphStatus HcomReduceScatterOp::CalcUniformSlotBytes(
-    const std::vector<void*>& inAddrs, size_t fusedOps, uint64_t rankSize, uint64_t unitSize, uint64_t& slotBytes)
-{
-    // 校验 3: 槽位均匀 (slotBytes = input[N] - input[0], 各槽位字节步长相等)
-    slotBytes = static_cast<uint64_t>(static_cast<char*>(inAddrs[fusedOps]) - static_cast<char*>(inAddrs[0]));
-    for (uint64_t r = 1; r + 1 < rankSize; r++) {
-        uint64_t stride = static_cast<uint64_t>(
-            static_cast<char*>(inAddrs[(r + 1) * fusedOps]) - static_cast<char*>(inAddrs[r * fusedOps]));
-        if (stride != slotBytes) {
-            HCCL_ERROR(
-                "[HcomReduceScatterOp][CalcUniformSlotBytes] slot stride mismatch, slot0=%lu(B) "
-                "slot%lu=%lu(B): slots not uniform, not supported.",
-                slotBytes, r, stride);
-            return ge::GRAPH_FAILED;
-        }
-    }
-    if (slotBytes % unitSize != 0) {
-        HCCL_ERROR(
-            "[HcomReduceScatterOp][CalcUniformSlotBytes] slotBytes=%lu not aligned to unitSize=%lu.", slotBytes,
-            unitSize);
-        return ge::GRAPH_FAILED;
-    }
-    return ge::GRAPH_SUCCESS;
-}
-
-ge::graphStatus
-HcomReduceScatterOp::AllocFusedOutputs(hccl::HcclOpState& st, size_t fusedOps, std::vector<void*>& outAddrs)
+ge::graphStatus HcomReduceScatterOp::AllocFusedOutputs(hccl::HcclOpState& st, size_t fusedOps)
 {
     // 分配 N 个输出: shape = 切片 shape (不再除 rankSize), 收集输出地址。
-    // 空切片走 SetEmpty (静态图地址为 GE 预分配占位, 镜像校验按实际地址判;
-    // 0 字节 Malloc 会报错, 不可直连)
+    // 空切片走 SetEmptyOutputTensor (0 字节 Malloc 会报错), 非空按原 shape 申请
     for (size_t op = 0; op < fusedOps; op++) {
         const gert::Tensor* inTensor = st.ctx->GetInputTensor(op);
         gert::Tensor* outTensor = hccl::AllocFusedOutputTensor(st.ctx, op, inTensor);
@@ -308,54 +264,22 @@ HcomReduceScatterOp::AllocFusedOutputs(hccl::HcclOpState& st, size_t fusedOps, s
             HCCL_ERROR("[HcomReduceScatterOp][AllocFusedOutputs] failed to allocate output %zu.", op);
             return ge::GRAPH_FAILED;
         }
-        outAddrs[op] = outTensor->GetAddr();
-        st.outputPtrs.push_back(outAddrs[op]);
-    }
-    return ge::GRAPH_SUCCESS;
-}
-
-ge::graphStatus HcomReduceScatterOp::ValidateFusedOutputMirror(
-    const std::vector<void*>& inAddrs, const std::vector<void*>& outAddrs, size_t fusedOps)
-{
-    // 校验 4: 输出与输入槽位布局镜像 (各 op 输出偏移 == 槽内输入偏移)。
-    // 容量说明: GE eager 的 MallocOutputTensor 按 RoundUp(shape×dt, 512) 分配 (kMemAlignment=512,
-    // eager_op_execution_context.cc), 槽内 op 间距 == 输出槽距; 镜像校验通过即输出块容量
-    // = Σ输出槽距 = Σ输入槽内间距 = slotBytes, 恰好覆盖通信写入范围 —— 故无需再做容量判定
-    // (旧 outSpan 判据把"数据覆盖"误当容量, 小数据时 outSpan 必小于 slotBytes, 属误报)。
-    for (size_t op = 1; op < fusedOps; op++) {
-        int64_t inOff = static_cast<int64_t>(static_cast<char*>(inAddrs[op]) - static_cast<char*>(inAddrs[0]));
-        int64_t outOff = static_cast<int64_t>(static_cast<char*>(outAddrs[op]) - static_cast<char*>(outAddrs[0]));
-        if (inOff != outOff) {
-            HCCL_ERROR(
-                "[HcomReduceScatterOp][ValidateFusedOutputMirror] output[%zu] offset %ld != input offset %ld "
-                "(output does not mirror slot layout), not supported.",
-                op, outOff, inOff);
-            return ge::GRAPH_FAILED;
-        }
+        st.outputPtrs.push_back(outTensor->GetAddr());
     }
     return ge::GRAPH_SUCCESS;
 }
 
 void HcomReduceScatterOp::DeriveFusedCracks(
-    const std::vector<void*>& inAddrs, const std::vector<uint64_t>& inBytes, size_t inputNum, uint64_t slotBytes,
-    uint64_t rankSize, hccl::HcclOpState& st)
+    const std::vector<uint64_t>& inBytes, const std::vector<uint64_t>& tensorSlotBytes, hccl::HcclOpState& st)
 {
-    // crack 由实际地址间隙推导: 相邻输入间隙 + 尾隙 (最后一个输入末尾到总覆盖末尾)
-    for (size_t i = 0; i + 1 < inputNum; i++) {
-        uint64_t gap
-            = static_cast<uint64_t>(static_cast<char*>(inAddrs[i + 1]) - (static_cast<char*>(inAddrs[i]) + inBytes[i]));
-        if (gap > 0) {
-            st.crackOffsets.push_back(
-                static_cast<uint64_t>((static_cast<char*>(inAddrs[i]) + inBytes[i]) - static_cast<char*>(inAddrs[0])));
-            st.crackSizes.push_back(gap);
+    // input[r*N+op] 按 tensorSlotBytes 连续布局; 槽位前缀和即逻辑偏移, 不依赖运行期地址
+    uint64_t slotOffset = 0;
+    for (size_t i = 0; i < inBytes.size(); i++) {
+        if (tensorSlotBytes[i] > inBytes[i]) {
+            st.crackOffsets.push_back(slotOffset + inBytes[i]);
+            st.crackSizes.push_back(tensorSlotBytes[i] - inBytes[i]);
         }
-    }
-    const uint64_t totalCovered = slotBytes * rankSize;
-    const uint64_t lastEnd = static_cast<uint64_t>(
-        (static_cast<char*>(inAddrs[inputNum - 1]) + inBytes[inputNum - 1]) - static_cast<char*>(inAddrs[0]));
-    if (lastEnd < totalCovered) {
-        st.crackOffsets.push_back(lastEnd);
-        st.crackSizes.push_back(totalCovered - lastEnd);
+        slotOffset += tensorSlotBytes[i];
     }
 }
 
@@ -364,9 +288,8 @@ ge::graphStatus HcomReduceScatterOp::ExtractParamsStaticFused(
 {
     // SplitV 融合契约 (对照 GE AddReduceScatterNode): input[r*N + op] = op 的 rank r 切片 (槽位优先排列),
     // 输出 N 个, shape = 切片 shape (原 dim0/rankSize 已由 SplitV 完成, 此处不再除).
-    // 扁平 RS 语义依赖的布局事实全部用实际地址推导验证, 不假设 GE 对齐规则 (区别于 InfoStore 的
-    // +1024B padding 估计口径); 校验 1-4 见各 Validate*/Calc* 函数头注释。
-    // count = 槽位元素数 (含槽内缝隙): rank r 的 chunk [r*slotBytes, (r+1)*slotBytes) 恰为槽位 r,
+    // GE 按 512B 对齐槽位连续布局输入/输出; slotBytes 与 crack 均由 shapeSize*unitSize 公式推导,
+    // 不读地址差, Refresh 路径地址尚未就绪时也可计算。count = 单 rank 槽位元素数 (含槽内缝隙),
     // 缝隙由 crack 清零兜底; Direct/Refresh 主流程与非融合形态同构, 无需改动
     const size_t fusedOps = inputNum / static_cast<size_t>(rankSize);
     const uint64_t unitSize = hccl::GetHcclDataTypeSize(st.dataType);
@@ -415,15 +338,28 @@ ge::graphStatus HcomReduceScatterOp::ExtractParamsStaticFused(
     }
 
     HCCL_GE_CHK_RET(ValidateFusedSliceSizes(inBytes, fusedOps, rankSize));
-    HCCL_GE_CHK_RET(ValidateFusedContiguity(inAddrs, inBytes));
-    uint64_t slotBytes = 0;
-    HCCL_GE_CHK_RET(CalcUniformSlotBytes(inAddrs, fusedOps, rankSize, unitSize, slotBytes));
+    std::vector<uint64_t> tensorSlotBytes;
+    uint64_t totalSlotBytes = 0;
+    HCCL_GE_CHK_RET(hccl::CalcFusedSlotBytes(inBytes, tensorSlotBytes, totalSlotBytes, "HcomReduceScatterOp"));
+    if (totalSlotBytes % rankSize != 0) {
+        HCCL_ERROR(
+            "[HcomReduceScatterOp][ExtractParamsStaticFused] totalSlotBytes=%lu not divisible by rankSize=%lu.",
+            totalSlotBytes, rankSize);
+        return ge::GRAPH_FAILED;
+    }
+    const uint64_t slotBytes = totalSlotBytes / rankSize;
+    if (slotBytes % unitSize != 0) {
+        HCCL_ERROR(
+            "[HcomReduceScatterOp][ExtractParamsStaticFused] slotBytes=%lu not aligned to unitSize=%lu.", slotBytes,
+            unitSize);
+        return ge::GRAPH_FAILED;
+    }
 
     // count = 槽位元素数 (含槽内缝隙, 与 GenerateTagVec/LaunchRefresh 的 count*rankSize 膨胀语义同构)
     st.count = slotBytes / unitSize;
 
     // 混空 (空切片占位 + 真实数据) 且行首为空: 基址 null 配 count>0 下发会在 HCCL 入口才被拒,
-    // 适配层 GE 输入边界先拦 (口径同四算子); 静态场景空切片为 GE 占位地址, 正常走地址差
+    // 适配层 GE 输入边界先拦 (口径同四算子); 静态场景空切片为 GE 占位地址, 正常走公式法
     if (!st.needRefresh && st.count > 0 && inAddrs[0] == nullptr) {
         HCCL_ERROR(
             "[HcomReduceScatterOp][ExtractParamsStaticFused] first input is empty (null buf) with count=%lu > 0, "
@@ -432,10 +368,8 @@ ge::graphStatus HcomReduceScatterOp::ExtractParamsStaticFused(
         return ge::GRAPH_FAILED;
     }
 
-    std::vector<void*> outAddrs(fusedOps, nullptr);
-    HCCL_GE_CHK_RET(AllocFusedOutputs(st, fusedOps, outAddrs));
-    HCCL_GE_CHK_RET(ValidateFusedOutputMirror(inAddrs, outAddrs, fusedOps));
-    DeriveFusedCracks(inAddrs, inBytes, inputNum, slotBytes, rankSize, st);
+    HCCL_GE_CHK_RET(AllocFusedOutputs(st, fusedOps));
+    DeriveFusedCracks(inBytes, tensorSlotBytes, st);
 
     st.inputPtrs.assign(inAddrs.begin(), inAddrs.end());
     st.group = group;
