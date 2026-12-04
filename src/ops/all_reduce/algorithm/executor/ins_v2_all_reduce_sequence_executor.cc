@@ -933,9 +933,8 @@ REGISTER_EXECUTOR_BY_FOUR_TEMPS(
     TopoMatchTwoLevel, InsTempReduceScatterMesh1DZAxisDetour, InsTempReduceScatterRhdDpuInter, InsTempAllGatherRHDDPU,
     InsTempAllGatherMesh1D1DZAxisDetour);
 REGISTER_ALG_ATTRS(
-    DpuAllReduceSequenceMeshConcurRHD, topo.minTopoLevelNum = TOPO_LEVEL_NUM_2; topo.maxTopoLevelNum = TOPO_LEVEL_NUM_2;
-    topo.supportLevel0Topos = LEVEL0_TOPO_MESH_1D; topo.isHostDpuOnly = true; topo.isSupportLevel0PcieMix = true;
-    topo.isSupportLevel1Nhr = true; op.isSupportProd = false;
+    DpuAllReduceSequenceMeshConcurRHD, topo.supportLevel0Topos = LEVEL0_TOPO_MESH_1D; topo.isHostDpuOnly = true;
+    topo.isSupportLevel0PcieMix = true; topo.isSupportLevel1Nhr = true; op.isSupportProd = false;
     op.unsupportedDataTypes
     = {HcclDataType::HCCL_DATA_TYPE_INT64, HcclDataType::HCCL_DATA_TYPE_UINT64, HcclDataType::HCCL_DATA_TYPE_FP64};
     topo.topoCustomCheck = [](const TopoInfoWithNetLayerDetails*) -> bool {

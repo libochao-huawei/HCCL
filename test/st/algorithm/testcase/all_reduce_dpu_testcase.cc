@@ -327,3 +327,14 @@ TEST_F(ST_ALL_REDUCE_DPU_TEST, st_all_reduce_dpu_rhd_divisible)
     TopoMeta topoMeta{{{0, 1}, {0, 1}, {0, 1}, {0, 1}}};
     RunAllReduceOmniPipeDPU(topoMeta, 262144, HcclDataType::HCCL_DATA_TYPE_FP32, HcclReduceOp::HCCL_REDUCE_SUM);
 }
+
+// rhd_003：d0=1 塌层拓扑（1 超节点 × 2 server × 1 rank）——Level1Nhr 准入放行，
+// 验证层级硬门删除后 DPU 二级 RHD 仍由 matcher 选中。
+TEST_F(ST_ALL_REDUCE_DPU_TEST, st_all_reduce_dpu_rhd_d0_eq_1)
+{
+    setenv("HCCL_ALGO", "allreduce:sequence{level0=meshconcur,level1=rhd}", 1);
+    TopoMeta topoMeta;
+    GenTopoMeta(topoMeta, 1, 2, 1);
+    RunAllReduceOmniPipeDPU(topoMeta, 256, HcclDataType::HCCL_DATA_TYPE_FP32, HcclReduceOp::HCCL_REDUCE_SUM);
+    ExpectAlgoHit("DpuAllReduceSequenceMeshConcurRHD");
+}

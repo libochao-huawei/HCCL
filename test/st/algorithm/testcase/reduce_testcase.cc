@@ -9,6 +9,7 @@
  */
 
 #include "reduce_testcase_common.h"
+#include "selected_algo_log_stub.h"
 
 class ST_REDUCE_TEST :
     public ::testing::TestWithParam<std::tuple<TopoMeta, u64, HcclDataType, HcclReduceOp, uint32_t>> {
@@ -79,7 +80,11 @@ INSTANTIATE_TEST_SUITE_P(
 // 证据由 VM checker（rdu 系列矩阵）承载，本组用例提供 CI 级数据面回归。
 class ST_REDUCE_RHD_TEST : public ::testing::Test {
 protected:
-    void SetUp() override { ResetAlgEnvConfigInitState(); }
+    void SetUp() override
+    {
+        ResetAlgEnvConfigInitState();
+        ResetSelectedAlgoLog();
+    }
     void TearDown() override
     {
         unsetenv("HCCL_OP_EXPANSION_MODE");
@@ -109,6 +114,18 @@ TEST_F(ST_REDUCE_RHD_TEST, test_host_dpu_reduce_rhd_002)
     TopoMeta topoMeta;
     GenTopoMeta(topoMeta, 1, 4, 2);
     RunReduceDPUCase(topoMeta, 256 * 1024, HCCL_DATA_TYPE_INT32, 4, HCCL_REDUCE_SUM, 0);
+    unsetenv("HCCL_ALGO");
+}
+
+// rhd_003：d0=1 塌层拓扑（1 超节点 × 2 server × 1 rank）——Level1Nhr 准入放行，
+// 验证 DPU 二级 RHD 在层级硬门删除后仍由 matcher 选中。
+TEST_F(ST_REDUCE_RHD_TEST, test_host_dpu_reduce_rhd_d0_eq_1)
+{
+    setenv("HCCL_ALGO", "reduce:sequence{level0=meshconcur,level1=rhd}", 1);
+    TopoMeta topoMeta;
+    GenTopoMeta(topoMeta, 1, 2, 1);
+    RunReduceDPUCase(topoMeta, 256 * 1024, HCCL_DATA_TYPE_INT32, 4, HCCL_REDUCE_SUM, 0);
+    ExpectAlgoHit("DpuReduceSequenceMeshConcurRHD");
     unsetenv("HCCL_ALGO");
 }
 

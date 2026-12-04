@@ -597,10 +597,8 @@ REGISTER_EXECUTOR_BY_TWO_TEMPS(
     HcclCMDType::HCCL_CMD_ALLGATHER, AicpuAllGatherSequenceMeshRHD, InsV2AllGatherSequenceExecutorAicpu,
     TopoMatchTwoLevel, InsTempAllGatherMesh1D, InsTempAllGatherRHD);
 REGISTER_ALG_ATTRS(
-    AicpuAllGatherSequenceMeshRHD, topo.minTopoLevelNum = TOPO_LEVEL_NUM_3;
-    topo.maxTopoLevelNum = HCCL_LOGIC_TOPO_LEVEL_NUM; topo.supportLevel0Topos = LEVEL0_TOPO_MESH_1D;
-    topo.isSupportLevel1Nhr = true; topo.topoPrecondCheck = IsAicpuRailTopology;
-    topo.topoCustomCheck = [](const TopoInfoWithNetLayerDetails*) -> bool {
+    AicpuAllGatherSequenceMeshRHD, topo.supportLevel0Topos = LEVEL0_TOPO_MESH_1D; topo.isSupportLevel1Nhr = true;
+    topo.topoPrecondCheck = IsAicpuRailTopology; topo.topoCustomCheck = [](const TopoInfoWithNetLayerDetails*) -> bool {
         return false;
     };);
 
@@ -620,8 +618,7 @@ REGISTER_EXECUTOR_BY_TWO_TEMPS(
     HcclCMDType::HCCL_CMD_ALLGATHER, AicpuAllGatherSequenceMeshConcurRHD, InsV2AllGatherSequenceExecutorAicpu,
     TopoMatchTwoLevel, InsTempAllGatherMesh1D1DZAxisDetour, InsTempAllGatherRHD);
 REGISTER_ALG_ATTRS(
-    AicpuAllGatherSequenceMeshConcurRHD, topo.maxTopoLevelNum = TOPO_LEVEL_NUM_2;
-    topo.minTopoLevelNum = TOPO_LEVEL_NUM_2; topo.supportLevel0Topos = LEVEL0_TOPO_MESH_1D;
+    AicpuAllGatherSequenceMeshConcurRHD, topo.supportLevel0Topos = LEVEL0_TOPO_MESH_1D; topo.isSupportLevel1Nhr = true;
     topo.topoCustomCheck = [](const TopoInfoWithNetLayerDetails*) -> bool {
         return false;
     };);

@@ -1013,8 +1013,7 @@ REGISTER_EXEC_V2_MULTI(
     InsTempReduceScatterMesh1D, InsTempReduceScatterRHD, InsTempReduceScatterRHD, InsTempAllGatherRHD,
     InsTempAllGatherRHD, InsTempAllGatherMesh1D);
 REGISTER_ALG_ATTRS(
-    AicpuReduceSequenceMeshRHD, topo.supportLevel0Topos = LEVEL0_TOPO_MESH_1D; topo.minTopoLevelNum = TOPO_LEVEL_NUM_3;
-    topo.maxTopoLevelNum = HCCL_LOGIC_TOPO_LEVEL_NUM; topo.isSupportLevel1Nhr = true;
+    AicpuReduceSequenceMeshRHD, topo.supportLevel0Topos = LEVEL0_TOPO_MESH_1D; topo.isSupportLevel1Nhr = true;
     topo.topoPrecondCheck = IsAicpuRailTopology; op.unsupportedDataTypes = UNSUPPORTED_64BIT;
     op.isSupportInplace = false; op.isSupportProd = false;
     topo.topoCustomCheck = [](const TopoInfoWithNetLayerDetails*) -> bool {
@@ -1065,7 +1064,6 @@ REGISTER_EXEC_V2_MULTI(
     InsTempAllGatherRHD, InsTempAllGatherRHD, InsTempAllGatherMesh1D1DZAxisDetour);
 REGISTER_ALG_ATTRS(
     AicpuReduceSequenceMeshConcurRHD, topo.supportLevel0Topos = LEVEL0_TOPO_MESH_1D; topo.isSupportLevel1Nhr = true;
-    topo.minTopoLevelNum = TOPO_LEVEL_NUM_2; topo.maxTopoLevelNum = TOPO_LEVEL_NUM_3;
     op.unsupportedDataTypes = UNSUPPORTED_64BIT; op.isSupportInplace = true; op.isSupportProd = false;
     topo.topoCustomCheck = [](const TopoInfoWithNetLayerDetails*) -> bool {
         return false;
@@ -1078,7 +1076,6 @@ REGISTER_EXEC_V2_MULTI(
     InsTempAllGatherRHD, InsTempAllGatherRHD, InsTempAllGatherMesh1D1DZAxisDetour);
 REGISTER_ALG_ATTRS(
     AicpuReduceSequenceMeshConcurRHDRHD, topo.supportLevel0Topos = LEVEL0_TOPO_MESH_1D; topo.isSupportLevel1Nhr = true;
-    topo.minTopoLevelNum = TOPO_LEVEL_NUM_3; topo.maxTopoLevelNum = TOPO_LEVEL_NUM_3;
     op.unsupportedDataTypes = UNSUPPORTED_64BIT; op.isSupportInplace = true; op.isSupportProd = false;
     topo.topoCustomCheck = [](const TopoInfoWithNetLayerDetails*) -> bool {
         return false;
@@ -1094,9 +1091,8 @@ REGISTER_EXEC_V2_MULTI(
     InsTempReduceScatterRhdDpuInter, InsTempAllGatherRHDDPU, InsTempAllGatherRHD, InsTempAllGatherMesh1D1DZAxisDetour);
 REGISTER_ALG_ATTRS(
     DpuReduceSequenceMeshConcurRHDRHD, topo.supportLevel0Topos = LEVEL0_TOPO_MESH_1D; topo.isHostDpuOnly = true;
-    topo.isSupportLevel1Nhr = true; topo.minTopoLevelNum = TOPO_LEVEL_NUM_3; topo.maxTopoLevelNum = TOPO_LEVEL_NUM_3;
-    op.unsupportedDataTypes = UNSUPPORTED_64BIT; op.isSupportInplace = true; op.isSupportProd = false;
-    topo.topoCustomCheck = [](const TopoInfoWithNetLayerDetails*) -> bool {
+    topo.isSupportLevel1Nhr = true; op.unsupportedDataTypes = UNSUPPORTED_64BIT; op.isSupportInplace = true;
+    op.isSupportProd = false; topo.topoCustomCheck = [](const TopoInfoWithNetLayerDetails*) -> bool {
         return false;
     };
     // 物理硬前提（对齐兄弟算法的同款 topoPrecondCheck）：

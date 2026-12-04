@@ -504,6 +504,19 @@ TEST_F(ST_ALL_GATHER_DPU_TEST, st_all_gather_dpu_rhd_sequence_2level_nonpow3_int
     ExpectAlgoHit("RHD");
 }
 
+// 二级 RHD d0=1 塌层：1 超节点 × 2 server × 1 rank（2 rank）。默认可达 RHD 域 p=2；
+// 验证 Level1Nhr 准入放行且显式配置真实命中 Dpu 二级注册。
+TEST_F(ST_ALL_GATHER_DPU_TEST, st_all_gather_dpu_rhd_sequence_2level_d0_eq_1_fp32)
+{
+    setenv("HCCL_ALGO", "allgather:sequence{level0=meshconcur,level1=rhd}", 1);
+    TopoMeta topoMeta;
+    GenTopoMeta(topoMeta, 1, 2, 1);
+    u64 sendCount = 512;
+    HcclDataType dataType = HcclDataType::HCCL_DATA_TYPE_FP32;
+    RunAllGatherDPUA5(topoMeta, sendCount, dataType);
+    ExpectAlgoHit("DpuAllGatherSequenceMeshConcurRHD");
+}
+
 // 三级 RHD：2 超节点 × 2 server × 2 rank=8 rank（L1 域 p=2、L2 域 p=2 均幂退化，执行序 L2→L1→L0）。
 // 沿套件 SetUp 的 ENABLE_HOSTDPU_L2_ONLY=1（仅 L2 报 HOST → hostDpuOnly=true；L1 报 DEVICE 过
 // 三级 admit ③），HCCL_ALGO 在用例体内覆盖套件默认 NHR 串（setenv 后 RunDpuTest 生效），强制

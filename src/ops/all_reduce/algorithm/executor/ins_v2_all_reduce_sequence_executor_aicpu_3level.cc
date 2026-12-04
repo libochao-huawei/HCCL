@@ -820,8 +820,7 @@ REGISTER_EXEC_V2_MULTI(
     TopoMatchThreeLevel, InsTempReduceScatterMesh1DZAxisDetour, InsTempReduceScatterRHD, InsTempReduceScatterRHD,
     InsTempAllGatherRHD, InsTempAllGatherRHD, InsTempAllGatherMesh1D1DZAxisDetour);
 REGISTER_ALG_ATTRS(
-    AicpuAllReduceSequenceMeshConcurRHDRHD, topo.minTopoLevelNum = TOPO_LEVEL_NUM_3;
-    topo.maxTopoLevelNum = TOPO_LEVEL_NUM_3; topo.supportLevel0Topos = LEVEL0_TOPO_MESH_1D;
+    AicpuAllReduceSequenceMeshConcurRHDRHD, topo.supportLevel0Topos = LEVEL0_TOPO_MESH_1D;
     // 允许 level0 退化为单 rank 的拓扑通过 Level1Nhr 硬过滤。
     topo.isSupportLevel1Nhr = true;
     op.isSupportProd = false;

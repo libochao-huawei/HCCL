@@ -299,9 +299,8 @@ REGISTER_EXEC_V2_MULTI(
     HcclCMDType::HCCL_CMD_ALLGATHER, AicpuAllGatherSequenceMeshConcurRHDRHD, InsV2AllGatherSequenceExecutor3Level,
     TopoMatchThreeLevel, InsTempAllGatherMesh1D1DZAxisDetour, InsTempAllGatherRHD, InsTempAllGatherRHD);
 REGISTER_ALG_ATTRS(
-    AicpuAllGatherSequenceMeshConcurRHDRHD, topo.maxTopoLevelNum = TOPO_LEVEL_NUM_3;
-    topo.minTopoLevelNum = TOPO_LEVEL_NUM_3; topo.supportLevel0Topos = LEVEL0_TOPO_MESH_1D;
-    topo.topoCustomCheck = [](const TopoInfoWithNetLayerDetails*) -> bool {
+    AicpuAllGatherSequenceMeshConcurRHDRHD, topo.supportLevel0Topos = LEVEL0_TOPO_MESH_1D;
+    topo.isSupportLevel1Nhr = true; topo.topoCustomCheck = [](const TopoInfoWithNetLayerDetails*) -> bool {
         return false;
     };);
 } // namespace ops_hccl

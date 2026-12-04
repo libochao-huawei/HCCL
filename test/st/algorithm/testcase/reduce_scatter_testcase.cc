@@ -17,13 +17,18 @@
 #include "check_utils.h"
 #include <thread>
 #include "alg_env_config.h"
+#include "selected_algo_log_stub.h"
 
 using namespace HcclSim;
 using namespace ops_hccl;
 
 class ST_REDUCE_SCATTER_TEST : public ::testing::Test {
 protected:
-    void SetUp() override { ResetAlgEnvConfigInitState(); }
+    void SetUp() override
+    {
+        ResetAlgEnvConfigInitState();
+        ResetSelectedAlgoLog();
+    }
     void TearDown() override
     {
         unsetenv("HCCL_OP_EXPANSION_MODE");
@@ -160,6 +165,18 @@ TEST_F(ST_REDUCE_SCATTER_TEST, test_host_dpu_reducescatter_rhd_002)
 {
     setenv("HCCL_ALGO", "reducescatter:sequence{level0=meshconcur,level1=rhd}", 1);
     RunReduceScatterTest(TopoMeta{{{0}, {0}, {0}, {0}}}, 1 * 1024 * 1024, HCCL_DATA_TYPE_FP32);
+    unsetenv("HCCL_ALGO");
+}
+
+// rhd_003：d0=1 塌层拓扑（1 超节点 × 2 server × 1 rank）——Level1Nhr 准入放行，
+// 验证 DPU 二级 RHD 在层级硬门删除后仍由 matcher 选中。
+TEST_F(ST_REDUCE_SCATTER_TEST, test_host_dpu_reducescatter_rhd_d0_eq_1)
+{
+    setenv("HCCL_ALGO", "reducescatter:sequence{level0=meshconcur,level1=rhd}", 1);
+    TopoMeta topoMeta;
+    GenTopoMeta(topoMeta, 1, 2, 1);
+    RunReduceScatterTest(topoMeta, 1 * 1024 * 1024, HCCL_DATA_TYPE_FP32);
+    ExpectAlgoHit("DpuReduceScatterSequenceMeshConcurRHD");
     unsetenv("HCCL_ALGO");
 }
 

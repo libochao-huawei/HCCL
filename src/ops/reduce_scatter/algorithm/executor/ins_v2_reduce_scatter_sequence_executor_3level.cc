@@ -367,8 +367,7 @@ REGISTER_EXEC_V2_MULTI(
     InsV2ReduceScatterSequenceExecutor3Level, TopoMatchThreeLevel, InsTempReduceScatterMesh1DZAxisDetour,
     InsTempReduceScatterRHD, InsTempReduceScatterRHD);
 REGISTER_ALG_ATTRS(
-    AicpuReduceScatterSequenceMeshConcurRHDRHD, topo.supportLevel0Topos = LEVEL0_TOPO_MESH_1D;
-    topo.minTopoLevelNum = TOPO_LEVEL_NUM_3; topo.maxTopoLevelNum = TOPO_LEVEL_NUM_3; op.isSupportProd = false;
+    AicpuReduceScatterSequenceMeshConcurRHDRHD, topo.supportLevel0Topos = LEVEL0_TOPO_MESH_1D; op.isSupportProd = false;
     // Level1Nhr 硬过滤位（同 Dpu 三级注册 :354 口径）：selector 在软策略
     // （preferred）之前按 `Level1Nhr && !isSupportLevel1Nhr` 过滤，缺位时 Level0 GCD=1（level0 mesh
     // 退化）组网被静默回退。两注册共用同一 L0 模板 InsTempReduceScatterMesh1DZAxisDetour，Level0
@@ -405,8 +404,7 @@ REGISTER_EXEC_V2_MULTI(
     InsV2ReduceScatterSequenceExecutor3Level, TopoMatchThreeLevel, InsTempReduceScatterMesh1DZAxisDetour,
     InsTempReduceScatterRHD, InsTempReduceScatterRhdDpuInter);
 REGISTER_ALG_ATTRS(
-    DpuReduceScatterSequenceMeshConcurRHDRHD, topo.supportLevel0Topos = LEVEL0_TOPO_MESH_1D;
-    topo.minTopoLevelNum = TOPO_LEVEL_NUM_3; topo.maxTopoLevelNum = TOPO_LEVEL_NUM_3; topo.isHostDpuOnly = true;
+    DpuReduceScatterSequenceMeshConcurRHDRHD, topo.supportLevel0Topos = LEVEL0_TOPO_MESH_1D; topo.isHostDpuOnly = true;
     // Level1Nhr 硬过滤位（同二级注册，见 executor.cc 对应注释；
     // Level0 GCD=1 的组网 RHD 三级不受 level0 mesh 规则性约束，显式放行）
     topo.isSupportLevel1Nhr = true;

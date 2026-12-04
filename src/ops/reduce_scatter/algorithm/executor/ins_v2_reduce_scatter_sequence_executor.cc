@@ -459,8 +459,7 @@ REGISTER_EXECUTOR_BY_TWO_TEMPS(
     HcclCMDType::HCCL_CMD_REDUCE_SCATTER, DpuReduceScatterSequenceMeshConcurRHD, InsV2ReduceScatterSequenceExecutor,
     TopoMatchTwoLevel, InsTempReduceScatterMesh1DZAxisDetour, InsTempReduceScatterRhdDpuInter);
 REGISTER_ALG_ATTRS(
-    DpuReduceScatterSequenceMeshConcurRHD, topo.supportLevel0Topos = LEVEL0_TOPO_MESH_1D;
-    topo.minTopoLevelNum = TOPO_LEVEL_NUM_2; topo.maxTopoLevelNum = TOPO_LEVEL_NUM_2; topo.isHostDpuOnly = true;
+    DpuReduceScatterSequenceMeshConcurRHD, topo.supportLevel0Topos = LEVEL0_TOPO_MESH_1D; topo.isHostDpuOnly = true;
     // Level1Nhr 硬过滤位：selector 在软策略（preferred）之前按
     // `Level1Nhr && !isSupportLevel1Nhr` 过滤（cost_model.cc:234-239，REDUCE_SCATTER 不在
     // NO_L1NHR_CHECK_OPS 豁免集），缺位时 Level0 GCD=1（level0 mesh 退化、按单级 NHR 处理）
