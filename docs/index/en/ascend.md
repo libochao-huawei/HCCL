@@ -4,7 +4,7 @@ English | [简体中文](../zh/ascend.md)
 
 [Back to the overview](../../README_en.md)
 
-This section lists materials published on the Ascend website, split into technical articles and product documentation. The articles are grouped into training, principles and algorithms, performance optimization, and troubleshooting; product documentation covers the CANN official documents formally released on the Ascend community.
+This section lists technical articles published on the Ascend website, grouped into training, principles and algorithms, performance optimization, and troubleshooting. Product documentation has moved to the [documentation overview](../../README_en.md#product-documentation).
 
 On this page:
 
@@ -13,7 +13,6 @@ On this page:
     - [Principles and Algorithms](#principles-and-algorithms)
     - [Performance Optimization](#performance-optimization)
     - [Troubleshooting](#troubleshooting)
-- [Product Documentation](#product-documentation)
 
 ## Technical Articles
 
@@ -63,9 +62,3 @@ On this page:
 - [Cross-Supernode HCCL Traffic Failure on Atlas 900 A3 SuperPoD](https://www.hiascend.com/zh/developer/techArticles/20260604-5): When communication within a supernode works but fails across supernodes, the logs, link states, and runtime environment must be examined together (Chinese only).
 - [Service Startup Failure from MindIE Ranktable Conflict on A2](https://www.hiascend.com/zh/developer/techArticles/20260603-9): When starting a multi-node inference job, the inference instance (D node) often fails its first start with "npuDeviceID does not allow repetitive element", so the pod does not start. A restart clears the problem (Chinese only).
 - [HCCL Link Failure in Two-Node Kimi-K2.5 Deployment on Atlas 800I A2](https://www.hiascend.com/zh/developer/techArticles/20260602-9): Deploying Kimi-K2.5 on two back-to-back Atlas 800I A2 nodes with vLLM-ascend fails: the MoE expert dispatch operator's internal communication fails and triggers HCCL link establishment failures. Gives a reproducible diagnosis and fix (Chinese only).
-
-## Product Documentation
-
-- [CANN Product Documentation Home](https://www.hiascend.com/document/detail/zh/CANNCommunityEdition/latest/index/index.html): The main entry point to the CANN product documentation, browsable by workflow, functional area, and API reference (Chinese only).
-- [HCCL Collective Communication Library](https://www.hiascend.com/document/detail/zh/CANNCommunityEdition/latest/commlib/hcclug/docs/zh/user_guide/hccl_intro.md): The HCCL collective communication library user guide and API reference (Chinese only).
-- [Communication Operator Development Guide](https://www.hiascend.com/document/detail/zh/CANNCommunityEdition/latest/commlib/commopdev/docs/zh/comm_op_dev_guide/intro.md): How to develop a communication operator on the interfaces provided by the HCOMM communication foundation library (Chinese only).

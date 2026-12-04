@@ -4,7 +4,7 @@
 
 [返回资料总览](../../README.md)
 
-本节收录昇腾官网发布的内容，分为技术文章与产品文档两大类。技术文章按训练相关、原理与算法、性能优化、故障排查四类分组；产品文档为昇腾社区正式发布的CANN官方文档。
+本节收录昇腾官网发布的技术文章，按训练相关、原理与算法、性能优化、故障排查四类分组。产品文档已移至[文档总览](../../README.md#产品文档)。
 
 本页内容：
 
@@ -13,7 +13,6 @@
     - [原理与算法](#原理与算法)
     - [性能优化](#性能优化)
     - [故障排查](#故障排查)
-- [产品文档](#产品文档)
 
 ## 技术文章
 
@@ -63,9 +62,3 @@
 - [Atlas 900 A3 SuperPoD跨超节点HCCL打流失败问题分析与解决方案](https://www.hiascend.com/zh/developer/techArticles/20260604-5)：测试过程中，若出现超节点内通信正常，但跨超节点通信失败的情况，需结合日志、链路状态及运行环境深入排查。
 - [A2 MindIE ranktable冲突导致服务启动失败问题分析与解决](https://www.hiascend.com/zh/developer/techArticles/20260603-9)：在实际部署过程中，发现在启动多机推理任务时，推理实例（D节点）首次启动时常出现npuDeviceID does not allow repetitive element错误，导致Pod启动失败；但重启后问题消失，任务可正常运行。
 - [Atlas 800I A2双机部署Kimi-K2.5时HCCL建链失败问题分析与解决方案](https://www.hiascend.com/zh/developer/techArticles/20260602-9)：Atlas 800I A2双机背靠背组网部署Kimi-K2.5时，vLLM-ascend调用MoE专家分发算子内部通信失败，进而触发HCCL建链失败；文章给出可复现的排查与解决方法。
-
-## 产品文档
-
-- [CANN产品文档首页](https://www.hiascend.com/document/detail/zh/CANNCommunityEdition/latest/index/index.html)：CANN产品文档总入口，可按工作流程、功能领域、API参考等维度查阅CANN相关文档。
-- [HCCL集合通信库](https://www.hiascend.com/document/detail/zh/CANNCommunityEdition/latest/commlib/hcclug/docs/zh/user_guide/hccl_intro.md)：HCCL集合通信库用户指南以及API参考。
-- [通信算子开发指南](https://www.hiascend.com/document/detail/zh/CANNCommunityEdition/latest/commlib/commopdev/docs/zh/comm_op_dev_guide/intro.md)：如何基于HCOMM通信基础库提供的相关接口进行通信算子的开发。
