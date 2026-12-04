@@ -199,13 +199,44 @@ std::string BuildSendRecvBaseTag(uint32_t srTag, uint32_t srcRank, uint32_t dest
 
 gert::Tensor* SetEmptyOutputTensor(
     gert::EagerOpExecutionContext* ctx, size_t index, const gert::StorageShape& shape,
-    const gert::StorageFormat& format, ge::DataType dtype)
+    const gert::StorageFormat& format, ge::DataType dtype, bool isDynamicShape)
 {
-    // GetOutputTensor 返回 const 指针; 对象本体非常量 (与 MallocOutputTensor 内部
-    // GetOutputPointer<Tensor> 写回的是同一运行时对象), const_cast 后复刻其 SetTensorDesc 的字段写入
-    gert::Tensor* outputTensor = const_cast<gert::Tensor*>(ctx->GetOutputTensor(index));
+    // 静态图: 空锚点地址为 GE 规划器预分配的 512B 占位 — 只定形保留实地址, 不重复申请
+    if (!isDynamicShape) {
+        // GetOutputTensor 返回的占位 tensor 与 MallocOutputTensor 内部 GetOutputPointer<Tensor>
+        // 写回的是同一运行时对象, 定形字段直接落在其上
+        gert::Tensor* outputTensor = const_cast<gert::Tensor*>(ctx->GetOutputTensor(index));
+        if (outputTensor == nullptr) {
+            HCCL_ERROR("[SetEmptyOutputTensor] output tensor %zu is null.", index);
+            return nullptr;
+        }
+        outputTensor->MutableStorageShape() = shape.GetStorageShape();
+        outputTensor->MutableOriginShape() = shape.GetOriginShape();
+        outputTensor->SetStorageFormat(format.GetStorageFormat());
+        outputTensor->SetOriginFormat(format.GetOriginFormat());
+        outputTensor->SetDataType(dtype);
+        HCCL_INFO(
+            "[SetEmptyOutputTensor] output %zu set empty (dimNum=%zu), keep pre-allocated addr=%p.", index,
+            shape.GetStorageShape().GetDimNum(), outputTensor->GetAddr());
+        return outputTensor;
+    }
+    // 动态图: eager 不为空 shape 分配 — 最小 shape 申请 + 定形回空。MallocOutputTensor 按
+    // storage shape 字节数申请, 空 shape (0 字节) 会被 eager executor 断言拒绝 — 以恰 1
+    // 元素的最小 shape (各维置 1) 申请过断言拿到实地址, 再把 tensor 定形回原空 shape:
+    // 地址保留 (下游空张量地址恒非空, 消除 null 级联), shape/零计数语义不变 (数据不可读)。
+    // 空 shape 必含零维 (GetShapeSize: 任一维为 0 → 0; 无维为标量 1, 非空), 各维置 1 后恰 1 元素
+    gert::Shape minDims = shape.GetStorageShape();
+    for (size_t i = 0; i < minDims.GetDimNum(); i++) {
+        minDims.SetDim(i, 1);
+    }
+    gert::StorageShape minShape;
+    minShape.MutableOriginShape() = minDims;
+    minShape.MutableStorageShape() = minDims;
+    // 申请到的 tensor 与 GetOutputTensor 是同一运行时对象 (MallocOutputTensor 内部经
+    // GetOutputPointer<Tensor> 写回同一槽位), 后续定形字段写入即落在该对象上
+    gert::Tensor* outputTensor = ctx->MallocOutputTensor(index, minShape, format, dtype);
     if (outputTensor == nullptr) {
-        HCCL_ERROR("[SetEmptyOutputTensor] output tensor %zu is null.", index);
+        HCCL_ERROR("[SetEmptyOutputTensor] output tensor %zu min-shape malloc failed.", index);
         return nullptr;
     }
     outputTensor->MutableStorageShape() = shape.GetStorageShape();
@@ -214,15 +245,17 @@ gert::Tensor* SetEmptyOutputTensor(
     outputTensor->SetOriginFormat(format.GetOriginFormat());
     outputTensor->SetDataType(dtype);
     HCCL_INFO(
-        "[SetEmptyOutputTensor] output %zu set empty (dimNum=%zu), no memory allocated.", index,
-        shape.GetStorageShape().GetDimNum());
+        "[SetEmptyOutputTensor] output %zu set empty (dimNum=%zu) with min-shape allocation, addr=%p.", index,
+        shape.GetStorageShape().GetDimNum(), outputTensor->GetAddr());
     return outputTensor;
 }
 
-gert::Tensor* AllocFusedOutputTensor(gert::EagerOpExecutionContext* ctx, size_t index, const gert::Tensor* inTensor)
+gert::Tensor* AllocFusedOutputTensor(
+    gert::EagerOpExecutionContext* ctx, size_t index, const gert::Tensor* inTensor, bool isDynamicShape)
 {
     if (inTensor->GetShapeSize() == 0) {
-        return SetEmptyOutputTensor(ctx, index, inTensor->GetShape(), inTensor->GetFormat(), inTensor->GetDataType());
+        return SetEmptyOutputTensor(
+            ctx, index, inTensor->GetShape(), inTensor->GetFormat(), inTensor->GetDataType(), isDynamicShape);
     }
     return ctx->MallocOutputTensor(index, inTensor->GetShape(), inTensor->GetFormat(), inTensor->GetDataType());
 }
@@ -384,9 +417,11 @@ gert::Tensor* AllocVOutputTensor(HcclOpState& st, const gert::Tensor* xTensor, i
     }
     outShape.MutableStorageShape().SetDim(0, outDim0);
     outShape.MutableOriginShape().SetDim(0, outDim0);
-    // 空输出 (outDim0==0): GE eager Malloc 不支持 0 字节申请, 只定形不分配;
+    // 空输出 (outDim0==0): GE eager Malloc 不支持 0 字节申请, 走 SetEmptyOutputTensor
+    // 最小 shape 申请定形回空;
     // HCCL 零计数语义允许输出地址为空 (调用方按空操作/无校验路径放行)
-    return (outDim0 == 0) ? SetEmptyOutputTensor(st.ctx, 0, outShape, xTensor->GetFormat(), xTensor->GetDataType()) :
+    return (outDim0 == 0) ? SetEmptyOutputTensor(
+                                st.ctx, 0, outShape, xTensor->GetFormat(), xTensor->GetDataType(), st.isDynamicShape) :
                             st.ctx->MallocOutputTensor(0, outShape, xTensor->GetFormat(), xTensor->GetDataType());
 }
 

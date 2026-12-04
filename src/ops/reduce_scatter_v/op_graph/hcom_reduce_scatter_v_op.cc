@@ -116,7 +116,8 @@ ge::graphStatus HcomReduceScatterVOp::ExtractParamsStatic(hccl::HcclOpState& st)
         hccl::ConvertVCountsToElementUnit(rawSendCounts, dimDispls, otherDims, st.sendCounts, st.sendDispls));
 
     // 输出 shape: outDim0 = rawRecvCount[0] 直取 (recv_count 为首维单位,
-    // 与上游 proto 行为一致, 不再除 otherDims); 空输出 (recv_count=0, 本 rank 只发不收) 只定形不分配,
+    // 与上游 proto 行为一致, 不再除 otherDims); 空输出 (recv_count=0, 本 rank 只发不收) 走
+    // SetEmptyOutputTensor 最小 shape 申请定形回空,
     // HCCL 对 recvCount==0 不校验 recvBuf (CheckReduceScatterVInputParam), 输出地址为空合法
     int64_t outDim0 = 0;
     HCCL_GE_CHK_RET(CheckOutDim0(rawRecvCount[0], outDim0));

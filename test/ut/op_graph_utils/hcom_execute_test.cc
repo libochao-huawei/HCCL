@@ -32,6 +32,8 @@ extern bool g_stubCtxValRet[8];
 extern uint64_t g_stubCtxVal[8];
 extern uint64_t g_stubCclBufSize;
 extern bool g_stubAclAddrCopyNullAsNoop;
+extern size_t g_stubMallocOutputCalls;    // MallocOutputTensor 调用次数 (最小 shape 申请验证)
+extern int64_t g_stubMallocOutputReqSize; // 最近一次申请的元素数 (空输出应为 1)
 
 // 记录桩共享头: StubCommCall 与 g_stub*Calls 单点维护 (op_layer_stub.cc 定义)
 #include "stub/stub_comm_recorder.h"
@@ -77,6 +79,9 @@ protected:
         g_stubArForceFail = false;
         // ADDR 桩空地址放行开关默认关 (仅 Refresh 正向回归用例按需打开)
         g_stubAclAddrCopyNullAsNoop = false;
+        // MallocOutputTensor 观测桩复位
+        g_stubMallocOutputCalls = 0;
+        g_stubMallocOutputReqSize = -1;
     }
 };
 
@@ -286,6 +291,70 @@ TEST_F(ExecuteTest, AllReduceStaticEmptyInputNoOp)
     // 对 count==0 合法成功)。通信入口必须恰好一次: 少于一次 = 路径意外短路跳过通信
     ASSERT_EQ(1U, g_stubArCalls.size());
     EXPECT_EQ(0U, g_stubArCalls[0].count);
+}
+
+TEST_F(ExecuteTest, AllReduceDynamicEmptyOutputMinShapeAlloc)
+{
+    // 动态图空输出: SetEmptyOutputTensor 以恰 1 元素最小 shape (各维置 1) 过 eager Malloc
+    // 的 0 字节断言拿实地址, 再定形回原空 shape — 下游空张量地址恒非空;
+    // 动态全空 count=0 → LaunchBatchDynamic 零计数跳过, 不进通信
+    g_stubCtxVal[kIdxStaticModel] = 0; // 动态图
+    float out[1] = {};
+    HcomAllReduceOp op;
+    hcut::CtxBuilder ctx;
+    ctx.Input({0}, ge::DT_FLOAT, nullptr).Output({0}, ge::DT_FLOAT, out);
+    ctx.Attr(0, "sum").Attr(1, "ut_group").Attr(2, static_cast<int64_t>(0)).Attr(3, static_cast<int64_t>(0));
+
+    EXPECT_EQ(ge::GRAPH_SUCCESS, op.Execute(ctx.Build()));
+    EXPECT_EQ(0U, g_stubArCalls.size()); // count=0 跳过批次, 不下算子
+    // 动态空输出走了最小 shape 申请: 恰 1 元素
+    EXPECT_EQ(1U, g_stubMallocOutputCalls);
+    EXPECT_EQ(1, g_stubMallocOutputReqSize);
+    // 定形回空: shapeSize=0 且地址为申请所得实地址
+    ASSERT_EQ(1U, g_stubOutputTensors.size());
+    EXPECT_EQ(0, g_stubOutputTensors[0]->GetShapeSize());
+    EXPECT_NE(nullptr, g_stubOutputTensors[0]->GetAddr());
+}
+
+TEST_F(ExecuteTest, AllReduceDynamicEmptyOutput2DMinShape)
+{
+    // 动态图 2 维空输出 {0,4}: 最小 shape 为全 1 维 {1,1} (仍恰 1 元素), 定形回 {0,4}
+    g_stubCtxVal[kIdxStaticModel] = 0; // 动态图
+    float out[1] = {};
+    HcomAllReduceOp op;
+    hcut::CtxBuilder ctx;
+    ctx.Input({0, 4}, ge::DT_FLOAT, nullptr).Output({0, 4}, ge::DT_FLOAT, out);
+    ctx.Attr(0, "sum").Attr(1, "ut_group").Attr(2, static_cast<int64_t>(0)).Attr(3, static_cast<int64_t>(0));
+
+    EXPECT_EQ(ge::GRAPH_SUCCESS, op.Execute(ctx.Build()));
+    EXPECT_EQ(0U, g_stubArCalls.size());
+    EXPECT_EQ(1U, g_stubMallocOutputCalls);
+    EXPECT_EQ(1, g_stubMallocOutputReqSize);
+    ASSERT_EQ(1U, g_stubOutputTensors.size());
+    EXPECT_EQ(0, g_stubOutputTensors[0]->GetShapeSize());
+    EXPECT_NE(nullptr, g_stubOutputTensors[0]->GetAddr());
+}
+
+TEST_F(ExecuteTest, AllReduceStaticEmptyOutputKeepsPlaceholder)
+{
+    // 静态图空输出: 空锚点地址为 GE 规划器预分配的 512B 占位, SetEmpty 只定形保留实地址,
+    // 不重复申请 (零 malloc); count=0 语义不变, 直传通信入口
+    float out[1] = {};
+    HcomAllReduceOp op;
+    hcut::CtxBuilder ctx;
+    ctx.Input({0}, ge::DT_FLOAT, nullptr).Output({0}, ge::DT_FLOAT, out);
+    ctx.Attr(0, "sum").Attr(1, "ut_group").Attr(2, static_cast<int64_t>(0)).Attr(3, static_cast<int64_t>(0));
+
+    EXPECT_EQ(ge::GRAPH_SUCCESS, op.Execute(ctx.Build()));
+    // count=0 直传通信入口 (零计数合法成功)
+    ASSERT_EQ(1U, g_stubArCalls.size());
+    EXPECT_EQ(0U, g_stubArCalls[0].count);
+    // 静态空输出只定形: 不走 Malloc
+    EXPECT_EQ(0U, g_stubMallocOutputCalls);
+    // 定形保留注册占位地址, shapeSize=0
+    ASSERT_EQ(1U, g_stubOutputTensors.size());
+    EXPECT_EQ(0, g_stubOutputTensors[0]->GetShapeSize());
+    EXPECT_EQ(static_cast<const void*>(out), g_stubOutputTensors[0]->GetAddr());
 }
 
 TEST_F(ExecuteTest, ReduceStaticEmptyInputNoOp)

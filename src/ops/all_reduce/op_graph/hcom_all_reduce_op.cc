@@ -93,7 +93,7 @@ static ge::graphStatus AllocOutputsAndCalcCracks(hccl::HcclOpState& st, size_t& 
             break;
         }
         inputCount++;
-        gert::Tensor* outTensor = hccl::AllocFusedOutputTensor(st.ctx, i, inTensor);
+        gert::Tensor* outTensor = hccl::AllocFusedOutputTensor(st.ctx, i, inTensor, st.isDynamicShape);
         if (outTensor == nullptr) {
             HCCL_ERROR("[HcomAllReduceOp][ExtractParamsStatic] failed to allocate output tensor %zu.", i);
             return ge::GRAPH_FAILED;
@@ -189,11 +189,12 @@ static ge::graphStatus AllocOutputsAndCalcCounts(hccl::HcclOpState& st, size_t& 
         }
         inputCount++;
 
-        // 0 元素输入同静态路径: 空输出只定形不分配, 零计数在 HCCL 语义内为合法 no-op
+        // 0 元素输入同静态路径: 空输出经 SetEmptyOutputTensor 最小 shape 申请定形回空, 零计数在 HCCL
+        // 语义内为合法 no-op
         gert::Tensor* outTensor = nullptr;
         if (inTensor->GetShapeSize() == 0) {
             outTensor = hccl::SetEmptyOutputTensor(
-                st.ctx, i, inTensor->GetShape(), inTensor->GetFormat(), inTensor->GetDataType());
+                st.ctx, i, inTensor->GetShape(), inTensor->GetFormat(), inTensor->GetDataType(), st.isDynamicShape);
         } else {
             outTensor
                 = st.ctx->MallocOutputTensor(i, inTensor->GetShape(), inTensor->GetFormat(), inTensor->GetDataType());

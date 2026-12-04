@@ -231,7 +231,7 @@ static ge::graphStatus CalcVCRecvDim(hccl::HcclOpState& st, const char* group, i
 // 输出张量分配: AllToAll 镜像 send_data shape; V/VC 收发不等长, 镜像 send_data 会在 recv > send 时
 // 写溢出 — 定形 1-D [outDim0] 按接收侧实际大小分配; 零接收 (V: recvCounts 全 0 / VC: 本 rank 列和为 0)
 // 在 HCCL 语义内合法 (入口 CheckBufNullptr: counts 全零直接成功, recvBuf 可空), 但 GE eager
-// MallocOutputTensor 断言 GetSize()>0 — 空输出改走公共 SetEmptyOutputTensor 只定形不分配
+// MallocOutputTensor 断言 GetSize()>0 — 空输出改走公共 SetEmptyOutputTensor (最小 shape 申请定形回空)
 static ge::graphStatus AllocRecvTensor(
     hccl::HcclOpState& st, HcomAllToAllKind kind, const gert::Tensor* sendData, int64_t outDim0,
     gert::Tensor*& recvData)
@@ -249,8 +249,8 @@ static ge::graphStatus AllocRecvTensor(
         outShape.MutableOriginShape().SetDim(0, outDim0);
         if (outDim0 == 0) {
             recvData = hccl::SetEmptyOutputTensor(
-                st.ctx, HcomAllToAllVOp::OUTPUT_IDX_RECV_DATA, outShape, sendData->GetFormat(),
-                sendData->GetDataType());
+                st.ctx, HcomAllToAllVOp::OUTPUT_IDX_RECV_DATA, outShape, sendData->GetFormat(), sendData->GetDataType(),
+                st.isDynamicShape);
         } else {
             recvData = st.ctx->MallocOutputTensor(
                 HcomAllToAllVOp::OUTPUT_IDX_RECV_DATA, outShape, sendData->GetFormat(), sendData->GetDataType());

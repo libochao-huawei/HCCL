@@ -133,6 +133,11 @@ void* g_stubMallocWsRet = nullptr;
 // 输出分配队列 (hcut::CtxBuilder 注册, 按 index 取; 空 → nullptr 保持旧行为) — 全局域供测试 extern
 std::vector<gert::Tensor*> g_stubOutputTensors;
 
+// MallocOutputTensor 观测桩 (最小 shape 申请验证): 记录调用次数与最近一次申请的元素数,
+// 供 SetEmptyOutputTensor 最小 shape 申请路径断言 (空输出也应恰好申请 1 元素)
+size_t g_stubMallocOutputCalls = 0;
+int64_t g_stubMallocOutputReqSize = -1;
+
 namespace gert {
 
 void* EagerOpExecutionContext::MallocWorkSpace(size_t size)
@@ -150,9 +155,11 @@ Tensor* EagerOpExecutionContext::MallocOutputTensor(
     // 按索引取注册张量 (模型真实现的 index 槽位语义: 静态预赋地址/eager 分配后共享进
     // 同一对象)。弹队列版在 SetEmpty 锚点不消费队列时会错位 (融合空锚点场景), 按索引
     // 恒对齐; 对按下标序全量分配的用例两者等价。
-    (void)shape;
+    (void)format;
     (void)format;
     (void)dtype;
+    g_stubMallocOutputCalls++;
+    g_stubMallocOutputReqSize = shape.GetStorageShape().GetShapeSize();
     if (outputIndex < g_stubOutputTensors.size()) {
         return g_stubOutputTensors[outputIndex];
     }

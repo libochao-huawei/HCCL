@@ -106,12 +106,13 @@ AllocOutputByRankSize(hccl::HcclOpState& st, const char* fnName, uint64_t attrRa
 {
     const gert::Tensor* firstInput = st.ctx->GetInputTensor(HcomAllGatherOp::INPUT_INDEX);
     gert::StorageShape outShape = BuildAllGatherOutShape(firstInput->GetShape().GetOriginShape(), attrRankSizeU);
-    // 空张量输入空张量输出
-    // 由于 GE eager Malloc 不支持 0 字节申请，故只定形不分配内存
+    // 空张量输入空张量输出: GE eager Malloc 不支持 0 字节申请,
+    // 走 SetEmptyOutputTensor 最小 shape 申请定形回空
     gert::Tensor* outTensor = nullptr;
     if (firstInput->GetShapeSize() == 0) {
         outTensor = hccl::SetEmptyOutputTensor(
-            st.ctx, HcomAllGatherOp::OUTPUT_INDEX, outShape, firstInput->GetFormat(), firstInput->GetDataType());
+            st.ctx, HcomAllGatherOp::OUTPUT_INDEX, outShape, firstInput->GetFormat(), firstInput->GetDataType(),
+            st.isDynamicShape);
     } else {
         outTensor = st.ctx->MallocOutputTensor(
             HcomAllGatherOp::OUTPUT_INDEX, outShape, firstInput->GetFormat(), firstInput->GetDataType());
@@ -225,7 +226,7 @@ static ge::graphStatus AllocateFusedOutputs(hccl::HcclOpState& st, size_t inputC
 {
     for (size_t idx = 0; idx < outputCount; idx++) {
         const gert::Tensor* inTensor = st.ctx->GetInputTensor(idx % inputCount);
-        gert::Tensor* outTensor = hccl::AllocFusedOutputTensor(st.ctx, idx, inTensor);
+        gert::Tensor* outTensor = hccl::AllocFusedOutputTensor(st.ctx, idx, inTensor, st.isDynamicShape);
         if (outTensor == nullptr) {
             HCCL_ERROR("[HcomAllGatherOp][ExtractParamsStaticFused] failed to allocate output tensor %zu.", idx);
             return ge::GRAPH_FAILED;

@@ -117,10 +117,12 @@ gert::Tensor* HcomReduceScatterOp::AllocRsOutput(
         outShape.MutableStorageShape().SetDim(0, dim0 / rankSize);
         outShape.MutableOriginShape().SetDim(0, dim0 / rankSize);
     }
-    // 空输出 (输入空 → 输出 0 元素): GE eager Malloc 不支持 0 字节申请, 只定形不分配;
+    // 空输出 (输入空 → 输出 0 元素): GE eager Malloc 不支持 0 字节申请, 走 SetEmptyOutputTensor
+    // 最小 shape 申请定形回空;
     // HCCL 对 recvCount==0 提前成功返回 (HcclReduceScatter), 输出地址为空合法
     return (outShape.GetStorageShape().GetShapeSize() == 0) ?
-               hccl::SetEmptyOutputTensor(st.ctx, index, outShape, inTensor->GetFormat(), inTensor->GetDataType()) :
+               hccl::SetEmptyOutputTensor(
+                   st.ctx, index, outShape, inTensor->GetFormat(), inTensor->GetDataType(), st.isDynamicShape) :
                st.ctx->MallocOutputTensor(index, outShape, inTensor->GetFormat(), inTensor->GetDataType());
 }
 
@@ -260,7 +262,7 @@ ge::graphStatus HcomReduceScatterOp::AllocFusedOutputs(hccl::HcclOpState& st, si
     // 空切片走 SetEmptyOutputTensor (0 字节 Malloc 会报错), 非空按原 shape 申请
     for (size_t op = 0; op < fusedOps; op++) {
         const gert::Tensor* inTensor = st.ctx->GetInputTensor(op);
-        gert::Tensor* outTensor = hccl::AllocFusedOutputTensor(st.ctx, op, inTensor);
+        gert::Tensor* outTensor = hccl::AllocFusedOutputTensor(st.ctx, op, inTensor, st.isDynamicShape);
         if (outTensor == nullptr) {
             HCCL_ERROR("[HcomReduceScatterOp][AllocFusedOutputs] failed to allocate output %zu.", op);
             return ge::GRAPH_FAILED;
@@ -313,7 +315,7 @@ ge::graphStatus HcomReduceScatterOp::ExtractParamsStaticFused(
     }
 
     // 全空融合: 无数据可通信 — count=0 走引擎 recvCount==0 提前成功 (reduce_scatter.cc, 同单算子
-    // 空输入口径), 空输出只定形不分配; 按数据量判定与布局无关, 不再测均匀槽位
+    // 空输入口径), 空输出走 SetEmptyOutputTensor; 按数据量判定与布局无关, 不再测均匀槽位
     if (std::all_of(inBytes.begin(), inBytes.end(), [](uint64_t bytes) {
             return bytes == 0;
         })) {
@@ -322,7 +324,7 @@ ge::graphStatus HcomReduceScatterOp::ExtractParamsStaticFused(
         for (size_t op = 0; op < fusedOps; op++) {
             const gert::Tensor* inTensor = st.ctx->GetInputTensor(op);
             gert::Tensor* outTensor = hccl::SetEmptyOutputTensor(
-                st.ctx, op, inTensor->GetShape(), inTensor->GetFormat(), inTensor->GetDataType());
+                st.ctx, op, inTensor->GetShape(), inTensor->GetFormat(), inTensor->GetDataType(), st.isDynamicShape);
             if (outTensor == nullptr) {
                 HCCL_ERROR("[HcomReduceScatterOp][ExtractParamsStaticFused] failed to set empty output %zu.", op);
                 return ge::GRAPH_FAILED;

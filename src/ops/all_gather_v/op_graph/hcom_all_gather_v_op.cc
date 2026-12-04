@@ -171,7 +171,8 @@ ge::graphStatus HcomAllGatherVOp::ExtractParamsStatic(hccl::HcclOpState& st)
         hccl::ConvertVCountsToElementUnit(rawRecvCounts, dimDispls, otherDims, st.recvCounts, st.recvDispls));
 
     // 输出 shape: outDim0 = max(dimDispls[i] + rawRecvCounts[i]) (首维单位, 与上游 proto 行为一致),
-    // 不再除 otherDims; 空输出 (各 rank 接收量全 0) 只定形不分配; HCCL 侧 recvCounts 全 0 为合法
+    // 不再除 otherDims; 空输出 (各 rank 接收量全 0) 走 SetEmptyOutputTensor 最小 shape 申请定形回空;
+    // HCCL 侧 recvCounts 全 0 为合法
     // 空操作、允许 recvBuf 为空 (CheckAllGatherVRecvAndGetRank), 输出地址为空合法
     int64_t outDim0 = 0;
     HCCL_GE_CHK_RET(CalcOutDim0(dimDispls, rawRecvCounts, outDim0));

@@ -103,7 +103,7 @@ public:
 // 读取长度以 shape 声明的元素数为准 (调用方 buffer 可能大于 shape, 如实测 shape=[2] 但 buffer 64 元素);
 // tensor 为空 / addr 为空 / 非 host placement / dtype 非 INT32|INT64 / shape 非静态 / buffer 小于 shape → GRAPH_FAILED
 // 注: 本接口面向输入侧 counts/displs 张量 (形状恒为 [rankSize] 等参数形状, 0 元素/空地址属喂参异常, 报错),
-// 与 SetEmptyOutputTensor 的输出侧空定形 (0 元素输出合法, 不分配数据) 是两个角色, 契约不冲突
+// 与 SetEmptyOutputTensor 的输出侧空定形 (0 元素输出合法, 实地址 + 空 shape) 是两个角色, 契约不冲突
 ge::graphStatus ReadHostU64Vector(const gert::Tensor* tensor, std::vector<uint64_t>& values);
 
 // host 直读, device 数据 D2H 后读取 (Execute 运行期场景); host 分支转调 ReadHostU64Vector
@@ -123,20 +123,22 @@ ge::graphStatus ReadU64VectorWithD2HNoSync(const gert::Tensor* tensor, std::vect
 // 用于契约校验失败时定位调用方实际喂入的数据 (如 padding 长度、全局索引或精确 rankSize)
 std::string DumpU64TensorInfo(const gert::Tensor* tensor, const std::vector<uint64_t>& values);
 
-// 空输出 (0 元素) 定形: GE eager MallocOutputTensor 不支持 0 字节申请
-// (ge eager_op_execution_context.cc 断言 GetSize()>0, 报 "Malloc output tensor data failed, size: 0"),
-// 而零计数在 HCCL 语义内合法 (RS: HcclReduceScatter recvCount==0 提前成功; RSV: recvCount==0 不校验
-// recvBuf; AGV: recvCounts 全 0 为空操作、允许 recvBuf 为空)。故空输出改为只设置形状/格式/类型、
-// 不分配数据 — 输出地址为 nullptr, 由通信入口按零计数语义跳过访问。
+// 空输出 (0 元素) 定形, 动静分口径:
+// - 动态图 (isDynamicShape=true): eager 不为空 shape 分配 (空 shape 0 字节会被 eager
+//   executor 断言拒绝, "Malloc output tensor data failed, size: 0") — 以恰 1 元素的最小
+//   shape (storage shape 各维置 1) 申请拿实地址再定形回原空 shape: 下游空张量地址恒
+//   非空 (消除 null 级联), shape/零计数语义不变 (数据不可读)。
+// - 静态图 (false): 空锚点地址为 GE 规划器预分配的 512B 占位 — 只定形保留实地址。
+// 零计数在 HCCL 语义内合法 (RS recvCount==0 提前成功; RSV 不校验 recvBuf; AGV 全 0 空操作)。
 // 返回输出 Tensor (与 MallocOutputTensor 同款), 失败返回 nullptr。
 gert::Tensor* SetEmptyOutputTensor(
     gert::EagerOpExecutionContext* ctx, size_t index, const gert::StorageShape& shape,
-    const gert::StorageFormat& format, ge::DataType dtype);
+    const gert::StorageFormat& format, ge::DataType dtype, bool isDynamicShape);
 
-// 融合路径输出分配: 空输入走 SetEmptyOutputTensor (0 字节 Malloc 会报错; 静态图
-// 空锚点地址为 GE 预分配的 512B 占位, SetEmpty 只定形即保留实地址, 通信与布局
-// 校验按实际地址判), 非空按原 shape 申请。
-gert::Tensor* AllocFusedOutputTensor(gert::EagerOpExecutionContext* ctx, size_t index, const gert::Tensor* inTensor);
+// 融合路径输出分配: 空输入走 SetEmptyOutputTensor (静态图保留 GE 占位地址/动态图最小
+// shape 申请, 通信与布局按实际地址判), 非空按原 shape 申请。
+gert::Tensor* AllocFusedOutputTensor(
+    gert::EagerOpExecutionContext* ctx, size_t index, const gert::Tensor* inTensor, bool isDynamicShape);
 
 // ---- V 变体 (AllGatherV / ReduceScatterV) 公共参数工具 (动静态提取共用) ----
 
@@ -180,8 +182,8 @@ ge::graphStatus ConvertVCountsToElementUnit(
 ge::graphStatus GetVRankSizeByGroup(const char* group, const char* opName, uint32_t& rankSize);
 
 // 单输出 V 算子的输出分配: outShape 拷贝 x 的 storage/origin shape 且 dim0 置 outDim0,
-// outDim0==0 走 SetEmptyOutputTensor 只定形不分配 (GE eager Malloc 不支持 0 字节申请;
-// HCCL 零计数语义允许输出地址为空), 否则 MallocOutputTensor; 失败返回 nullptr (调用方报错)
+// outDim0==0 走 SetEmptyOutputTensor (最小 shape 申请拿实地址后定形回空, HCCL 零计数
+// 语义不变), 否则 MallocOutputTensor; 失败返回 nullptr (调用方报错)
 gert::Tensor* AllocVOutputTensor(HcclOpState& st, const gert::Tensor* xTensor, int64_t outDim0);
 
 // counts/displs 逐 rank INFO 摘要: rankSize 大时逐条打印会刷爆日志, 合并为单条
