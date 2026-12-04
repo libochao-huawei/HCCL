@@ -41,7 +41,9 @@ constexpr u32 LEVEL2_IDX = 2;
  * recv 区会溢出覆盖相邻服务器的 rsResult 窗口，L2 末段 rx 数据滞留被 AGL1 汇聚读走
  * （l1dev 实测 409：72 源仅合并 24）。DPU 变体下 scratch 迁 meshComm 独立区
  * （meshCommBuffOffset_，OrchestrateLoop 已预算），AGL2 保持 CCL 别名网格（rsResult 同位），
- * 装载 ISS=0 读 DpuInter 平铺终写。AICPU/device 变体维持 0913d1eb 既定三同基布局零变化。 */
+ * 装载 ISS=0 读 DpuInter 平铺终写。device RHD 变体另有非 2 幂 σ 槽原位重排覆盖未读输入的
+ * 问题，scratch 同样迁 meshComm 独立区（见 ReduceScatterIsDeviceRhdTemplate）；NHR 变体维持
+ * 三同基布局。 */
 template <typename T>
 struct Reduce3LIsDpuOffloadTemplate : std::false_type {};
 template <>
@@ -49,10 +51,10 @@ struct Reduce3LIsDpuOffloadTemplate<InsTempReduceScatterRhdDpuInter> : std::true
 template <>
 struct Reduce3LIsDpuOffloadTemplate<InsTempAllGatherRHDDPU> : std::true_type {};
 
-template <typename TopoMatch, typename FirstTemplate, typename SecondTemplate>
-constexpr bool REDUCE_RAIL_MESH_RHD
-    = std::is_same_v<TopoMatch, TopoMatchTwoLevel> && std::is_same_v<FirstTemplate, InsTempReduceScatterMesh1D>
-      && std::is_same_v<SecondTemplate, InsTempReduceScatterRHD>;
+template <typename T>
+struct ReduceScatterIsDeviceRhdTemplate : std::false_type {};
+template <>
+struct ReduceScatterIsDeviceRhdTemplate<InsTempReduceScatterRHD> : std::true_type {};
 
 template <
     typename AlgTopoMatch, typename AlgTemplate0, typename AlgTemplate1, typename AlgTemplate2, typename AlgTemplate3,
@@ -499,15 +501,12 @@ void ReduceSequenceExecutorAicpu3Level<
     }
     tempAlgParamsRSL1.buffInfo.inBuffBaseOff = 0;
     tempAlgParamsRSL1.buffInfo.outBuffBaseOff = 0;
-    if constexpr (Reduce3LIsDpuOffloadTemplate<AlgTemplate2>::value) {
-        // DPU 卸载变体（经 L2=RhdDpuInter 判定；L1 模板 device RHD 两种变体同名不可判）：
-        // RSL1（device RHD）scratch 同样隔离到 meshComm 区
-        // （hcclBuffBaseOff = meshCommBuffOffset_）——其 acc+recv 双区与 rsResult 输入区同基时
-        // recv 溢出会覆盖相邻区域，破坏后续相位读源。
-        // AICPU/device 三级维持三同基（0913d1eb 绿基线）不变。
-        tempAlgParamsRSL1.buffInfo.hcclBuffBaseOff = meshCommBuffOffset_;
-    } else if constexpr (REDUCE_RAIL_MESH_RHD<AlgTopoMatch, AlgTemplate0, AlgTemplate1>) {
-        // 非 2 幂时 RHD 会重排份额槽，原始输入必须保留到镜像完成。
+    if constexpr (
+        Reduce3LIsDpuOffloadTemplate<AlgTemplate2>::value || ReduceScatterIsDeviceRhdTemplate<AlgTemplate1>::value) {
+        // DPU 卸载变体（经 L2=RhdDpuInter 判定）acc+recv 双区与 rsResult 输入区同基时，
+        // recv 溢出会覆盖相邻区域；device RHD（经 L1 模板判定）非 2 幂时按 σ 重排份额槽，
+        // 原位搬移会覆盖尚未读走的输入片。两者 RSL1 scratch 均隔离到 meshComm 区
+        // （hcclBuffBaseOff = meshCommBuffOffset_）。
         tempAlgParamsRSL1.buffInfo.hcclBuffBaseOff = meshCommBuffOffset_;
     } else {
         tempAlgParamsRSL1.buffInfo.hcclBuffBaseOff = 0;
@@ -551,11 +550,11 @@ void ReduceSequenceExecutorAicpu3Level<
     }
     tempAlgParamsRSL2.buffInfo.inBuffBaseOff = rankIdxLevel1_ * sliceSizeRSL1;
     tempAlgParamsRSL2.buffInfo.outBuffBaseOff = rankIdxLevel1_ * sliceSizeRSL1;
-    if constexpr (Reduce3LIsDpuOffloadTemplate<AlgTemplate2>::value) {
-        // DPU 卸载变体（RhdDpuInter）：scratch（acc+recv 双区 2×Σunit）迁 meshComm 独立区，
-        // 与 rsResult 输入/输出区物理隔离
-        // （hcclBuffBaseOff = meshCommBuffOffset_）。三同基布局下 recv 区溢出覆盖相邻服务器
-        // rsResult 窗口，末段 rx 滞留被 AGL1 汇聚读走（409：72 源仅 24）。
+    if constexpr (
+        Reduce3LIsDpuOffloadTemplate<AlgTemplate2>::value || ReduceScatterIsDeviceRhdTemplate<AlgTemplate2>::value) {
+        // RSL2 scratch（acc+recv 双区 2×Σunit）迁 meshComm 独立区，与 rsResult 输入/输出区
+        // 物理隔离（hcclBuffBaseOff = meshCommBuffOffset_）：DPU 变体三同基下 recv 区溢出
+        // 覆盖相邻服务器 rsResult 窗口（409：72 源仅 24）；device RHD 非 2 幂 σ 重排原位覆盖输入。
         tempAlgParamsRSL2.buffInfo.hcclBuffBaseOff = meshCommBuffOffset_;
         // 终写槽位预烘焙：DpuInter 终写为平铺式（OUT[base] 无 alg-rank 项，模板契约不可改），
         // 但 AGL2 网格交换要求每个 rank 的终态 unit 落在**自己的 owner 槽** [base+σ(myIdx)·SS2]。
@@ -564,11 +563,13 @@ void ReduceSequenceExecutorAicpu3Level<
         // 陈旧槽(=本 pod 的 24 源 L1 结果)覆盖 rep 侧就位的 72 源终值——409 的 24=pod2
         // 精确来源。预烘焙 σ(myIdx)·sliceSize 进 outBase/inBase（AGL2 同式），flat 终写与
         // AGL2 装载各自落到本 rank 自己的 owner 槽，MAIN 交换的每个槽在两侧语义一致。
-        tempAlgParamsRSL2.buffInfo.outBuffBaseOff
-            = rankIdxLevel1_ * sliceSizeRSL1
-              + static_cast<u64>(
-                    RhdUnitStartOfRank(static_cast<u32>(rankSizeLevel2_), static_cast<u32>(rankIdxLevel2_)))
-                    * tempAlgParamsRSL2.sliceSize;
+        if constexpr (Reduce3LIsDpuOffloadTemplate<AlgTemplate2>::value) {
+            tempAlgParamsRSL2.buffInfo.outBuffBaseOff
+                = rankIdxLevel1_ * sliceSizeRSL1
+                  + static_cast<u64>(
+                        RhdUnitStartOfRank(static_cast<u32>(rankSizeLevel2_), static_cast<u32>(rankIdxLevel2_)))
+                        * tempAlgParamsRSL2.sliceSize;
+        }
     } else {
         tempAlgParamsRSL2.buffInfo.hcclBuffBaseOff = rankIdxLevel1_ * sliceSizeRSL1;
     }
@@ -758,7 +759,8 @@ HcclResult ReduceSequenceExecutorAicpu3Level<
 
     // RHD 使用均匀的非空分片。非整除的末尾数据在 CCL 末端补齐，完成后仅回拷有效字节。
     constexpr bool stageRhdTail = Reduce3LIsDpuOffloadTemplate<AlgTemplate2>::value
-                                  || REDUCE_RAIL_MESH_RHD<AlgTopoMatch, AlgTemplate0, AlgTemplate1>;
+                                  || ReduceScatterIsDeviceRhdTemplate<AlgTemplate1>::value
+                                  || ReduceScatterIsDeviceRhdTemplate<AlgTemplate2>::value;
     u32 totalRankAlign = rankSizeLevel0_ * rankSizeLevel1_;
     if (!skipLevel2_) {
         totalRankAlign *= rankSizeLevel2_;
@@ -1063,8 +1065,8 @@ REGISTER_EXEC_V2_MULTI(
     InsTempAllGatherRHD, InsTempAllGatherRHD, InsTempAllGatherMesh1D1DZAxisDetour);
 REGISTER_ALG_ATTRS(
     AicpuReduceSequenceMeshConcurRHD, topo.supportLevel0Topos = LEVEL0_TOPO_MESH_1D; topo.isSupportLevel1Nhr = true;
-    topo.minTopoLevelNum = TOPO_LEVEL_NUM_2; topo.maxTopoLevelNum = TOPO_LEVEL_NUM_2;
-    op.unsupportedDataTypes = UNSUPPORTED_64BIT; op.isSupportInplace = false; op.isSupportProd = false;
+    topo.minTopoLevelNum = TOPO_LEVEL_NUM_2; topo.maxTopoLevelNum = TOPO_LEVEL_NUM_3;
+    op.unsupportedDataTypes = UNSUPPORTED_64BIT; op.isSupportInplace = true; op.isSupportProd = false;
     topo.topoCustomCheck = [](const TopoInfoWithNetLayerDetails*) -> bool {
         return false;
     });
@@ -1077,7 +1079,7 @@ REGISTER_EXEC_V2_MULTI(
 REGISTER_ALG_ATTRS(
     AicpuReduceSequenceMeshConcurRHDRHD, topo.supportLevel0Topos = LEVEL0_TOPO_MESH_1D; topo.isSupportLevel1Nhr = true;
     topo.minTopoLevelNum = TOPO_LEVEL_NUM_3; topo.maxTopoLevelNum = TOPO_LEVEL_NUM_3;
-    op.unsupportedDataTypes = UNSUPPORTED_64BIT; op.isSupportInplace = false; op.isSupportProd = false;
+    op.unsupportedDataTypes = UNSUPPORTED_64BIT; op.isSupportInplace = true; op.isSupportProd = false;
     topo.topoCustomCheck = [](const TopoInfoWithNetLayerDetails*) -> bool {
         return false;
     });
@@ -1093,7 +1095,7 @@ REGISTER_EXEC_V2_MULTI(
 REGISTER_ALG_ATTRS(
     DpuReduceSequenceMeshConcurRHDRHD, topo.supportLevel0Topos = LEVEL0_TOPO_MESH_1D; topo.isHostDpuOnly = true;
     topo.isSupportLevel1Nhr = true; topo.minTopoLevelNum = TOPO_LEVEL_NUM_3; topo.maxTopoLevelNum = TOPO_LEVEL_NUM_3;
-    op.unsupportedDataTypes = UNSUPPORTED_64BIT; op.isSupportInplace = false; op.isSupportProd = false;
+    op.unsupportedDataTypes = UNSUPPORTED_64BIT; op.isSupportInplace = true; op.isSupportProd = false;
     topo.topoCustomCheck = [](const TopoInfoWithNetLayerDetails*) -> bool {
         return false;
     };
