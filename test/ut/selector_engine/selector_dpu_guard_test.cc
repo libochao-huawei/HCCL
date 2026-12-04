@@ -273,6 +273,136 @@ TEST(ReduceScatterDpuPipelineGuardTest, NonSpecialInputSelectsPipelineAlgo)
     EXPECT_EQ(algName, "DpuReduceScatterPipeLineMeshNHRMesh");
 }
 
+// CLOS：8/16 rank 且 <=64MB 走 MeshMesh，其余走 NHRMesh。
+TopoInfoWithNetLayerDetails MakeTwoLevelClosTopo(u32 rankSize)
+{
+    TopoInfoWithNetLayerDetails topo{};
+    topo.userRankSize = rankSize;
+    topo.topoLevelNums = 2;
+    topo.level0Topo = Level0Shape::CLOS;
+    topo.deviceNumPerModule = 8;
+    // 实例尺寸乘积等于 rankSize，L0 实例数不是 1。
+    topo.netLayerDetails.localNetInsSizeOfLayer = {rankSize / 2, 2};
+    return topo;
+}
+
+OpParam MakeClosParam(
+    u64 count, HcclDataType dataType = HCCL_DATA_TYPE_FP32, HcclReduceOp reduceType = HcclReduceOp::HCCL_REDUCE_SUM)
+{
+    OpParam param{};
+    param.opType = HcclCMDType::HCCL_CMD_REDUCE_SCATTER;
+    param.DataDes.count = count;
+    param.DataDes.dataType = dataType;
+    param.reduceType = reduceType;
+    return param;
+}
+
+TEST(ReduceScatterDpuClosSelectTest, Rank8At64MbSelectsMeshMesh)
+{
+    // 总量正好 64MB
+    TopoInfoWithNetLayerDetails topo = MakeTwoLevelClosTopo(8);
+    OpParam param = MakeClosParam((64ULL * 1024 * 1024) / (4 * 8));
+    ReduceScatterAutoSelector selector;
+    AutoSelectorBase& selectorBase = selector;
+
+    std::string algName;
+    SelectorStatus ret = selectorBase.SelectDPUAlgo(&topo, param, {}, algName);
+
+    EXPECT_EQ(ret, SelectorStatus::MATCH);
+    EXPECT_EQ(algName, "DpuReduceScatterSequenceMeshMesh");
+}
+
+TEST(ReduceScatterDpuClosSelectTest, Rank8Above64MbSelectsNhrMesh)
+{
+    // 总量超过 64MB 1 个元素
+    TopoInfoWithNetLayerDetails topo = MakeTwoLevelClosTopo(8);
+    OpParam param = MakeClosParam((64ULL * 1024 * 1024) / (4 * 8) + 1);
+    ReduceScatterAutoSelector selector;
+    AutoSelectorBase& selectorBase = selector;
+
+    std::string algName;
+    SelectorStatus ret = selectorBase.SelectDPUAlgo(&topo, param, {}, algName);
+
+    EXPECT_EQ(ret, SelectorStatus::MATCH);
+    EXPECT_EQ(algName, "DpuReduceScatterSequenceNHRMesh");
+}
+
+TEST(ReduceScatterDpuClosSelectTest, Rank16SmallSelectsMeshMesh)
+{
+    // 16 rank 小包
+    TopoInfoWithNetLayerDetails topo = MakeTwoLevelClosTopo(16);
+    OpParam param = MakeClosParam(512);
+    ReduceScatterAutoSelector selector;
+    AutoSelectorBase& selectorBase = selector;
+
+    std::string algName;
+    SelectorStatus ret = selectorBase.SelectDPUAlgo(&topo, param, {}, algName);
+
+    EXPECT_EQ(ret, SelectorStatus::MATCH);
+    EXPECT_EQ(algName, "DpuReduceScatterSequenceMeshMesh");
+}
+
+TEST(ReduceScatterDpuClosSelectTest, Rank32SmallSelectsNhrMesh)
+{
+    // >=32 rank 小包也走 NHRMesh
+    TopoInfoWithNetLayerDetails topo = MakeTwoLevelClosTopo(32);
+    OpParam param = MakeClosParam(512);
+    ReduceScatterAutoSelector selector;
+    AutoSelectorBase& selectorBase = selector;
+
+    std::string algName;
+    SelectorStatus ret = selectorBase.SelectDPUAlgo(&topo, param, {}, algName);
+
+    EXPECT_EQ(ret, SelectorStatus::MATCH);
+    EXPECT_EQ(algName, "DpuReduceScatterSequenceNHRMesh");
+}
+
+TEST(ReduceScatterDpuClosSelectTest, Rank32Int64FallsBackToMeshMesh)
+{
+    // NHRMesh 不支持 64bit
+    TopoInfoWithNetLayerDetails topo = MakeTwoLevelClosTopo(32);
+    OpParam param = MakeClosParam(512, HCCL_DATA_TYPE_INT64, HcclReduceOp::HCCL_REDUCE_SUM);
+    ReduceScatterAutoSelector selector;
+    AutoSelectorBase& selectorBase = selector;
+
+    std::string algName;
+    SelectorStatus ret = selectorBase.SelectDPUAlgo(&topo, param, {}, algName);
+
+    EXPECT_EQ(ret, SelectorStatus::MATCH);
+    EXPECT_EQ(algName, "DpuReduceScatterSequenceMeshMesh");
+}
+
+TEST(ReduceScatterDpuClosSelectTest, Rank32ProdFallsBackToMeshMesh)
+{
+    // NHRMesh 不支持 PROD
+    TopoInfoWithNetLayerDetails topo = MakeTwoLevelClosTopo(32);
+    OpParam param = MakeClosParam(512, HCCL_DATA_TYPE_FP16, HcclReduceOp::HCCL_REDUCE_PROD);
+    ReduceScatterAutoSelector selector;
+    AutoSelectorBase& selectorBase = selector;
+
+    std::string algName;
+    SelectorStatus ret = selectorBase.SelectDPUAlgo(&topo, param, {}, algName);
+
+    EXPECT_EQ(ret, SelectorStatus::MATCH);
+    EXPECT_EQ(algName, "DpuReduceScatterSequenceMeshMesh");
+}
+
+TEST(ReduceScatterDpuClosSelectTest, Rank8Above64MbFp64FallsBackToMeshMesh)
+{
+    // rank8 超 64MB 本该走 NHRMesh，但 FP64 不支持，回退 MeshMesh
+    TopoInfoWithNetLayerDetails topo = MakeTwoLevelClosTopo(8);
+    OpParam param
+        = MakeClosParam((64ULL * 1024 * 1024) / (8 * 8) + 1, HCCL_DATA_TYPE_FP64, HcclReduceOp::HCCL_REDUCE_SUM);
+    ReduceScatterAutoSelector selector;
+    AutoSelectorBase& selectorBase = selector;
+
+    std::string algName;
+    SelectorStatus ret = selectorBase.SelectDPUAlgo(&topo, param, {}, algName);
+
+    EXPECT_EQ(ret, SelectorStatus::MATCH);
+    EXPECT_EQ(algName, "DpuReduceScatterSequenceMeshMesh");
+}
+
 // ---------- 守护点 5: ReduceScatter SelectNdaAlgo ----------
 TEST(ReduceScatterNdaPipelineGuardTest, SpecialInputsFallBackToSequenceAlgo)
 {

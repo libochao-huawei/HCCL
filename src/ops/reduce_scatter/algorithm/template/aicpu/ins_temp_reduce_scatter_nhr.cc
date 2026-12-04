@@ -140,6 +140,14 @@ HcclResult InsTempReduceScatterNHR::KernelRun(
     }
     tempAlgParams_ = tempAlgParams;
     channels_ = templateResource.channels;
+    // 单 rank 没通道就跳过；多 rank 没通道说明建链异常，直接报错。
+    if (channels_.empty()) {
+        CHK_PRT_RET(
+            templateRankSize_ > 1, HCCL_ERROR("[InsTempReduceScatterNHR] channels is empty for multi-rank level0."),
+            HCCL_E_INTERNAL);
+        HCCL_INFO("[InsTempReduceScatterNHR] channels is empty (single-rank level0), skip L0 NHR.");
+        return HCCL_SUCCESS;
+    }
     dataType_ = param.DataDes.dataType;
     dataTypeSize_ = DATATYPE_SIZE_TABLE[dataType_];
     // Reduce 仅注册 output 侧时 inputSymWindow 为空，RS 阶段必须回退 CCL，
@@ -310,7 +318,8 @@ HcclResult InsTempReduceScatterNHR::PostLocalCopy(const std::vector<ThreadHandle
         DataSlice src = DataSlice(srcAddr, scOff, sizeOut[channelIdx]);
         DataSlice dst = DataSlice(tempAlgParams_.buffInfo.outputPtr, outOff, sizeOut[channelIdx]);
 
-        if (tempAlgParams_.buffInfo.hcclBuffType != tempAlgParams_.buffInfo.outBuffType || scOff != outOff) {
+        if (srcAddr != tempAlgParams_.buffInfo.outputPtr
+            || tempAlgParams_.buffInfo.hcclBuffType != tempAlgParams_.buffInfo.outBuffType || scOff != outOff) {
             CHK_RET(LocalCopy(q, src, dst));
         }
     }

@@ -16,6 +16,7 @@
 #if CANN_VERSION_NUM >= CANN_VERSION(9, 0, 0)
 #include "ins_temp_reduce_scatter_rhd_dpu_inter.h"
 #endif
+#include "ins_temp_reduce_scatter_nhr.h"
 #include "ins_temp_reduce_scatter_nhr_dpu.h"
 
 #include "alg_attrs_registry.h"
@@ -471,4 +472,21 @@ REGISTER_ALG_ATTRS(
         return false;
     };);
 #endif // CANN_VERSION_NUM >= CANN_VERSION(9, 0, 0)
+
+// CLOS 两级：L0 走 NHR，L1 走 hostdpu Mesh。
+REGISTER_EXECUTOR_BY_TWO_TEMPS(
+    HcclCMDType::HCCL_CMD_REDUCE_SCATTER, DpuReduceScatterSequenceNHRMesh, InsV2ReduceScatterSequenceExecutor,
+    TopoMatchTwoLevel, InsTempReduceScatterNHR, InsTempReduceScatterMesh1dDpu);
+REGISTER_ALG_ATTRS(
+    DpuReduceScatterSequenceNHRMesh, topo.supportLevel0Topos = LEVEL0_TOPO_CLOS;
+    topo.minTopoLevelNum = TOPO_LEVEL_NUM_2; topo.maxTopoLevelNum = TOPO_LEVEL_NUM_3; topo.isHostDpuOnly = true;
+    topo.isSupportLevel1Nhr = true; topo.isSupportLevel0PcieMix = false;
+    topo.supportDevTypes = {HcclDevType::DEV_TYPE_950, HcclDevType::DEV_TYPE_960};
+    topo.topoCustomCheck = [](const TopoInfoWithNetLayerDetails* topo) -> bool {
+        return topo->level0Topo == Level0Shape::CLOS && !topo->level0PcieMix;
+    };
+    op.isSupportProd = false; op.unsupportedDataTypes = UNSUPPORTED_64BIT;
+    op.opCustomCheck = [](const OpParam& opParam, const TopoInfoWithNetLayerDetails* topoInfo) -> bool {
+        return !CanUseDpuInlineReduce(opParam, topoInfo);
+    };);
 } // namespace ops_hccl

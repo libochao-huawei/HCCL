@@ -18,6 +18,9 @@
 #include "op_common.h"
 
 namespace ops_hccl {
+
+constexpr u64 RS_DPU_CLOS_NHRMESH_MESH_MAX_DATA_SIZE = 64ULL * 1024 * 1024;
+
 namespace {
 
     void SelectDpuReduceScatterSequenceAlgo(
@@ -26,6 +29,29 @@ namespace {
         selectAlgName = CanUseDpuInlineReduce(opParam, topoInfo) ? "DpuReduceScatterSequenceMeshNHR" :
                                                                    "DpuReduceScatterSequenceMeshMesh";
         HCCL_INFO("[ReduceScatterAutoSelector] Using algo %s", selectAlgName.c_str());
+    }
+
+    // CLOS：inline 可用、pcieMix、8/16 rank 小包、特殊类型和 rank<8 走原选路，其余走 NHRMesh。
+    void SelectDpuReduceScatterClosAlgo(
+        const OpParam& opParam, const TopoInfoWithNetLayerDetails* topoInfo, std::string& selectAlgName)
+    {
+        const u32 rankSize = topoInfo->userRankSize;
+        const u64 perRankBytes
+            = static_cast<u64>(opParam.DataDes.count) * DATATYPE_SIZE_TABLE[opParam.DataDes.dataType];
+        const u64 totalBytes = perRankBytes * static_cast<u64>(topoInfo->userRankSize);
+        const bool isSpecial = IsDataTypeOrReduceTypeSpecial(opParam);
+        const bool preferMesh
+            = isSpecial || ((rankSize == 8 || rankSize == 16) && totalBytes <= RS_DPU_CLOS_NHRMESH_MESH_MAX_DATA_SIZE);
+        if (CanUseDpuInlineReduce(opParam, topoInfo) || topoInfo->level0PcieMix || preferMesh || rankSize < 8) {
+            SelectDpuReduceScatterSequenceAlgo(opParam, topoInfo, selectAlgName);
+        } else {
+            selectAlgName = "DpuReduceScatterSequenceNHRMesh";
+        }
+        HCCL_INFO(
+            "[ReduceScatterAutoSelector] SelectDPUAlgo CLOS rankSize[%u], perRankBytes[%llu], "
+            "totalBytes[%llu], isSpecial[%d], pcieMix[%d], selectAlgName[%s]",
+            rankSize, perRankBytes, totalBytes, static_cast<s32>(isSpecial), static_cast<s32>(topoInfo->level0PcieMix),
+            selectAlgName.c_str());
     }
 
 } // namespace
@@ -672,6 +698,9 @@ SelectorStatus ReduceScatterAutoSelector::SelectDPUAlgo(
                 SelectDpuReduceScatterSequenceAlgo(opParam, topoInfo, selectAlgName);
                 return SelectorStatus::MATCH;
             }
+        } else if (topoInfo->level0Topo == Level0Shape::CLOS) {
+            SelectDpuReduceScatterClosAlgo(opParam, topoInfo, selectAlgName);
+            return SelectorStatus::MATCH;
         } else {
             SelectDpuReduceScatterSequenceAlgo(opParam, topoInfo, selectAlgName);
             return SelectorStatus::MATCH;
