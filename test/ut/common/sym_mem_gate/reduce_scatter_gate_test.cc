@@ -12,16 +12,17 @@
 // 被测对象：RefreshSymmetricMemory / CheckDayuMainboard / IsDayuSymMemAllowedOp（op_common.cc）
 //           IsReduceOpSymMemDeterministic 的 MultiLink 白名单（sym_mem_gate.cc）
 // 覆盖点：
-//   1. 大禹机型 + AICPU_TS + 单级拓扑放行 ReduceScatter（SoleNHRMultiLink）
-//   2. 大禹机型门禁否决：多级拓扑、非大禹主板、主板查询失败、device 查询失败、AIV 引擎
+//   1. 大禹机型 + AICPU_TS + 两级以内纯 CLOS 拓扑放行 ReduceScatter（SoleNHRMultiLink）
+//   2. 大禹机型门禁否决：非 CLOS 层、超过两级、非大禹主板、主板查询失败、device 查询失败、AIV 引擎
 //   3. ReduceScatter 参数门禁：in-place、INT64、PROD、非白名单算法
 //   4. 算子白名单收口：ReduceScatter 放行、ReduceScatterV 拒（与 RS 同 case 分支但不进白名单）
-//   5. MultiLink 算法仅单级放行：多级被级数检查拦截（与 topoLevelNums == 1 条件对齐）
+//   5. MultiLink 算法两级以内纯 CLOS 放行，超过两级或含 MESH 层拒绝
 
 #include <gtest/gtest.h>
 
 #include "hcomm_stub.h"
 #include "op_common.h"
+#include "topo_helper.h"
 #include "securec.h"
 
 using namespace ops_hccl;
@@ -52,10 +53,12 @@ protected:
         // 大禹 CLOS 单级组网：server（MESH_1D）与 UBX（MESH_1D_CLOS）分支均不成立，
         // 隔离机型条件单独对放行结果的影响
         topo_.level0Topo = Level0Shape::CLOS;
-        topo_.topoLevelNums = TOPO_LEVEL_NUM_1;
+        SetClosTopoLevels(TOPO_LEVEL_NUM_1);
         param_.opType = HcclCMDType::HCCL_CMD_REDUCE_SCATTER;
         SetAlg("AicpuReduceScatterSoleNHRMultiLink");
     }
+
+    void SetClosTopoLevels(u32 levelNum) { ut_stub::SetClosTopoLevels(topo_, levelNum); }
 
     void SetAlg(const char* algName) { ASSERT_EQ(strcpy_s(param_.algName, sizeof(param_.algName), algName), EOK); }
 
@@ -82,11 +85,30 @@ TEST_F(DayuSymMemGateTest, DayuReduceScatterMultiLinkAllowed)
     EXPECT_NE(param_.outputSymWindow, nullptr);
 }
 
-TEST_F(DayuSymMemGateTest, DayuReduceScatterRejectedOnMultiLevelTopology)
+TEST_F(DayuSymMemGateTest, DayuReduceScatterAllowedOnTwoLevelClosTopology)
 {
-    // topoLevelNums > 1：存在跨机链路（ROCE），机型条件不成立 → 不放行、不探测
     SetDayuMainboard();
-    topo_.topoLevelNums = 2;
+    SetClosTopoLevels(TOPO_LEVEL_NUM_2);
+    EXPECT_EQ(RefreshSymmetricMemory(param_, &topo_), HCCL_SUCCESS);
+    EXPECT_TRUE(param_.supportSymmetricMemory);
+    EXPECT_EQ(g_utSymWinGetCalls, 2U);
+}
+
+TEST_F(DayuSymMemGateTest, DayuReduceScatterRejectedOnTwoLevelMeshClosTopology)
+{
+    SetDayuMainboard();
+    SetClosTopoLevels(TOPO_LEVEL_NUM_2);
+    topo_.topoInstDetailsOfLayer[1].topoInstNum = 2;
+    topo_.topoInstDetailsOfLayer[1].rankNumForTopoType[CommTopo::COMM_TOPO_1DMESH] = {1};
+    EXPECT_EQ(RefreshSymmetricMemory(param_, &topo_), HCCL_SUCCESS);
+    EXPECT_FALSE(param_.supportSymmetricMemory);
+    EXPECT_EQ(g_utSymWinGetCalls, 0U);
+}
+
+TEST_F(DayuSymMemGateTest, DayuReduceScatterRejectedOnThreeLevelTopology)
+{
+    SetDayuMainboard();
+    SetClosTopoLevels(TOPO_LEVEL_NUM_3);
     EXPECT_EQ(RefreshSymmetricMemory(param_, &topo_), HCCL_SUCCESS);
     EXPECT_FALSE(param_.supportSymmetricMemory);
     EXPECT_EQ(g_utSymWinGetCalls, 0U);
@@ -203,12 +225,19 @@ TEST_F(DayuSymMemGateTest, DayuReduceScatterVRejectedByOpWhitelist)
 
 // ---------------- MultiLink 算法白名单的级数边界 ----------------
 
-TEST_F(DayuSymMemGateTest, MultiLinkAlgOnlyAllowedOnSingleLevel)
+TEST_F(DayuSymMemGateTest, MultiLinkAlgAllowedOnUpToTwoLevelClos)
 {
-    // MultiLink 位于单级白名单尾部（SoleNHR 豁免级数不覆盖它）：单级放行、多级拒绝
     EXPECT_TRUE(IsReduceOpSymMemDeterministic(
         "AicpuReduceScatterSoleNHRMultiLink", &topo_, HcclCMDType::HCCL_CMD_REDUCE_SCATTER));
-    topo_.topoLevelNums = 2;
+    SetClosTopoLevels(TOPO_LEVEL_NUM_2);
+    EXPECT_TRUE(IsReduceOpSymMemDeterministic(
+        "AicpuReduceScatterSoleNHRMultiLink", &topo_, HcclCMDType::HCCL_CMD_REDUCE_SCATTER));
+    SetClosTopoLevels(TOPO_LEVEL_NUM_3);
+    EXPECT_FALSE(IsReduceOpSymMemDeterministic(
+        "AicpuReduceScatterSoleNHRMultiLink", &topo_, HcclCMDType::HCCL_CMD_REDUCE_SCATTER));
+    SetClosTopoLevels(TOPO_LEVEL_NUM_1);
+    topo_.topoInstDetailsOfLayer[0].rankNumForTopoType.clear();
+    topo_.topoInstDetailsOfLayer[0].rankNumForTopoType[CommTopo::COMM_TOPO_1DMESH] = {1};
     EXPECT_FALSE(IsReduceOpSymMemDeterministic(
         "AicpuReduceScatterSoleNHRMultiLink", &topo_, HcclCMDType::HCCL_CMD_REDUCE_SCATTER));
 }

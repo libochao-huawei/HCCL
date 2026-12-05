@@ -12,6 +12,7 @@
 
 #include "hcomm_stub.h"
 #include "op_common.h"
+#include "topo_helper.h"
 #include "securec.h"
 
 using namespace ops_hccl;
@@ -37,9 +38,11 @@ protected:
         param_.outputPtr = reinterpret_cast<void*>(0x2000);
         param_.outputSize = 512;
         topo_.level0Topo = Level0Shape::CLOS;
-        topo_.topoLevelNums = TOPO_LEVEL_NUM_1;
+        SetClosTopoLevels(TOPO_LEVEL_NUM_1);
         SetAllToAllOp(HcclCMDType::HCCL_CMD_ALLTOALL, "AicpuAllToAllSoleMesh");
     }
+
+    void SetClosTopoLevels(u32 levelNum) { ut_stub::SetClosTopoLevels(topo_, levelNum); }
 
     void SetOp(HcclCMDType opType, const char* algName)
     {
@@ -94,9 +97,8 @@ TEST_F(DayuAllToAllGateTest, DayuAllToAllAllowedOnSingleLevelClos)
     EXPECT_NE(param_.outputSymWindow, nullptr);
 }
 
-TEST_F(DayuAllToAllGateTest, DayuAllToAllSmallDataNotBlockedByUbxMultiJettyThreshold)
+TEST_F(DayuAllToAllGateTest, DayuAllToAllMultiJettySmallDataAllowedOnClos)
 {
-    topo_.level0Topo = Level0Shape::MESH_1D_CLOS;
     topo_.userRankSize = 8;
     SetDayuMainboard();
     SetAllToAllOp(HcclCMDType::HCCL_CMD_ALLTOALL, "AicpuAllToAllSoleMeshMultiJetty");
@@ -106,10 +108,18 @@ TEST_F(DayuAllToAllGateTest, DayuAllToAllSmallDataNotBlockedByUbxMultiJettyThres
     ExpectAllowed(true);
 }
 
-TEST_F(DayuAllToAllGateTest, DayuAllToAllRejectedOnMultiLevelClosTopology)
+TEST_F(DayuAllToAllGateTest, DayuAllToAllAllowedOnTwoLevelClosTopology)
 {
     SetDayuMainboard();
-    topo_.topoLevelNums = 2;
+    SetClosTopoLevels(TOPO_LEVEL_NUM_2);
+    ExpectAllowed(true);
+    EXPECT_EQ(g_utSymWinGetCalls, 2U);
+}
+
+TEST_F(DayuAllToAllGateTest, DayuAllToAllRejectedOnThreeLevelTopology)
+{
+    SetDayuMainboard();
+    SetClosTopoLevels(TOPO_LEVEL_NUM_3);
     ExpectAllowed(false);
     EXPECT_EQ(g_utSymWinGetCalls, 0U);
 }

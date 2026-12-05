@@ -635,11 +635,11 @@ TEST_F(ST_ALL_REDUCE_SYMMETRIC_MEMORY_TEST, NonPowerOfTwoRanksPreserveTheTail)
     RunCase(test);
 }
 
-TEST_F(ST_ALL_REDUCE_SYMMETRIC_MEMORY_TEST, TwoServersInOnePodSelectOrdinaryMultiLinkWithRegisteredWindows)
+TEST_F(ST_ALL_REDUCE_SYMMETRIC_MEMORY_TEST, TwoServersInOnePodSelectSymmetricMultiLinkWithRegisteredWindows)
 {
     TestCase test;
     test.servers = 2;
-    test.expectSymmetric = false;
+    test.expectSymmetric = true;
     RunCase(test);
 }
 

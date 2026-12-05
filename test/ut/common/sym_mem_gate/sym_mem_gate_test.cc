@@ -25,6 +25,7 @@
 #include "hcomm_stub.h"
 #include "op_common.h"
 #include "securec.h"
+#include "topo_helper.h"
 
 using namespace ops_hccl;
 using namespace ut_stub;
@@ -526,6 +527,45 @@ TEST(SymMemGatePureTest, DeterministicDefensiveBranches)
     EXPECT_FALSE(IsReduceOpSymMemDeterministic("AicpuAllReduceSoleNHR", nullptr, HcclCMDType::HCCL_CMD_ALLREDUCE));
     EXPECT_FALSE(IsReduceOpSymMemDeterministic("AicpuAllGatherVSoleMesh", &topo2, HcclCMDType::HCCL_CMD_ALLGATHER_V));
     EXPECT_FALSE(IsReduceOpSymMemDeterministic("AicpuBroadcastSoleNHR", &topo2, HcclCMDType::HCCL_CMD_BROADCAST));
+}
+
+// 每层 CLOS 判定不限制层级数，层级上限由调用点负责
+TEST(SymMemGatePureTest, EveryLevelClosIgnoresLevelCount)
+{
+    EXPECT_FALSE(IsEveryTopoLevelClos(nullptr));
+    TopoInfoWithNetLayerDetails topo;
+    EXPECT_FALSE(IsEveryTopoLevelClos(&topo));
+
+    SetClosTopoLevels(topo, TOPO_LEVEL_NUM_3);
+    EXPECT_TRUE(IsEveryTopoLevelClos(&topo));
+
+    // CalcLevel0TopoShape 读类型表时会插入空项，空项不参与判定
+    topo.topoInstDetailsOfLayer.front().rankNumForTopoType[CommTopo::COMM_TOPO_1DMESH] = {};
+    EXPECT_TRUE(IsEveryTopoLevelClos(&topo));
+
+    topo.topoInstDetailsOfLayer.back().rankNumForTopoType[CommTopo::COMM_TOPO_1DMESH] = {1};
+    EXPECT_FALSE(IsEveryTopoLevelClos(&topo));
+}
+
+// ranktable 配置 netLayers={0,3}：数组中 1/2 为空占位，只按 netLayers 列出的层判定
+TEST(SymMemGatePureTest, EveryLevelClosSkipsPlaceholderLayers)
+{
+    TopoInfoWithNetLayerDetails topo;
+    topo.topoLevelNums = TOPO_LEVEL_NUM_2;
+    topo.netLayerDetails.netLayers = {0, 3};
+    topo.topoInstDetailsOfLayer.resize(4);
+    for (auto netLayer : {0U, 3U}) {
+        topo.topoInstDetailsOfLayer[netLayer].topoInstNum = 1;
+        topo.topoInstDetailsOfLayer[netLayer].rankNumForTopoType[CommTopo::COMM_TOPO_CLOS] = {1};
+    }
+    EXPECT_TRUE(IsEveryTopoLevelClos(&topo));
+
+    topo.topoInstDetailsOfLayer[3].rankNumForTopoType[CommTopo::COMM_TOPO_1DMESH] = {1};
+    EXPECT_FALSE(IsEveryTopoLevelClos(&topo));
+
+    // 占位层不参与判定，但 netLayers 列出的层为空仍需拒绝
+    topo.topoInstDetailsOfLayer[3].rankNumForTopoType.clear();
+    EXPECT_FALSE(IsEveryTopoLevelClos(&topo));
 }
 
 // 64bit 数据类型与 PROD 规约门禁（函数级）

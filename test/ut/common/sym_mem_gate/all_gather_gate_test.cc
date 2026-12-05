@@ -12,6 +12,7 @@
 
 #include "hcomm_stub.h"
 #include "op_common.h"
+#include "topo_helper.h"
 #include "securec.h"
 
 using namespace ops_hccl;
@@ -40,9 +41,11 @@ protected:
         param_.DataDes.dataType = HcclDataType::HCCL_DATA_TYPE_FP32;
         param_.vDataDes.dataType = HcclDataType::HCCL_DATA_TYPE_FP32;
         topo_.level0Topo = Level0Shape::CLOS;
-        topo_.topoLevelNums = TOPO_LEVEL_NUM_1;
+        SetClosTopoLevels(TOPO_LEVEL_NUM_1);
         SetOp(HcclCMDType::HCCL_CMD_ALLGATHER, "AicpuAllGatherSoleNHRMultiLink");
     }
+
+    void SetClosTopoLevels(u32 levelNum) { ut_stub::SetClosTopoLevels(topo_, levelNum); }
 
     void SetOp(HcclCMDType opType, const char* algName)
     {
@@ -84,12 +87,22 @@ TEST_F(DayuAllGatherGateTest, DayuAllGatherAllowedOnSingleLevelClos)
     EXPECT_NE(param_.outputSymWindow, nullptr);
 }
 
-TEST_F(DayuAllGatherGateTest, DayuAllGatherAllowedOnUbxShapeOutsideUbxWhitelist)
+TEST_F(DayuAllGatherGateTest, DayuAllGatherRejectedOnUbxShape)
 {
     topo_.level0Topo = Level0Shape::MESH_1D_CLOS;
+    topo_.topoInstDetailsOfLayer[0].topoInstNum = 2;
+    topo_.topoInstDetailsOfLayer[0].rankNumForTopoType[CommTopo::COMM_TOPO_1DMESH] = {1};
     SetDayuMainboard();
-    ExpectAllowed(true);
-    EXPECT_EQ(g_utSymWinGetCalls, 2U);
+    ExpectAllowed(false);
+    EXPECT_EQ(g_utSymWinGetCalls, 0U);
+}
+
+TEST_F(DayuAllGatherGateTest, DayuAllGatherRejectedOnPcieMix)
+{
+    SetDayuMainboard();
+    topo_.level0PcieMix = true;
+    ExpectAllowed(false);
+    EXPECT_EQ(g_utSymWinGetCalls, 0U);
 }
 
 TEST_F(DayuAllGatherGateTest, DayuAllGatherAllowedForInt64AndProd)
@@ -100,10 +113,18 @@ TEST_F(DayuAllGatherGateTest, DayuAllGatherAllowedForInt64AndProd)
     ExpectAllowed(true);
 }
 
-TEST_F(DayuAllGatherGateTest, DayuAllGatherRejectedOnMultiLevelClosTopology)
+TEST_F(DayuAllGatherGateTest, DayuAllGatherAllowedOnTwoLevelClosTopology)
 {
     SetDayuMainboard();
-    topo_.topoLevelNums = 2;
+    SetClosTopoLevels(TOPO_LEVEL_NUM_2);
+    ExpectAllowed(true);
+    EXPECT_EQ(g_utSymWinGetCalls, 2U);
+}
+
+TEST_F(DayuAllGatherGateTest, DayuAllGatherRejectedOnThreeLevelTopology)
+{
+    SetDayuMainboard();
+    SetClosTopoLevels(TOPO_LEVEL_NUM_3);
     ExpectAllowed(false);
     EXPECT_EQ(g_utSymWinGetCalls, 0U);
 }
@@ -192,7 +213,7 @@ TEST_F(DayuAllGatherGateTest, DayuAllGatherSymMemCheckedClearedWhenGateFails)
 {
     SetDayuMainboard();
     PreprobeAsEntry();
-    topo_.topoLevelNums = 2;
+    SetClosTopoLevels(TOPO_LEVEL_NUM_3);
     ExpectAllowed(false);
     EXPECT_EQ(g_utSymWinGetCalls, 0U);
 }

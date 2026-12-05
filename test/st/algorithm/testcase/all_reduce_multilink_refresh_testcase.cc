@@ -12,6 +12,7 @@
 #include <array>
 #include <gtest/gtest.h>
 #include "op_common.h"
+#include "topo_helper.h"
 
 namespace {
 using namespace ops_hccl;
@@ -37,7 +38,7 @@ protected:
         boardQueries = 0;
         queriedDevice = 0;
         topo.level0Topo = Level0Shape::CLOS;
-        topo.topoLevelNums = 1;
+        SetClosTopoLevels(1);
         param.opType = HcclCMDType::HCCL_CMD_ALLREDUCE;
         param.engine = CommEngine::COMM_ENGINE_AICPU_TS;
         param.opMode = OpMode::OPBASE;
@@ -50,6 +51,8 @@ protected:
         param.inputSize = SIZE;
         param.outputSize = SIZE;
     }
+
+    void SetClosTopoLevels(u32 levelNum) { ut_stub::SetClosTopoLevels(topo, levelNum); }
 
     void Preprobe()
     {
@@ -108,12 +111,14 @@ HcclCommSymWinGet(HcclComm comm, void* ptr, size_t size, HcclCommSymWindow* wind
     return HCCL_SUCCESS;
 }
 
-TEST_F(MultiLinkRefresh, FinalMultiLinkRequiresSingleLogicalLevel)
+TEST_F(MultiLinkRefresh, FinalMultiLinkAllowsUpToTwoLogicalLevels)
 {
     ASSERT_NO_FATAL_FAILURE(Preprobe());
-    topo.topoLevelNums = 2;
+    SetClosTopoLevels(2);
+    ExpectFlag(true);
+    SetClosTopoLevels(3);
     ExpectFlag(false);
-    topo.topoLevelNums = 1;
+    SetClosTopoLevels(1);
     ExpectFlag(true);
     EXPECT_EQ(probes, 2U);
 }
@@ -165,18 +170,16 @@ TEST_F(MultiLinkRefresh, LooksUpDayuBoardOnTheCurrentDevice)
     EXPECT_EQ(queriedDevice, 3U);
 }
 
-TEST_F(MultiLinkRefresh, DayuWhitelistAlsoRestrictsBroadcastOnServerMesh)
+TEST_F(MultiLinkRefresh, DayuWhitelistAppliesOnClosTopology)
 {
-    topo.level0Topo = Level0Shape::MESH_1D;
-    topo.level0PcieMix = false;
-    param.opType = HcclCMDType::HCCL_CMD_BROADCAST;
-    constexpr char broadcastAlgorithm[] = "AicpuBroadcastSoleMeshTwoShot";
-    std::copy_n(broadcastAlgorithm, sizeof(broadcastAlgorithm), param.algName);
+    param.opType = HcclCMDType::HCCL_CMD_ALLGATHER;
+    constexpr char allGatherAlgorithm[] = "AicpuAllGatherSoleNHRMultiLink";
+    std::copy_n(allGatherAlgorithm, sizeof(allGatherAlgorithm), param.algName);
     ASSERT_NO_FATAL_FAILURE(Preprobe());
     boardId = 0x44;
-    ExpectFlag(true);
-    boardId = 0x48;
     ExpectFlag(false);
+    boardId = 0x48;
+    ExpectFlag(true);
     EXPECT_EQ(probes, 2U);
 }
 
@@ -189,6 +192,16 @@ TEST_F(MultiLinkRefresh, NonDayuServerMeshRejectsPcieAfterWindowProbe)
     ExpectFlag(true);
     topo.level0PcieMix = true;
     ExpectFlag(false);
+    EXPECT_EQ(probes, 2U);
+}
+
+TEST_F(MultiLinkRefresh, DayuClosRejectsPcieMixAfterWindowProbe)
+{
+    ASSERT_NO_FATAL_FAILURE(Preprobe());
+    topo.level0PcieMix = true;
+    ExpectFlag(false);
+    topo.level0PcieMix = false;
+    ExpectFlag(true);
     EXPECT_EQ(probes, 2U);
 }
 
@@ -240,10 +253,12 @@ TEST_F(MultiLinkRefresh, AicpuTsOverlapAllowedByUpstreamInplacePolicy)
 }
 
 // Hold the final algorithm fixed. This tests the board branch independently of selector reachability.
-TEST_F(MultiLinkRefresh, DayuEligibilityDoesNotRequireTheOldPureClosPredicate)
+TEST_F(MultiLinkRefresh, DayuEligibilityRequiresEveryLevelClos)
 {
     ASSERT_NO_FATAL_FAILURE(Preprobe());
     topo.level0Topo = Level0Shape::MESH_1D_CLOS;
-    ExpectFlag(true);
+    topo.topoInstDetailsOfLayer[0].topoInstNum = 2;
+    topo.topoInstDetailsOfLayer[0].rankNumForTopoType[CommTopo::COMM_TOPO_1DMESH] = {1};
+    ExpectFlag(false);
     EXPECT_EQ(probes, 2U);
 }

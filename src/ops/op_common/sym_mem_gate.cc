@@ -12,6 +12,32 @@
 
 namespace ops_hccl {
 
+bool IsEveryTopoLevelClos(const TopoInfoWithNetLayerDetails* topoInfo)
+{
+    if (topoInfo == nullptr || topoInfo->netLayerDetails.netLayers.empty()) {
+        return false;
+    }
+    for (auto netLayer : topoInfo->netLayerDetails.netLayers) {
+        if (netLayer >= topoInfo->topoInstDetailsOfLayer.size()) {
+            return false;
+        }
+        bool hasClos = false;
+        for (const auto& topoTypeAndRankNum : topoInfo->topoInstDetailsOfLayer[netLayer].rankNumForTopoType) {
+            if (topoTypeAndRankNum.second.empty()) {
+                continue;
+            }
+            if (topoTypeAndRankNum.first != CommTopo::COMM_TOPO_CLOS) {
+                return false;
+            }
+            hasClos = true;
+        }
+        if (!hasClos) {
+            return false;
+        }
+    }
+    return true;
+}
+
 bool IsReduceOpSymMemAllowed(const OpParam& param)
 {
     // RSV 为 V 类算子，数据类型取 vDataDes.dataType（DataDes 对 V 类恒为 RESERVED）
@@ -39,6 +65,10 @@ bool IsReduceOpSymMemDeterministic(
             if (algName == "AicpuAllReduceSoleNHR" || algName == "AicpuReduceScatterSoleNHR") {
                 return true;
             }
+            if (algName == "AicpuAllReduceSoleNHRMultiLink" || algName == "AicpuReduceScatterSoleNHRMultiLink") {
+                // 仅对dayu机型放行：层级不超过两级，且各层均为纯CLOS组网
+                return topoInfo->topoLevelNums <= TOPO_LEVEL_NUM_2 && IsEveryTopoLevelClos(topoInfo);
+            }
             if (topoInfo->topoLevelNums != TOPO_LEVEL_NUM_1) {
                 // 多级否决仅针对分层算法
                 return false;
@@ -47,8 +77,7 @@ bool IsReduceOpSymMemDeterministic(
                    || algName == "AicpuAllReduceSoleMeshChunkTwoShot" || algName == "AicpuReduceScatterSoleMeshChunk"
                    || algName == "AicpuReduceScatterConcurMeshNHR" || algName == "AicpuAllReduceConcurMeshTwoShotNHR"
                    || algName == "AicpuReduceScatterVSoleMeshChunk" || algName == "AivAllReduceSoleMeshTwoShot"
-                   || algName == "AivReduceScatterSoleMesh" || algName == "AicpuAllReduceSoleNHRMultiLink"
-                   || algName == "AicpuReduceScatterSoleNHRMultiLink";
+                   || algName == "AivReduceScatterSoleMesh";
         case HcclCMDType::HCCL_CMD_REDUCE:
             if (topoInfo->topoLevelNums == TOPO_LEVEL_NUM_1) {
                 // 单级 MESH_1D 选到 SoleMesh/TwoShot，不在白名单，无零拷贝收益

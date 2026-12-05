@@ -20,6 +20,8 @@ namespace ops_hccl {
 // 与算子入口Selector后的限制条件保持一致。
 bool IsReduceOpSymMemAllowed(const OpParam& param);
 
+bool IsEveryTopoLevelClos(const TopoInfoWithNetLayerDetails* topoInfo);
+
 // AllReduce/ReduceScatter/Reduce 共用的对称内存确定性门禁。
 // AllReduce/ReduceScatter：SoleNHR 为单模板单棵全 rank 蝶形树，多级仅改变链路层、规约顺序仍固定，
 // 不受 topoLevelNums 限制，故先于拓扑级数检查放行；其余多级算法 L0/L1 两棵树参与规约，确定性未验证；

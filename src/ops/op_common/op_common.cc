@@ -5653,8 +5653,9 @@ HcclResult RefreshSymmetricMemory(OpParam& param, const TopoInfoWithNetLayerDeta
                                && param.engine == CommEngine::COMM_ENGINE_AICPU_TS && !topoInfo->level0PcieMix;
     bool isDayu = false;
     CHK_RET(CheckDayuMainboard(isDayu));
-    const bool symMemAllowedDayu
-        = isDayu && param.engine == CommEngine::COMM_ENGINE_AICPU_TS && topoInfo->topoLevelNums == TOPO_LEVEL_NUM_1;
+    const bool symMemAllowedDayu = isDayu && param.engine == CommEngine::COMM_ENGINE_AICPU_TS
+                                   && !topoInfo->level0PcieMix && topoInfo->topoLevelNums <= TOPO_LEVEL_NUM_2
+                                   && IsEveryTopoLevelClos(topoInfo);
     bool symMemAllowed = hcommVersion >= CANN_VERSION(9, 1, 0) && param.opMode == OpMode::OPBASE
                          && (symMemAllowedUBX || symMemAllowedServer || symMemAllowedDayu)
                          && IsOpSymMemAllowed(param, topoInfo);
