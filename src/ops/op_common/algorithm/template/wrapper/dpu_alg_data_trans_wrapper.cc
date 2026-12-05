@@ -75,13 +75,13 @@ HcclResult DpuSendRecvWrite(const SendRecvInfo& sendRecvInfo, ThreadHandle threa
     if (recvChannel.handle != sendChannel.handle) {
         CHK_RET(HcommChannelDrainOnThreadWithCompat(thread, recvChannel.handle, isDrainSupported));
     }
-    CHK_RET(static_cast<HcclResult>(HcommFenceOnThread(thread)));
     for (int i = 0; i < repeatNum; i++) {
         CHK_RET(static_cast<HcclResult>(
             HcommChannelNotifyWaitOnThread(thread, recvChannel.handle, NOTIFY_IDX_DATA_SIGNAL, execTimeout)));
     }
     CHK_RET(static_cast<HcclResult>(
         HcommChannelNotifyWaitOnThread(thread, recvChannel.handle, NOTIFY_IDX_FIN_ACK, execTimeout)));
+    CHK_RET(static_cast<HcclResult>(HcommFenceOnThread(thread)));
     return HCCL_SUCCESS;
 }
 

@@ -43,7 +43,14 @@ TEST_F(DpuWriteReduceTest, ExecutesSupportedTypeAndReduceOpMatrix)
             transfer.txCh = &channel;
             AddSendSlice(transfer, src.data(), 2, dst.data(), 4, 4 * type.size, 4);
             ASSERT_EQ(DpuWriteReduceTransfer(transfer, type.hccl, op.first), HCCL_SUCCESS);
-            ASSERT_EQ(g_calls.size(), 4);
+            ASSERT_EQ(g_calls.size(), 3);
+            EXPECT_EQ(
+                std::count_if(
+                    g_calls.begin(), g_calls.end(),
+                    [](const StubCall& call) {
+                        return call.api == StubApi::FENCE;
+                    }),
+                0);
             const auto& write = g_calls[1];
             EXPECT_EQ(write.api, StubApi::WRITE_REDUCE);
             EXPECT_EQ(write.dataType, type.hcomm);
@@ -106,10 +113,10 @@ TEST_F(DpuWriteReduceTest, ExecutesExactTraceForDirectionsSlicesAndChannelAliase
             expected.emplace_back(StubApi::DRAIN, tx.handle, 0);
         if (c.recvs && !(c.sends && c.sameHandle))
             expected.emplace_back(StubApi::DRAIN, rx.handle, 0);
-        if (c.sends || c.recvs)
-            expected.emplace_back(StubApi::FENCE, 0, 0);
         for (u32 i = 0; i < c.recvs; ++i)
             expected.emplace_back(StubApi::WAIT, rx.handle, NOTIFY_IDX_DATA_SIGNAL);
+        if (c.recvs)
+            expected.emplace_back(StubApi::FENCE, 0, 0);
         ASSERT_EQ(g_calls.size(), expected.size());
         u32 writeIdx = 0;
         for (size_t i = 0; i < expected.size(); ++i) {
@@ -499,9 +506,9 @@ TEST_F(DpuWriteReduceTest, GroupedMeshKeepsSparseOneWayPeersAndRepeatedSlices)
         {StubApi::FENCE, 0, 0},
         {StubApi::RECORD, rx.handle, NOTIFY_IDX_STEP_SYNC},
         {StubApi::DRAIN, rx.handle, 0},
+        {StubApi::WAIT, rx.handle, NOTIFY_IDX_DATA_SIGNAL},
+        {StubApi::WAIT, rx.handle, NOTIFY_IDX_DATA_SIGNAL},
         {StubApi::FENCE, 0, 0},
-        {StubApi::WAIT, rx.handle, NOTIFY_IDX_DATA_SIGNAL},
-        {StubApi::WAIT, rx.handle, NOTIFY_IDX_DATA_SIGNAL},
     };
     ASSERT_EQ(g_calls.size(), expected.size());
     for (size_t index = 0; index < expected.size(); ++index) {

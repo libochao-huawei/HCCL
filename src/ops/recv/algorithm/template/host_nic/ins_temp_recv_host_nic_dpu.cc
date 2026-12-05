@@ -180,6 +180,7 @@ HcclResult InsTempRecvHostNicDpu::RunDpuTransfer(
             CHK_RET(HcommChannelDrainOnThreadWithCompat(thread, channels.at(rankId)[0].handle, isDrainSupported));
         }
     }
+    CHK_RET(static_cast<HcclResult>(HcommFenceOnThread(thread)));
     return HCCL_SUCCESS;
 }
 

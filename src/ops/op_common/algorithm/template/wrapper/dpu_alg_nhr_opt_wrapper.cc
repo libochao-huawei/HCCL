@@ -419,7 +419,6 @@ HcclResult DpuBatchTransfer(std::vector<DpuTransferCtx>& pairs, ThreadHandle thr
             CHK_RET(HcommChannelDrainOnThreadWithCompat(thread, p.rxCh->handle, isDrainSupported));
         }
     }
-    CHK_RET(static_cast<HcclResult>(HcommFenceOnThread(thread)));
     for (auto& p : pairs) {
         if (p.hasRecv()) {
             for (u32 i = 0; i < p.rxSrcSlices.size(); i++) {
@@ -428,6 +427,7 @@ HcclResult DpuBatchTransfer(std::vector<DpuTransferCtx>& pairs, ThreadHandle thr
             }
         }
     }
+    CHK_RET(static_cast<HcclResult>(HcommFenceOnThread(thread)));
     return HCCL_SUCCESS;
 }
 
@@ -520,8 +520,6 @@ HcclResult DpuWriteReduceTransfer(
     if (hasRecv && (!txDrained || transfer.rxCh->handle != transfer.txCh->handle)) {
         CHK_RET(HcommChannelDrainOnThreadWithCompat(thread, transfer.rxCh->handle, isDrainSupported));
     }
-    CHK_RET(static_cast<HcclResult>(HcommFenceOnThread(thread)));
-
     if (hasRecv) {
         for (const DataSlice& slice : transfer.rxSrcSlices) {
             if (slice.size_ == 0) {
@@ -530,6 +528,7 @@ HcclResult DpuWriteReduceTransfer(
             CHK_RET(static_cast<HcclResult>(
                 HcommChannelNotifyWaitOnThread(thread, transfer.rxCh->handle, NOTIFY_IDX_DATA_SIGNAL, execTimeout)));
         }
+        CHK_RET(static_cast<HcclResult>(HcommFenceOnThread(thread)));
     }
     return HCCL_SUCCESS;
 }
