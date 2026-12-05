@@ -33,6 +33,7 @@ set(_ut_include_dirs
     ${_repo_root}/src/ops/reduce_scatter/algorithm/template/aicpu
     ${_repo_root}/src/ops/all_reduce/algorithm/template/aicpu
     ${_repo_root}/src/ops/all_gather/algorithm/template/aicpu
+    ${_repo_root}/src/ops/scatter/algorithm/template/aicpu
     ${_repo_root}/src/common
     ${_repo_root}/src/common/hcomm_dlsym
     ${_repo_root}/src/common/hcomm_dlsym/ccu
@@ -99,6 +100,7 @@ set(_ut_src
     ${_repo_root}/src/ops/all_reduce/algorithm/template/aicpu/ins_temp_all_reduce_aicpu_reduce_nhr.cc
     ${_repo_root}/src/ops/all_reduce/algorithm/template/aicpu/ins_temp_all_reduce_nhr.cc
     ${_repo_root}/src/ops/all_gather/algorithm/template/aicpu/ins_temp_all_gather_nhr.cc
+    ${_repo_root}/src/ops/scatter/algorithm/template/aicpu/ins_temp_scatter_nhr.cc
     # ZAxisDetour(SoleMeshConcur) 模板: 仅静态 CalcCostCoeff 被测; rankSize<=1 时该函数会委派
     # Mesh1D 基类, 故基类 TU 一并编入, 二者均按 function-section 编译, 未测方法交由 --gc-sections 裁掉
     ${_repo_root}/src/ops/all_gather/algorithm/template/aicpu/ins_temp_all_gather_mesh_1D.cc
@@ -156,6 +158,7 @@ add_executable(reduce_scatter_seq64_test
     ${CMAKE_CURRENT_SOURCE_DIR}/reduce_scatter_seq64_test.cc
     ${CMAKE_CURRENT_SOURCE_DIR}/all_reduce_nhr_cost_test.cc
     ${CMAKE_CURRENT_SOURCE_DIR}/all_gather_nhr_cost_test.cc
+    ${CMAKE_CURRENT_SOURCE_DIR}/scatter_nhr_cost_test.cc
     ${CMAKE_CURRENT_SOURCE_DIR}/pipeline_alg_attrs_test.cc
     ${_ut_src}
     $<TARGET_OBJECTS:pipeline_alg_attrs_registration>

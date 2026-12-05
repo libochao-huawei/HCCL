@@ -52,6 +52,12 @@ public:
 
 private:
     HcclResult PreCopy(const TemplateDataParams& tempAlgParams, const std::vector<ThreadHandle>& threads) const;
+    // PreCopy 三路分流(对称内存自槽搬运 / 单算子自留份直达 / 全量铺 CCL)
+    HcclResult PreCopySymMem(const TemplateDataParams& tempAlgParams, const std::vector<ThreadHandle>& threads) const;
+    HcclResult
+    PreCopySelfSlice(const TemplateDataParams& tempAlgParams, const std::vector<ThreadHandle>& threads) const;
+    HcclResult
+    PreCopyFullSpread(const TemplateDataParams& tempAlgParams, const std::vector<ThreadHandle>& threads) const;
     HcclResult PostCopy(const TemplateDataParams& tempAlgParams, const std::vector<ThreadHandle>& threads) const;
     HcclResult RunNHR(
         const std::map<u32, std::vector<ChannelInfo>>& channels, const std::vector<ThreadHandle>& threads,
@@ -71,6 +77,10 @@ private:
     u64 processSize_{0};
     u64 count_{0};
     bool isDmaRead_{false};
+    // 单算子直调(in/out 均 user buffer)场景启用源侧直读: PreCopy 只搬自留份、
+    // BatchSend root 直读 userIn、PostCopy root 跳过; 拼接场景(in/out 落 CCL)
+    // 保持原库全量铺开语义, 不影响 Sequence/Parallel 等复合算法
+    bool srcDirectRead_{false};
     std::vector<u64> dataSplitTail_;
     std::vector<u64> dataOffsetTail_;
     std::vector<u64> dataSplit_;

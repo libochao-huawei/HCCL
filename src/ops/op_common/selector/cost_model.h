@@ -241,6 +241,9 @@ struct CalcCostCoeffParam {
     std::vector<PhysicalLevelIndex> phyLevelIdxs = {};   // 各层物理层idx
     std::vector<CommTopo> phyLevelNetTypes = {};         // 各层互联形态
     std::vector<std::vector<u32>> phyLevelPortNums = {}; // 各层各channel端口数(不求和)
+    // 匹配层链路是否含 PCIe(read 模式): PreCopy 的 B/D 口径按其分流
+    // (read: root 铺 R 份进 CCL 供对端拉取; write: 源侧直读只搬自留份)
+    bool isDmaRead = false;
 };
 
 } // namespace ops_hccl

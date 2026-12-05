@@ -9,7 +9,9 @@
  */
 
 #include "ins_temp_scatter_nhr.h"
+#include <cstring>
 #include "cost_model.h"
+#include "template_utils.h"
 
 namespace ops_hccl {
 std::vector<CostModelParam> InsTempScatterNHR::CalcCostCoeff(CalcCostCoeffParam param)
@@ -21,6 +23,12 @@ std::vector<CostModelParam> InsTempScatterNHR::CalcCostCoeff(CalcCostCoeffParam 
     bool isMultiChannel = (param.isPod || param.netType == CommTopo::COMM_TOPO_CLOS) && param.portNum.size() >= 2;
     int portNum
         = isMultiChannel ? static_cast<int>(param.portNum[0] + param.portNum[1]) : static_cast<int>(param.portNum[0]);
+    // SoleNHRMultiLink: 聚合同层平行平面端口(960 POD CLOS 双 die, 匹配层 planeCount=2 → 32 口);
+    // SoleNHR 保持原口径不动。多平面信息缺失或单平面时保留锚点(对齐 !4101 的 multilink 模式)
+    if (param.netType == CommTopo::COMM_TOPO_CLOS && param.algName != nullptr
+        && strcmp(param.algName, "AicpuScatterSoleNHRMultiLink") == 0) {
+        UpdateNhrMultiLinkPortNum(param.phyLevelPortNums, portNum);
+    }
     int log2R = 0;
     for (u32 r = param.rankSize; r > 1; r >>= 1) {
         log2R++;
@@ -34,7 +42,15 @@ std::vector<CostModelParam> InsTempScatterNHR::CalcCostCoeff(CalcCostCoeffParam 
     }
     int localCopyCount = 0;
     if (param.inputBuffer != BufferType::HCCL_BUFFER) {
-        localCopyCount += static_cast<int>(param.rankSize); // PreCopy：root 铺开全量 R 份
+        // PreCopy 口径按链路形态分流(与运行态严格一致):
+        // - PCIe read 模式: SendRead 只发通知, 数据由对端从本端 CCL 槽拉取, root 需铺
+        //   全量 R 份进 CCL, 记 rankSize 份(旧口径)
+        // - write 模式(opbase): root 只搬自留份直达 userOut, 其余 R-1 份由 BatchSend
+        //   源侧直读 userIn 发送(目的对端 CCL), 记 1 份
+        // 直读优化仅单算子直调(in=INPUT && out=OUTPUT)生效; 拼接(out 落 CCL, 供下级
+        // 算法消费)与 PCIe read 场景沿用原库铺 R 份口径
+        const bool isStandaloneCost = param.outputBuffer == BufferType::OUTPUT && !param.isDmaRead;
+        localCopyCount += isStandaloneCost ? 1 : static_cast<int>(param.rankSize);
     }
     if (param.outputBuffer != BufferType::HCCL_BUFFER) {
         localCopyCount += 1; // PostCopy：每 rank 1 份
@@ -53,7 +69,13 @@ std::vector<CostModelParam> InsTempScatterNHR::CalcCostCoeff(CalcCostCoeffParam 
     float preCopyB = 0.0f;
     float postCopyB = 0.0f;
     if (param.inputBuffer != BufferType::HCCL_BUFFER) {
-        CostModelManager::Global()->CalcLocalCopyParams(param.dataRatio * param.rankSize, EngineType::AICPU, preCopyB);
+        // 与 localCopyCount 同口径: read 模式 R 份(乘 rankSize), write 模式自留份 1 份
+        if (param.outputBuffer == BufferType::OUTPUT && !param.isDmaRead) {
+            CostModelManager::Global()->CalcLocalCopyParams(param.dataRatio, EngineType::AICPU, preCopyB);
+        } else {
+            CostModelManager::Global()->CalcLocalCopyParams(
+                param.dataRatio * param.rankSize, EngineType::AICPU, preCopyB);
+        }
     }
     if (param.outputBuffer != BufferType::HCCL_BUFFER) {
         CostModelManager::Global()->CalcLocalCopyParams(param.dataRatio, EngineType::AICPU, postCopyB);
@@ -247,7 +269,6 @@ HcclResult InsTempScatterNHR::KernelRun(
 {
     u32 myAlgRank = 0;
     CHK_RET(GetAlgRank(myRank_, subCommRanks_[0], myAlgRank));
-    enableRemoteMemAccess_ = tempAlgParams.enableRemoteMemAccess;
     threadNum_ = GetThreadNum();
     processSize_ = tempAlgParams.sliceSize;
     count_ = tempAlgParams.count;
@@ -256,6 +277,12 @@ HcclResult InsTempScatterNHR::KernelRun(
     bool isPcieProtocol = IsPcieProtocol(templateResource.channels); // 判断是否存在pcie链路
     isDmaRead_ = isPcieProtocol;                                     // 是否使用Read模式
     HCCL_DEBUG("[InsTempScatterNHR] Use Dma Read[%d]", isDmaRead_);
+    enableRemoteMemAccess_ = tempAlgParams.enableRemoteMemAccess;
+    // 单算子直调(in/out 均 user buffer 且非 PCIe)启用源侧直读优化;
+    // 拼接(in/out 落 CCL)与对称内存场景由各自分支处理
+    srcDirectRead_ = tempAlgParams.buffInfo.inBuffType == BufferType::INPUT
+                     && tempAlgParams.buffInfo.outBuffType == BufferType::OUTPUT && !isDmaRead_
+                     && !enableRemoteMemAccess_;
     CHK_RET(PrepareDataSplitForMultiChannel(templateResource, tempAlgParams));
 
     HCCL_INFO("[InsTempScatterNHR] queNum_ = [%d], threads size = [%zu]", threadNum_, templateResource.threads.size());
@@ -297,56 +324,104 @@ InsTempScatterNHR::PreCopy(const TemplateDataParams& tempAlgParams, const std::v
         HCCL_INFO("[InsTempScatterNHR][Precopy] skip precopy, myRank = %u, root = %u", myRank_, root_);
         return HCCL_SUCCESS;
     }
-    const u32 dataTypeSize = DATATYPE_SIZE_TABLE[dataType_];
+    // 搬运场景矩阵(in/out 各 user|CCL buffer × 对称内存 × DMA read), 三路分流:
+    // 1. 对称内存(write 直写形态): 自槽搬运按布局形态分流 —— PreCopySymMem
+    // 2. 单算子直调(in/out 均为 user buffer 且非 read): 自留份直达 —— PreCopySelfSlice
+    // 3. 其余(拼接 in/out 落 CCL / PCIe read): 全量铺 R 份进 CCL —— PreCopyFullSpread
     if (enableRemoteMemAccess_ && !isDmaRead_) {
-        if (tempAlgParams.fullLayoutTransit) {
-            // 全量布局形态(broadcast系sequence):root的切片已由上级scatter直写至全布局位置,
-            // 多跳NHR亦直落最终位置,无"自槽搬运"语义(单级scatter的自槽补拷在此为错误源)
-            HCCL_INFO("[InsTempScatterNHR][Precopy] skip self-slot copy, full layout transit, myRank = %u", myRank_);
-            return HCCL_SUCCESS;
-        }
-        const bool toOutput = tempAlgParams.buffInfo.outBuffType == BufferType::OUTPUT;
-        const bool inIsInput = tempAlgParams.buffInfo.inBuffType == BufferType::INPUT;
-        if (!toOutput && !inIsInput) {
-            // in/out 均为 CCL 中转层：root 自槽已在 CCL 正确位置，无需拷贝
-            HCCL_INFO("[InsTempScatterNHR][Precopy] skip self-slot copy, transit layer, myRank = %u", myRank_);
-            return HCCL_SUCCESS;
-        }
-        if (toOutput && inIsInput && tempAlgParams.buffInfo.inputPtr == tempAlgParams.buffInfo.outputPtr) {
-            // 对称 in-place root（单级 INPUT→OUTPUT 层）：自槽搬运延后到 PostCopy 补做。
-            // 此处先写 userOut 起始区（outputSliceStride=0 的自槽落点）会覆盖 userIn 的 0 号
-            // 分片，而 BatchSend 的 root 源直读（rootDirectRead）尚需读取该分片发送给 0 号 rank
-            HCCL_INFO("[InsTempScatterNHR][Precopy] skip self-slot copy due to inplace, myRank = %u", myRank_);
-            return HCCL_SUCCESS;
-        }
-        u32 myAlgRank = 0;
-        CHK_RET(GetAlgRank(myRank_, subCommRanks_[0], myAlgRank));
-        for (u32 r = 0; r < tempAlgParams.repeatNum; r++) {
-            void* srcPtr = inIsInput ? tempAlgParams.buffInfo.inputPtr : tempAlgParams.buffInfo.hcclBuff.addr;
-            u64 srcOffset = inIsInput ?
-                                (r * tempAlgParams.inputRepeatStride + tempAlgParams.inputSliceStride * myAlgRank
-                                 + tempAlgParams.buffInfo.inBuffBaseOff) :
-                                (r * templateRankSize_ * tempAlgParams.sliceSize
-                                 + tempAlgParams.buffInfo.hcclBuffBaseOff + myAlgRank * tempAlgParams.sliceSize);
-            u64 dstOffset = toOutput ? (tempAlgParams.buffInfo.outBuffBaseOff
-                                        + myAlgRank * tempAlgParams.outputSliceStride + r * tempAlgParams.sliceSize) :
-                                       (r * templateRankSize_ * tempAlgParams.sliceSize
-                                        + tempAlgParams.buffInfo.hcclBuffBaseOff + myAlgRank * tempAlgParams.sliceSize);
-            void* dstPtr = toOutput ? tempAlgParams.buffInfo.outputPtr : tempAlgParams.buffInfo.hcclBuff.addr;
-            u64 curSliceSize = tempAlgParams.tailSize != 0 && myAlgRank == templateRankSize_ - 1 ?
-                                   tempAlgParams.tailSize :
-                                   processSize_;
-            DataSlice srcSlice = DataSlice(srcPtr, srcOffset, curSliceSize, curSliceSize / dataTypeSize);
-            DataSlice dstSlice = DataSlice(dstPtr, dstOffset, curSliceSize, curSliceSize / dataTypeSize);
-            CHK_RET(static_cast<HcclResult>(LocalCopy(threads.at(0), srcSlice, dstSlice)));
-        }
+        return PreCopySymMem(tempAlgParams, threads);
+    }
+    if (srcDirectRead_) {
+        return PreCopySelfSlice(tempAlgParams, threads);
+    }
+    return PreCopyFullSpread(tempAlgParams, threads);
+}
+
+HcclResult InsTempScatterNHR::PreCopySymMem(
+    const TemplateDataParams& tempAlgParams, const std::vector<ThreadHandle>& threads) const
+{
+    const u32 dataTypeSize = DATATYPE_SIZE_TABLE[dataType_];
+    if (tempAlgParams.fullLayoutTransit) {
+        // 全量布局形态(broadcast系sequence):root的切片已由上级scatter直写至全布局位置,
+        // 多跳NHR亦直落最终位置,无"自槽搬运"语义(单级scatter的自槽补拷在此为错误源)
+        HCCL_INFO("[InsTempScatterNHR][Precopy] skip self-slot copy, full layout transit, myRank = %u", myRank_);
         return HCCL_SUCCESS;
     }
+    const bool toOutput = tempAlgParams.buffInfo.outBuffType == BufferType::OUTPUT;
+    const bool inIsInput = tempAlgParams.buffInfo.inBuffType == BufferType::INPUT;
+    if (!toOutput && !inIsInput) {
+        // in/out 均为 CCL 中转层:root 自槽已在 CCL 正确位置,无需拷贝
+        HCCL_INFO("[InsTempScatterNHR][Precopy] skip self-slot copy, transit layer, myRank = %u", myRank_);
+        return HCCL_SUCCESS;
+    }
+    if (toOutput && inIsInput && tempAlgParams.buffInfo.inputPtr == tempAlgParams.buffInfo.outputPtr) {
+        // 对称 in-place root(单级 INPUT→OUTPUT 层):自槽搬运延后到 PostCopy 补做。
+        // 此处先写 userOut 起始区(outputSliceStride=0 的自槽落点)会覆盖 userIn 的 0 号
+        // 分片,而 BatchSend 的 root 源直读(rootDirectRead)尚需读取该分片发送给 0 号 rank
+        HCCL_INFO("[InsTempScatterNHR][Precopy] skip self-slot copy due to inplace, myRank = %u", myRank_);
+        return HCCL_SUCCESS;
+    }
+    u32 myAlgRank = 0;
+    CHK_RET(GetAlgRank(myRank_, subCommRanks_[0], myAlgRank));
+    for (u32 r = 0; r < tempAlgParams.repeatNum; r++) {
+        void* srcPtr = inIsInput ? tempAlgParams.buffInfo.inputPtr : tempAlgParams.buffInfo.hcclBuff.addr;
+        u64 srcOffset = inIsInput ? (r * tempAlgParams.inputRepeatStride + tempAlgParams.inputSliceStride * myAlgRank
+                                     + tempAlgParams.buffInfo.inBuffBaseOff) :
+                                    (r * templateRankSize_ * tempAlgParams.sliceSize
+                                     + tempAlgParams.buffInfo.hcclBuffBaseOff + myAlgRank * tempAlgParams.sliceSize);
+        u64 dstOffset = toOutput ? (tempAlgParams.buffInfo.outBuffBaseOff + myAlgRank * tempAlgParams.outputSliceStride
+                                    + r * tempAlgParams.sliceSize) :
+                                   (r * templateRankSize_ * tempAlgParams.sliceSize
+                                    + tempAlgParams.buffInfo.hcclBuffBaseOff + myAlgRank * tempAlgParams.sliceSize);
+        void* dstPtr = toOutput ? tempAlgParams.buffInfo.outputPtr : tempAlgParams.buffInfo.hcclBuff.addr;
+        u64 curSliceSize
+            = tempAlgParams.tailSize != 0 && myAlgRank == templateRankSize_ - 1 ? tempAlgParams.tailSize : processSize_;
+        DataSlice srcSlice = DataSlice(srcPtr, srcOffset, curSliceSize, curSliceSize / dataTypeSize);
+        DataSlice dstSlice = DataSlice(dstPtr, dstOffset, curSliceSize, curSliceSize / dataTypeSize);
+        CHK_RET(static_cast<HcclResult>(LocalCopy(threads.at(0), srcSlice, dstSlice)));
+    }
+    return HCCL_SUCCESS;
+}
 
+HcclResult InsTempScatterNHR::PreCopySelfSlice(
+    const TemplateDataParams& tempAlgParams, const std::vector<ThreadHandle>& threads) const
+{
+    const u32 dataTypeSize = DATATYPE_SIZE_TABLE[dataType_];
+    if (tempAlgParams.buffInfo.inputPtr == tempAlgParams.buffInfo.outputPtr) {
+        // in-place root: 自槽搬运延后到 PostCopy 补做(此处先写 userOut 会污染 BatchSend
+        // 直读发送源); 单算子直调下 srcDirectRead_ 已保证 in/out 均为 user buffer
+        HCCL_INFO("[InsTempScatterNHR][Precopy] skip precopy due to inplace, myRank = %u, root = %u", myRank_, root_);
+        return HCCL_SUCCESS;
+    }
+    // 单算子直调(in/out 均为 user buffer):root 只搬自留份 userIn→userOut 直达,
+    // 其余 R-1 份由 BatchSend 源侧直读 userIn 发送(拼接场景不可直读, 已在分流挡住)
+    u32 myAlgRank = 0;
+    CHK_RET(GetAlgRank(myRank_, subCommRanks_[0], myAlgRank));
+    for (u32 r = 0; r < tempAlgParams.repeatNum; r++) {
+        u64 srcOffset = r * tempAlgParams.inputRepeatStride + tempAlgParams.inputSliceStride * myAlgRank
+                        + tempAlgParams.buffInfo.inBuffBaseOff;
+        u64 dstOffset = r * tempAlgParams.outputRepeatStride + tempAlgParams.outputSliceStride * myAlgRank
+                        + tempAlgParams.buffInfo.outBuffBaseOff;
+        u64 curSliceSize
+            = tempAlgParams.tailSize != 0 && myAlgRank == templateRankSize_ - 1 ? tempAlgParams.tailSize : processSize_;
+        u64 curCount = curSliceSize / dataTypeSize;
+        DataSlice srcSlice = DataSlice(tempAlgParams.buffInfo.inputPtr, srcOffset, curSliceSize, curCount);
+        DataSlice dstSlice = DataSlice(tempAlgParams.buffInfo.outputPtr, dstOffset, curSliceSize, curCount);
+        CHK_RET(static_cast<HcclResult>(LocalCopy(threads.at(0), srcSlice, dstSlice)));
+    }
+    return HCCL_SUCCESS;
+}
+
+HcclResult InsTempScatterNHR::PreCopyFullSpread(
+    const TemplateDataParams& tempAlgParams, const std::vector<ThreadHandle>& threads) const
+{
+    const u32 dataTypeSize = DATATYPE_SIZE_TABLE[dataType_];
     if (tempAlgParams.buffInfo.inBuffType == BufferType::HCCL_BUFFER) {
+        // 拼接场景(in 在 CCL): 上级已按 CCL 布局落位, root 无 userIn 可铺
         HCCL_INFO("[InsTempScatterNHR][Precopy] skip precopy, in is CCL buffer, myRank = %u", myRank_);
         return HCCL_SUCCESS;
     }
+    // 原库路径: 全量铺 R 份进 CCL(供 BatchSend 从 CCL 槽发 + PCIe read 场景对端 RecvRead 拉取)
     for (u32 r = 0; r < tempAlgParams.repeatNum; r++) {
         for (u32 algRank = 0; algRank < templateRankSize_; algRank++) {
             u64 srcOffset = r * tempAlgParams.inputRepeatStride + tempAlgParams.inputSliceStride * algRank
@@ -387,9 +462,24 @@ InsTempScatterNHR::PostCopy(const TemplateDataParams& tempAlgParams, const std::
         = enableRemoteMemAccess_ && !isDmaRead_
           && (tempAlgParams.fullLayoutTransit
               || (tempAlgParams.buffInfo.outBuffType == BufferType::OUTPUT && !isInplaceRootRank));
+    // opbase inplace root: 自槽搬运由本函数补搬(源=userIn 自身分片, 对齐 Mesh1D);
+    // PreCopy 阶段先写会污染 root 直读发送源, 通信完成后(RunNHR 已结束)读写安全。
+    // 判定不前置 enableRemoteMemAccess_(opbase 下对称开关恒 false, 会漏掉 inplace root)
+    const bool isOpbaseInplaceRoot = u32(myRank_) == root_ && tempAlgParams.buffInfo.inBuffType == BufferType::INPUT
+                                     && tempAlgParams.buffInfo.outBuffType == BufferType::OUTPUT
+                                     && tempAlgParams.buffInfo.inputPtr == tempAlgParams.buffInfo.outputPtr;
+    // 非对称单算子直调场景: 非 inplace root 的自留份已由 PreCopy 直达 userOut, 跳过
+    // (其 CCL 自槽无人写入, 不可作源); 拼接场景 root 仍按原库从 CCL 自槽搬出
+    if (srcDirectRead_ && u32(myRank_) == root_
+        && tempAlgParams.buffInfo.inputPtr != tempAlgParams.buffInfo.outputPtr) {
+        HCCL_INFO("[InsTempScatterNHR][PostCopy] root rank skip postcopy, myRank = %u, root = %u", myRank_, root_);
+        return HCCL_SUCCESS;
+    }
     for (u32 r = 0; r < tempAlgParams.repeatNum; r++) {
-        void* srcPtr = isInplaceRootRank ? tempAlgParams.buffInfo.inputPtr : tempAlgParams.buffInfo.hcclBuff.addr;
-        u64 srcOffset = isInplaceRootRank ?
+        // inplace root(opbase 与对称同源)从 userIn 补搬自槽; 其余源为 CCL 自槽
+        void* srcPtr = (isInplaceRootRank || isOpbaseInplaceRoot) ? tempAlgParams.buffInfo.inputPtr :
+                                                                    tempAlgParams.buffInfo.hcclBuff.addr;
+        u64 srcOffset = (isInplaceRootRank || isOpbaseInplaceRoot) ?
                             (tempAlgParams.buffInfo.inBuffBaseOff + tempAlgParams.inputSliceStride * myAlgRank
                              + r * tempAlgParams.inputRepeatStride) :
                             (r * templateRankSize_ * tempAlgParams.sliceSize + tempAlgParams.buffInfo.hcclBuffBaseOff
@@ -446,8 +536,12 @@ HcclResult InsTempScatterNHR::BatchSend(
     const ChannelInfo& linkSend = channels.at(stepInfo.toRank)[channelIdx];
     CHK_PTR_NULL(linkSend.remoteCclMem.addr);
     HCCL_INFO("[InsTempScatterNHR][BatchSend] myRank[%d], toRank[%d]", myRank_, stepInfo.toRank);
-    const bool rootDirectRead = enableRemoteMemAccess_ && !isDmaRead_ && u32(myRank_) == root_
-                                && tempAlgParams.buffInfo.inBuffType == BufferType::INPUT;
+    // 源侧直读: 单算子直调(in/out 均 user buffer)或对称内存/全量布局场景,
+    // root 直读自身 userIn 属本地读; 拼接场景(in 在 CCL)沿用原库 CCL 槽语义
+    const bool rootDirectRead = !isDmaRead_ && u32(myRank_) == root_
+                                && tempAlgParams.buffInfo.inBuffType == BufferType::INPUT
+                                && (srcDirectRead_ || enableRemoteMemAccess_);
+    // 目的侧直写: 对端 userOut 地址仅在图模式/对称内存下有效, 保留原有开关
     const bool outputLayer
         = enableRemoteMemAccess_ && !isDmaRead_ && tempAlgParams.buffInfo.outBuffType == BufferType::OUTPUT;
     // 全量布局形态(broadcast系):调用方output用户buffer覆盖算法全布局,所有跳(含transit)
@@ -587,8 +681,10 @@ HcclResult InsTempScatterNHR::BatchSR(
     // 对称内存统一规则（同 BatchSend）：root 源直读 userIn（①）；本层 OUTPUT 落点且接收方 ==
     // 槽位最终目的 rank 时直写对端 userOut（②）；rx 侧为 write 模式，统一按 CCL 槽位编址；
     // 全量布局形态（fullLayoutDirect）时所有跳直写对端用户buffer最终布局位置（同 BatchSend）
-    const bool rootDirectRead = enableRemoteMemAccess_ && !isDmaRead_ && u32(myRank_) == root_
-                                && tempAlgParams.buffInfo.inBuffType == BufferType::INPUT;
+    // 源侧直读: 单算子直调或对称内存场景(同 BatchSend 判据); 拼接场景走 CCL 槽
+    const bool rootDirectRead = !isDmaRead_ && u32(myRank_) == root_
+                                && tempAlgParams.buffInfo.inBuffType == BufferType::INPUT
+                                && (srcDirectRead_ || enableRemoteMemAccess_);
     const bool outputLayer
         = enableRemoteMemAccess_ && !isDmaRead_ && tempAlgParams.buffInfo.outBuffType == BufferType::OUTPUT;
     const bool fullLayoutDirect = enableRemoteMemAccess_ && !isDmaRead_ && tempAlgParams.fullLayoutTransit;

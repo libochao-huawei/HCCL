@@ -58,9 +58,30 @@ std::vector<CostModelParam> InsV2ScatterSoleExecutor<AlgTopoMatch, InsAlgTemplat
         "[InsV2ScatterSoleExecutor][CalcCostCoeff] algName=%s rankSize=%d, physIdx=%u, portNum(size=%zu, first=%u), "
         "netType=%d",
         algName, rankSize, physIdx, portNum.size(), portNum[0], static_cast<int>(netType));
+    // 同层平行物理平面全量收集(NHRMultiLink 匹配层记录双 die 平面), 供模板端口聚合;
+    // 普通 NHR/Mesh 匹配层为单锚点, 行为与旧口径一致(对齐 all_reduce_sole_executor !4101)
+    const std::vector<PhysicalLevelIndex>& phyLevelIdxs = algHierarchyInfo.physicalIdxForAlgoLevels[0];
+    std::vector<CommTopo> phyLevelNetTypes;
+    std::vector<std::vector<u32>> phyLevelPortNums;
+    for (PhysicalLevelIndex phyIdx : phyLevelIdxs) {
+        phyLevelNetTypes.push_back(GetPhysicalLevelTopoType(topoInfo, static_cast<u32>(phyIdx)));
+        phyLevelPortNums.push_back(GetPhysicalLevelPortNums(topoInfo, static_cast<u32>(phyIdx)));
+    }
+    // 匹配层链路含 PCIe 时模板走 read 模式(与运行态 IsPcieProtocol 同判据),
+    // 供 NHR 模板 PreCopy 的 B/D 口径分流
+    bool isDmaRead = false;
+    if (!phyLevelIdxs.empty() && !topoInfo->physicalLevels.empty()
+        && static_cast<u32>(phyLevelIdxs[0]) < topoInfo->physicalLevels.size()) {
+        for (CommProtocol protocol : topoInfo->physicalLevels[static_cast<u32>(phyLevelIdxs[0])].protocols) {
+            if (protocol == CommProtocol::COMM_PROTOCOL_PCIE) {
+                isDmaRead = true;
+                break;
+            }
+        }
+    }
     std::vector<CostModelParam> params = InsAlgTemplate::CalcCostCoeff(CalcCostCoeffParam{
         rankSize, 1.0f, netType, BufferType::INPUT, BufferType::OUTPUT, BufferType::HCCL_BUFFER, portNum, isPod,
-        algName, comm, topoInfo});
+        algName, comm, topoInfo, 1u, phyLevelIdxs, phyLevelNetTypes, phyLevelPortNums, isDmaRead});
     // AICPU SoleNHR 框架开销(每 op 一次, 真机实测锚定 8P=32us = 模板 16.5 + 10):
     // 模板口径只覆盖 kernel 内 task 提交, 未覆盖 executor/host 侧固定开销
     if (strncmp(algName, "AicpuScatterSoleNHR", 19) == 0) {
@@ -189,7 +210,8 @@ HcclResult InsV2ScatterSoleExecutor<AlgTopoMatch, InsAlgTemplate>::OrchestrateLo
     // （GetThreadNum 按 maxChannelsPerRank_ 申请线程），即 AicpuScatterSoleNHR，Mesh1D 恒排除。
     // channels 为空（无远端通道，如单 rank）时跳过，避免命中 SetchannelsPerRank 的空 map 保护（HCCL_E_INTERNAL）。
     if (param.engine == CommEngine::COMM_ENGINE_AICPU_TS && !templateAlgRes.channels.empty()
-        && std::string(param.algName) == "AicpuScatterSoleNHR") {
+        && (std::string(param.algName) == "AicpuScatterSoleNHR"
+            || std::string(param.algName) == "AicpuScatterSoleNHRMultiLink")) {
         CHK_RET(algTemplate->SetchannelsPerRank(templateAlgRes.channels));
     }
 
@@ -355,6 +377,14 @@ REGISTER_EXEC_V2(
 // MESH_1D_CLOS 形态由 SoleMesh(全连)/UBX/Pcie 算法处理，SoleNHR 不参与（对齐旧 selector）
 REGISTER_ALG_ATTRS(AicpuScatterSoleNHR, op.isSupportSymmetricMemory = true; topo.maxTopoLevelNum = TOPO_LEVEL_NUM_3;
                    topo.supportLevel0Topos = LEVEL0_TOPO_MESH_1D | LEVEL0_TOPO_CLOS; topo.isSupportLevel1Nhr = true);
+// SoleNHRMultiLink 与 SoleNHR 共用 executor/template，仅 algoTypes=[NHRMultiLink]：
+// 单层 NHRMultiLink 匹配时记录同 netLayer 平行平面(双 die)，cost 侧聚合双平面端口数，
+// 运行态数据面完全一致(对齐 ReduceScatter/AllReduce 的 SoleNHRMultiLink 模式)
+REGISTER_EXEC_V2(
+    HcclCMDType::HCCL_CMD_SCATTER, AicpuScatterSoleNHRMultiLink, InsV2ScatterSoleExecutor, TopoMatchOneLevel,
+    InsTempScatterNHR);
+REGISTER_ALG_ATTRS(AicpuScatterSoleNHRMultiLink, topo.maxTopoLevelNum = TOPO_LEVEL_NUM_3;
+                   topo.supportLevel0Topos = LEVEL0_TOPO_CLOS; topo.isSupportLevel1Nhr = true);
 #ifndef AICPU_COMPILE
 REGISTER_EXEC_V2(
     HcclCMDType::HCCL_CMD_SCATTER, AivScatterSoleMesh, InsV2ScatterSoleExecutor, TopoMatchOneLevel,
