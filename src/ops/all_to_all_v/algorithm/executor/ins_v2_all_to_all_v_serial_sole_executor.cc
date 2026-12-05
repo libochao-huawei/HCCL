@@ -196,16 +196,14 @@ REGISTER_EXEC_V2(
     InsTempDpuAlltoAllMeshNda);
 REGISTER_ALG_ATTRS(DpuAllToAllSoleMeshNDA, topo.isSupportLevel0PcieMix = true; topo.minTopoLevelNum = TOPO_LEVEL_NUM_2;
                    topo.maxTopoLevelNum = TOPO_LEVEL_NUM_3; topo.isHostDpuOnly = true; topo.isSupportLevel1Nhr = true;
-                   topo.supportLevel0Topos = LEVEL0_TOPO_MESH_1D | LEVEL0_TOPO_MESH_1D_CLOS | LEVEL0_TOPO_CLOS;
-                   op.isSupportInplace = false;);
+                   topo.supportLevel0Topos = LEVEL0_TOPO_MESH_1D_CLOS | LEVEL0_TOPO_CLOS; op.isSupportInplace = false;);
 
 REGISTER_EXEC_V2(
     HcclCMDType::HCCL_CMD_ALLTOALLV, DpuAllToAllVSoleMeshNDA, InsV2AlltoAllVSerialSoleExecutor, TopoMatchOneLevel,
     InsTempDpuAlltoAllMeshNda);
 REGISTER_ALG_ATTRS(DpuAllToAllVSoleMeshNDA, topo.isSupportLevel0PcieMix = true; topo.minTopoLevelNum = TOPO_LEVEL_NUM_2;
                    topo.maxTopoLevelNum = TOPO_LEVEL_NUM_3; topo.isHostDpuOnly = true; topo.isSupportLevel1Nhr = true;
-                   topo.supportLevel0Topos = LEVEL0_TOPO_MESH_1D | LEVEL0_TOPO_MESH_1D_CLOS | LEVEL0_TOPO_CLOS;
-                   op.isSupportInplace = false;);
+                   topo.supportLevel0Topos = LEVEL0_TOPO_MESH_1D_CLOS | LEVEL0_TOPO_CLOS; op.isSupportInplace = false;);
 
 REGISTER_EXEC_V2(
     HcclCMDType::HCCL_CMD_ALLTOALLVC, DpuAllToAllVCSoleMeshNDA, InsV2AlltoAllVSerialSoleExecutor, TopoMatchOneLevel,
@@ -213,8 +211,7 @@ REGISTER_EXEC_V2(
 REGISTER_ALG_ATTRS(DpuAllToAllVCSoleMeshNDA, topo.isSupportLevel0PcieMix = true;
                    topo.minTopoLevelNum = TOPO_LEVEL_NUM_2; topo.maxTopoLevelNum = TOPO_LEVEL_NUM_3;
                    topo.isHostDpuOnly = true; topo.isSupportLevel1Nhr = true;
-                   topo.supportLevel0Topos = LEVEL0_TOPO_MESH_1D | LEVEL0_TOPO_MESH_1D_CLOS | LEVEL0_TOPO_CLOS;
-                   op.isSupportInplace = false;);
+                   topo.supportLevel0Topos = LEVEL0_TOPO_MESH_1D_CLOS | LEVEL0_TOPO_CLOS; op.isSupportInplace = false;);
 #endif
 
 } // namespace ops_hccl
