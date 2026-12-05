@@ -857,7 +857,7 @@ REGISTER_EXEC_V2_MULTI(
     CcuTempReduceScatterOmniPipeMesh1DMem2Mem, CcuTempReduceScatterOmniPipeNHR1DMem2Mem,
     CcuTempGatherOmniPipeMesh1DMem2Mem, CcuTempGatherOmniPipeNHR1DMem2Mem);
 REGISTER_ALG_ATTRS(
-    CcuSchedReducePipeLineMeshNHR, topo.maxSupportRankSize = CCU_SCHED_MAX_RANK_SIZE;
+    CcuSchedReducePipeLineMeshNHR, topo.maxSupportRankSize = CCU_PIPELINE_MAX_RANK_SIZE;
     topo.supportLevel0Topos = LEVEL0_TOPO_MESH_1D_CLOS; topo.maxTopoLevelNum = 1; op.isSupportProd = false;
     op.isSupportInplace = true; op.unsupportedDataTypes = UNSUPPORTED_INT8_AND_64BIT;
     topo.topoPrecondCheck = [](const TopoInfoWithNetLayerDetails* topo) -> bool {

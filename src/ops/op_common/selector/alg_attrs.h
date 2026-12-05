@@ -24,8 +24,10 @@ namespace ops_hccl {
 // AlgoType 枚举：算法模板类型（定义在 alg_parse.h，前向声明避免循环包含）
 enum class AlgoType : uint8_t;
 
-// CCU_SCHED 引擎最大支持的 rank 数
-constexpr uint32_t CCU_SCHED_MAX_RANK_SIZE = 64;
+// OmniPipe(PipeLineMeshNHR) 系列 CCU 算法的总卡数上限：level1 NHR kernel 每步
+// 片数按 16 位事件掩码承载(d1/2 片, d1<=32 时不越界)，该档位为其掩码边界兜底。
+// 语义已收窄为 OmniPipe 专属，勿用于其它 CCU_SCHED 算法的 rank 上限
+constexpr uint32_t CCU_PIPELINE_MAX_RANK_SIZE = 64;
 
 // bitmask: bit position = static_cast<uint8_t>(Level0Shape)
 // Level0Shape::CLOS=0 → bit0, MESH_1D=1 → bit1, MESH_1D_CLOS=2 → bit2

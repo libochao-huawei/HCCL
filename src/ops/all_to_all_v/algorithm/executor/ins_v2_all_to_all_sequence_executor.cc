@@ -34,6 +34,8 @@ constexpr int A2A_SEQ_CCU_KERNEL_CALI_CLOS_MIN = 8; // CCU CLOS 段 kernelNum �
 constexpr u32 A2A_SEQ_CALI_POD_DIVISOR = 8;         // pod 折算基准：L0 段 8 rank/pod，L1 段 8 分组/pod 当量
 constexpr float A2A_SEQ_CCU_KERNEL_CALI_CLOS_SLOPE = 2.5f; // CLOS 段 kernelNum/pod 斜率（AG 同款）
 constexpr float A2A_SEQ_AICPU_YIELD_FIXED = 1000.0f;       // N<=64 让位惩罚固定项（非标定值）
+// AICPU 序列的让位分界: N 不超过该值时让位给 Sole 族(性能导向, 非硬约束)
+constexpr u32 A2A_SEQ_AICPU_YIELD_RANK_SIZE = 64;
 
 // CCU 段 kernelNum 标定：与 CcuSchedAllGatherSequenceMeshMesh 同式同值（AG 序列 L1 段亦传 d1），
 // ΣC 高于 SoleMeshMultiLink，N<=64 让位 Sole 族；segSize 单位随段：L0 = 组内 rank 数，L1 = 对端分组数
@@ -642,7 +644,7 @@ std::vector<CostModelParam> InsV2AlltoAllSequenceExecutor<AlgTopoMatch>::CalcCos
         d1, 1.0f * d0, phyLevelNetTypes[1][0], sumPort(phyLevelPortNums[1][0]), topoInfo->isPod, isCcu,
         isCcu ? CalcA2ASegCcuKernelCali(phyLevelNetTypes[1][0], d1) : aicpuKernelNum));
     // N<=64：C 置惩罚值使其全区间落选，仅 HCCL_ALGO 显式指定可选回
-    if (!isCcu && topoInfo->userRankSize <= CCU_SCHED_MAX_RANK_SIZE) {
+    if (!isCcu && topoInfo->userRankSize <= A2A_SEQ_AICPU_YIELD_RANK_SIZE) {
         params[0].C = A2A_SEQ_AICPU_YIELD_FIXED;
         params[1].C = A2A_SEQ_AICPU_YIELD_FIXED;
     }

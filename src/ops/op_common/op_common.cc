@@ -3075,6 +3075,15 @@ HcclResult HcclGetChannelForCcu(HcclComm comm, const OpParam& param, AlgResource
             HCCL_ERROR("[HcclGetChannelForCcu] kernelArg ptr is err.");
             return HCCL_E_INTERNAL;
         }
+        // 单 kernel 通道容量校验: channels 为定长数组(CCU_MAX_RANK_SIZE), 双平面 CLOS 大规格
+        // 场景单 kernel 可能持有超过容量的对端通道(如 130 rank 的 129 条), 越界拷贝前拦截,
+        // 按资源不足语义回退 AICPU
+        if (channelNum > CCU_MAX_RANK_SIZE) {
+            HCCL_WARNING(
+                "[HcclGetChannelForCcu] channelNum[%u] exceeds kernel channel capacity[%u], fallback.", channelNum,
+                static_cast<u32>(CCU_MAX_RANK_SIZE));
+            return HCCL_E_UNAVAIL;
+        }
         for (u32 i = 0; i < channelNum; ++i) {
             kernelArgBase->channels[i] = kernelChannels[i];
         }

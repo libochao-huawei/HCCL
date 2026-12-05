@@ -43,9 +43,6 @@ namespace ops_hccl {
 // 与 alltoall_auto_selector.cc 保持一致：4P 且 mesh 数等于 clos 数时走并发算法的卡数上限与数据量分界
 constexpr uint32_t CONCURRENT_RANK_LIMIT = 4;
 constexpr uint64_t BIG_DATA_SIZE_LIMIT = 512;
-// AllToAll MultiLink CCU算法最大支持的rank数(AllToAllV为A2AV_CCU_MAX_RANK_SIZE, 已放开到128)。
-// 64为950机型规模的历史取值而非硬性约束, 950 72p(9server×8卡/64+8)已验证通过, 统一放宽到72。
-constexpr uint32_t A2A_CCU_MAX_RANK_SIZE = 72;
 
 template <typename AlgTopoMatch, typename InsAlgTemplate>
 InsV2AlltoAllVSoleExecutor<AlgTopoMatch, InsAlgTemplate>::InsV2AlltoAllVSoleExecutor()
@@ -751,10 +748,9 @@ REGISTER_EXEC_V2(
     HcclCMDType::HCCL_CMD_ALLTOALL, CcuSchedAllToAllSoleMesh, InsV2AlltoAllVSoleExecutor, TopoMatchOneLevel,
     CcuTempAlltoAllMesh1D);
 REGISTER_ALG_ATTRS(
-    CcuSchedAllToAllSoleMesh, topo.maxSupportRankSize = CCU_SCHED_MAX_RANK_SIZE;
-    topo.supportLevel0Topos = LEVEL0_TOPO_MESH_1D | LEVEL0_TOPO_MESH_1D_CLOS; topo.maxTopoLevelNum = 1;
-    topo.isSupportLevel0PcieMix = true; topo.requireAllMeshConnected = true; op.isSupportInplace = false;
-    topo.topoPrecondCheck = [](const TopoInfoWithNetLayerDetails* t) -> bool {
+    CcuSchedAllToAllSoleMesh, topo.supportLevel0Topos = LEVEL0_TOPO_MESH_1D | LEVEL0_TOPO_MESH_1D_CLOS;
+    topo.maxTopoLevelNum = 1; topo.isSupportLevel0PcieMix = true; topo.requireAllMeshConnected = true;
+    op.isSupportInplace = false; topo.topoPrecondCheck = [](const TopoInfoWithNetLayerDetails* t) -> bool {
         if (t->level0Topo == Level0Shape::MESH_1D_CLOS) {
             return t->level0PcieMix && AutoSelectorBase::IsLayerAllConnetedWithTopo(t, 0, CommTopo::COMM_TOPO_1DMESH);
         }
@@ -764,7 +760,7 @@ REGISTER_EXEC_V2(
     HcclCMDType::HCCL_CMD_ALLTOALL, CcuSchedAllToAllSoleMeshMultiLink, InsV2AlltoAllVSoleExecutor, TopoMatchOneLevel,
     CcuTempAllToAllMesh1D2Die);
 REGISTER_ALG_ATTRS(
-    CcuSchedAllToAllSoleMeshMultiLink, topo.minTopoLevelNum = 1; topo.maxSupportRankSize = A2A_CCU_MAX_RANK_SIZE;
+    CcuSchedAllToAllSoleMeshMultiLink, topo.minTopoLevelNum = 1;
     topo.supportLevel0Topos = LEVEL0_TOPO_MESH_1D | LEVEL0_TOPO_CLOS; topo.maxTopoLevelNum = TOPO_LEVEL_NUM_2;
     op.isSupportInplace = false; topo.topoPrecondCheck = [](const TopoInfoWithNetLayerDetails* t) -> bool {
         // 硬前提(强制指定/tuner均不可绕过):
@@ -807,7 +803,6 @@ REGISTER_EXEC_V2(
     HcclCMDType::HCCL_CMD_ALLTOALL, CcuSchedAllToAllSoleMesh2Die, InsV2AlltoAllVSoleExecutor, TopoMatchOneLevel,
     CcuTempAllToAllMesh2Die);
 REGISTER_ALG_ATTRS(CcuSchedAllToAllSoleMesh2Die, topo.maxTopoLevelNum = 1;
-                   topo.maxSupportRankSize = CCU_SCHED_MAX_RANK_SIZE;
                    topo.supportLevel0MeshTypes = MESH_TYPE_TWO_DIE_REGULAR; topo.isSupport2DieFullMesh = true;
                    op.isSupportInplace = false);
 #endif // !HCCL_CANN_COMPAT_850
@@ -816,9 +811,9 @@ REGISTER_EXEC_V2(
     HcclCMDType::HCCL_CMD_ALLTOALL, CcuSchedAllToAllSoleMeshMultiJetty, InsV2AlltoAllVSoleExecutor, TopoMatchOneLevel,
     CcuTempAllToAllMesh1dMultiJetty);
 REGISTER_ALG_ATTRS(
-    CcuSchedAllToAllSoleMeshMultiJetty, topo.maxSupportRankSize = CCU_SCHED_MAX_RANK_SIZE;
-    topo.supportLevel0Topos = LEVEL0_TOPO_MESH_1D_CLOS | LEVEL0_TOPO_MESH_1D; topo.maxTopoLevelNum = TOPO_LEVEL_NUM_2;
-    op.unsupportedDataTypes = UNSUPPORTED_INT8_AND_64BIT; op.isSupportInplace = false;
+    CcuSchedAllToAllSoleMeshMultiJetty, topo.supportLevel0Topos = LEVEL0_TOPO_MESH_1D_CLOS | LEVEL0_TOPO_MESH_1D;
+    topo.maxTopoLevelNum = TOPO_LEVEL_NUM_2; op.unsupportedDataTypes = UNSUPPORTED_INT8_AND_64BIT;
+    op.isSupportInplace = false;
     // 硬前提(强制指定/tuner均不可绕过): MESH_1D 需 UBX 机型(MultiJetty 链路仅 350L UBX 存在),
     // 原topoCustomCheck软策略会被HCCL_ALGO强制指定绕过, 导致非UBX拓扑误选后运行期失败
     topo.topoPrecondCheck = [](const TopoInfoWithNetLayerDetails* t) -> bool {
@@ -835,9 +830,9 @@ REGISTER_ALG_ATTRS(
 REGISTER_EXEC_V2(
     HcclCMDType::HCCL_CMD_ALLTOALL, CcuSchedAllToAllSoleMeshConcur, InsV2AlltoAllVSoleExecutor, TopoMatchConcurrentV2,
     CcuTempAllToAllConcurrentMeshNHR);
-REGISTER_ALG_ATTRS(CcuSchedAllToAllSoleMeshConcur, topo.maxSupportRankSize = CCU_SCHED_MAX_RANK_SIZE;
-                   topo.supportLevel0Topos = LEVEL0_TOPO_MESH_1D; topo.maxTopoLevelNum = TOPO_LEVEL_NUM_2;
-                   topo.isSupportLevel1Nhr = true; topo.supportDevTypes = {HcclDevType::DEV_TYPE_960};
+REGISTER_ALG_ATTRS(CcuSchedAllToAllSoleMeshConcur, topo.supportLevel0Topos = LEVEL0_TOPO_MESH_1D;
+                   topo.maxTopoLevelNum = TOPO_LEVEL_NUM_2; topo.isSupportLevel1Nhr = true;
+                   topo.supportDevTypes = {HcclDevType::DEV_TYPE_960};
                    op.unsupportedDataTypes = UNSUPPORTED_INT8_AND_64BIT; op.isSupportInplace = false);
 #endif // !HCCL_CANN_COMPAT_850
 #endif

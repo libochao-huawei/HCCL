@@ -461,7 +461,7 @@ REGISTER_EXEC_V2(
 REGISTER_ALG_ATTRS(CcuSchedAllGatherSoleMesh, topo.isSupportLevel0PcieMix = true; topo.requireAllMeshConnected = true;
                    topo.maxTopoLevelNum = TOPO_LEVEL_NUM_2;
                    topo.supportLevel0Topos = LEVEL0_TOPO_MESH_1D | LEVEL0_TOPO_MESH_1D_CLOS;
-                   topo.maxSupportRankSize = CCU_SCHED_MAX_RANK_SIZE; op.isSupportInplace = false);
+                   op.isSupportInplace = false);
 #endif // CANN_VERSION_NUM >= CANN_VERSION(9, 0, 0)
 
 #if CANN_VERSION_NUM >= CANN_VERSION(9, 0, 0)
@@ -488,8 +488,8 @@ REGISTER_EXEC_V2(
     CcuTempAllGatherNHR1DMem2Mem);
 REGISTER_ALG_ATTRS(
     CcuSchedAllGatherSoleNHR, topo.isSupportLevel1Nhr = true; topo.maxTopoLevelNum = TOPO_LEVEL_NUM_2;
-    topo.maxSupportRankSize = CCU_SCHED_MAX_RANK_SIZE; topo.supportLevel0Topos = LEVEL0_TOPO_MESH_1D | LEVEL0_TOPO_CLOS;
-    op.isSupportInplace = false; topo.topoCustomCheck = [](const TopoInfoWithNetLayerDetails* topo) -> bool {
+    topo.supportLevel0Topos = LEVEL0_TOPO_MESH_1D | LEVEL0_TOPO_CLOS; op.isSupportInplace = false;
+    topo.topoCustomCheck = [](const TopoInfoWithNetLayerDetails* topo) -> bool {
         return !(topo->topoLevelNums == 1 && topo->level0Topo == Level0Shape::MESH_1D);
     };
     topo.topoPriorityCheck = [](const TopoInfoWithNetLayerDetails* topo) -> bool {
@@ -536,8 +536,8 @@ REGISTER_EXEC_V2(
     HcclCMDType::HCCL_CMD_ALLGATHER, CcuSchedAllGatherSoleMesh2Die, InsV2AllGatherSoleExecutor, TopoMatchOneLevel,
     CcuTempAllGather2DiesMeshMem2Mem1D);
 REGISTER_ALG_ATTRS(CcuSchedAllGatherSoleMesh2Die, topo.isSupportLevel0PcieMix = true;
-                   topo.maxSupportRankSize = CCU_SCHED_MAX_RANK_SIZE; topo.requireAllMeshConnected = true;
-                   topo.maxTopoLevelNum = 1; topo.supportLevel0Topos = LEVEL0_TOPO_MESH_1D;
+                   topo.requireAllMeshConnected = true; topo.maxTopoLevelNum = 1;
+                   topo.supportLevel0Topos = LEVEL0_TOPO_MESH_1D;
                    topo.supportLevel0MeshTypes = MESH_TYPE_TWO_DIE_REGULAR; topo.isSupport2DieFullMesh = true;
                    op.isSupportInplace = false);
 #endif // !HCCL_CANN_COMPAT_850
@@ -545,9 +545,8 @@ REGISTER_ALG_ATTRS(CcuSchedAllGatherSoleMesh2Die, topo.isSupportLevel0PcieMix = 
 REGISTER_EXEC_V2(
     HcclCMDType::HCCL_CMD_ALLGATHER, CcuSchedAllGatherSoleNHRMultiLink, InsV2AllGatherSoleExecutor, TopoMatchOneLevel,
     CcuTempAllGatherNHR1DMultiJettyMem2Mem);
-REGISTER_ALG_ATTRS(CcuSchedAllGatherSoleNHRMultiLink, topo.maxSupportRankSize = CCU_SCHED_MAX_RANK_SIZE;
-                   topo.maxTopoLevelNum = 1; topo.supportLevel0Topos = LEVEL0_TOPO_MESH_1D_CLOS;
-                   op.isSupportInplace = false;);
+REGISTER_ALG_ATTRS(CcuSchedAllGatherSoleNHRMultiLink, topo.maxTopoLevelNum = 1;
+                   topo.supportLevel0Topos = LEVEL0_TOPO_MESH_1D_CLOS; op.isSupportInplace = false;);
 
 #endif // CANN_VERSION_NUM >= CANN_VERSION(9, 0, 0)
 
@@ -556,9 +555,8 @@ REGISTER_EXEC_V2(
     HcclCMDType::HCCL_CMD_ALLGATHER, CcuSchedAllGatherSoleMeshConcur, InsV2AllGatherSoleExecutor, TopoMatchConcurrentV2,
     CcuTempAllGatherConcurrentMeshMem2MemNHR);
 REGISTER_ALG_ATTRS(
-    CcuSchedAllGatherSoleMeshConcur, topo.maxSupportRankSize = CCU_SCHED_MAX_RANK_SIZE;
-    topo.isSupportLevel0PcieMix = true; topo.requireAllMeshConnected = true; topo.maxTopoLevelNum = 1;
-    topo.supportLevel0Topos = LEVEL0_TOPO_MESH_1D | LEVEL0_TOPO_MESH_1D_CLOS;
+    CcuSchedAllGatherSoleMeshConcur, topo.isSupportLevel0PcieMix = true; topo.requireAllMeshConnected = true;
+    topo.maxTopoLevelNum = 1; topo.supportLevel0Topos = LEVEL0_TOPO_MESH_1D | LEVEL0_TOPO_MESH_1D_CLOS;
     topo.supportDevTypes = {HcclDevType::DEV_TYPE_960}; topo.topoPrecondCheck =
                                                             [](const TopoInfoWithNetLayerDetails* topo) {
                                                                 return topo->netLayerDetails.netLayerNum > 1;

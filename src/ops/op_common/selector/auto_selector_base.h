@@ -31,7 +31,7 @@ constexpr u64 RS_2D_SMALL_DATA_SIZE = 1024 * 1024;
 constexpr u64 RS_M2M_1D_MAX_DATA_SIZE = 8 * 1024 * 1024;
 constexpr u64 CCU_PARALLEL_MAX_DATA_SIZE = 64 * 1024 * 1024;
 
-constexpr u32 MAX_FRAME_NUM_FOR_CCU_ALGO = 16; // 仅AR和RS
+constexpr u32 MAX_FRAME_NUM_FOR_CCU_ALGO = 16; // AR/AG/RS 等 CCU 算法的框数上限（与 kernel 展开轮数对齐）
 
 enum class SelectorStatus { MATCH, NOT_MATCH };
 

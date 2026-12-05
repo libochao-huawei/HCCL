@@ -1606,8 +1606,8 @@ REGISTER_ALG_ATTRS(
 #if CANN_VERSION_NUM >= CANN_VERSION(9, 0, 0)
 REGISTER_ALG_ATTRS(
     CcuSchedBroadcastParallelMeshNHR, topo.supportLevel0Topos = LEVEL0_TOPO_MESH_1D;
-    topo.maxSupportRankSize = CCU_SCHED_MAX_RANK_SIZE; topo.minTopoLevelNum = TOPO_LEVEL_NUM_2;
-    topo.isSupportLevel1Nhr = false; topo.maxTopoLevelNum = TOPO_LEVEL_NUM_2; op.isSupportProd = true;
+    topo.minTopoLevelNum = TOPO_LEVEL_NUM_2; topo.isSupportLevel1Nhr = false; topo.maxTopoLevelNum = TOPO_LEVEL_NUM_2;
+    op.isSupportProd = true;
     // 算法实现有问题，暂时通过opCustomCheck禁用
     op.opCustomCheck = [](const OpParam&, const TopoInfoWithNetLayerDetails*) {
         return false;
@@ -1621,9 +1621,8 @@ REGISTER_EXECUTOR_BY_FOUR_TEMPS(
     TopoMatchTwoLevel, CcuTempScatterMesh1D, CcuTempScatterNHR1DMem2Mem, CcuTempAllGatherMesh1DMem2Mem,
     CcuTempAllGatherNHR1DMem2Mem);
 REGISTER_ALG_ATTRS(
-    CcuSchedBroadcastParallelMeshNHRMultiJetty, topo.maxSupportRankSize = CCU_SCHED_MAX_RANK_SIZE;
-    topo.supportLevel0Topos = LEVEL0_TOPO_MESH_1D_CLOS; topo.maxTopoLevelNum = 1;
-    topo.topoPrecondCheck = [](const TopoInfoWithNetLayerDetails* topo) -> bool {
+    CcuSchedBroadcastParallelMeshNHRMultiJetty, topo.supportLevel0Topos = LEVEL0_TOPO_MESH_1D_CLOS;
+    topo.maxTopoLevelNum = 1; topo.topoPrecondCheck = [](const TopoInfoWithNetLayerDetails* topo) -> bool {
         return !AutoSelectorBase::IsLayerAllConnetedWithTopo(topo, 0, CommTopo::COMM_TOPO_1DMESH);
     });
 #endif // CANN_VERSION_NUM >= CANN_VERSION(9, 0, 0)
