@@ -401,6 +401,296 @@ TEST_F(DpuWriteReduceTest, RejectsInvalidDpuChannelsBeforeCommunication)
     }
 }
 
+TEST_F(DpuWriteReduceTest, NhrInlineWriteReduceKeepsLocalAndPeerOffsetOnCclOutHalf)
+{
+    // executor 的 inline 契约：hcclBuff 为整块 CCL，CCL-OUT 半区由 hcclBuffBaseOff 承载。
+    // 本地与对端共用同一偏移，因此对端落点必须等于「对端 CCL 基址 + 半区 + 槽位偏移」。
+    constexpr u64 kCclSize = 128;
+    constexpr u64 kHalf = kCclSize / 2;
+    constexpr u64 kRankSize = 4;
+    std::array<u8, kCclSize> localCcl{};
+    std::array<u8, kCclSize> peerCcl{};
+
+    TemplateDataParams params{};
+    params.buffInfo.hcclBuff = {HCCL_MEM_TYPE_HOST, localCcl.data(), kCclSize};
+    params.buffInfo.hcclBuffBaseOff = kHalf;
+    params.buffInfo.inputPtr = localCcl.data();
+    params.buffInfo.inBuffBaseOff = kHalf;
+    params.buffInfo.outBuffType = BufferType::HCCL_BUFFER;
+    params.repeatNum = 2;
+    params.outputRepeatStride = kHalf;
+    params.dataType = HCCL_DATA_TYPE_FP16;
+    params.reduceOp = HCCL_REDUCE_SUM;
+    params.allRankSliceSize = {8, 8, 8, 8};
+    params.allRankProcessedDataCount = {4, 4, 4, 4};
+    params.allRankDispls = {0, 8, 16, 24};
+
+    ChannelInfo channel = MakeDpuChannel(0x1040, peerCcl.data());
+    channel.remoteCclMem.size = kCclSize;
+    const std::map<u32, std::vector<ChannelInfo>> channels = {{40, {channel}}};
+
+    for (u32 rpt = 0; rpt < params.repeatNum; ++rpt) {
+        SCOPED_TRACE(testing::Message() << "repeat=" << rpt);
+        AicpuNHRStepInfo step{};
+        step.toRank = 40;
+        step.fromRank = 40;
+        step.txSliceIdxs = {1};
+        g_calls.clear();
+        ASSERT_EQ(DpuBatchWriteReduceTransferNHR(step, channels, params, rpt, kRankSize), HCCL_SUCCESS);
+        const auto write = std::find_if(g_calls.begin(), g_calls.end(), [](const StubCall& call) {
+            return call.api == StubApi::WRITE_REDUCE;
+        });
+        ASSERT_NE(write, g_calls.end());
+        const u64 expectedOff = kHalf + rpt * kRankSize * 8 + 8;
+        const u64 localOff = static_cast<u64>(static_cast<const u8*>(write->src) - localCcl.data());
+        const u64 peerOff = static_cast<u64>(static_cast<u8*>(write->dst) - peerCcl.data());
+        EXPECT_EQ(localOff, expectedOff);
+        // 同一偏移分别加到本地与对端基址，两侧都落在各自的 CCL-OUT 半区
+        EXPECT_EQ(peerOff, localOff);
+        EXPECT_GE(peerOff, kHalf);
+        EXPECT_LE(peerOff + 8, kCclSize);
+    }
+}
+
+namespace {
+
+    s32 FoldValue(s32 lhs, s32 rhs, HcclReduceOp op)
+    {
+        if (op == HCCL_REDUCE_SUM) {
+            return lhs + rhs;
+        }
+        return op == HCCL_REDUCE_MIN ? std::min(lhs, rhs) : std::max(lhs, rhs);
+    }
+
+    // 按各 rank 捕获的原语程序回放 NHR：以 (发起 rank, notifyIdx) 为 donor 记录信号，
+    // WAIT 消费对端信号后才能前进，从而复现「上一轮写完成后本轮才读」的跨 step 依赖。
+    bool ReplayNhrPrograms(std::vector<std::vector<StubCall>>& programs, HcclReduceOp op)
+    {
+        const u32 ranks = static_cast<u32>(programs.size());
+        std::vector<size_t> positions(ranks, 0);
+        std::map<std::pair<u32, u32>, u32> signals;
+        size_t remaining = 0;
+        for (const auto& program : programs) {
+            remaining += program.size();
+        }
+        while (remaining != 0) {
+            bool progressed = false;
+            for (u32 rank = 0; rank < ranks; ++rank) {
+                if (positions[rank] == programs[rank].size()) {
+                    continue;
+                }
+                const StubCall& call = programs[rank][positions[rank]];
+                if (call.api == StubApi::WAIT) {
+                    const auto source = static_cast<u32>(call.channel - 1);
+                    auto it = signals.find(std::make_pair(source, call.notifyIdx));
+                    if (it == signals.end() || it->second == 0) {
+                        continue;
+                    }
+                    --it->second;
+                }
+                if (call.api == StubApi::WRITE_REDUCE) {
+                    s32* dst = static_cast<s32*>(call.dst);
+                    const s32* src = static_cast<const s32*>(call.src);
+                    for (u64 i = 0; i < call.count; ++i) {
+                        dst[i] = FoldValue(dst[i], src[i], op);
+                    }
+                }
+                if (call.api == StubApi::RECORD || call.api == StubApi::WRITE_REDUCE) {
+                    ++signals[std::make_pair(rank, call.notifyIdx)];
+                }
+                ++positions[rank];
+                --remaining;
+                progressed = true;
+            }
+            if (!progressed) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+} // namespace
+
+// 原地规约数值闭环：host 侧按 inline 契约给出「整块 CCL + CCL-OUT 半区偏移」，
+// 逐 rank 回放 write-reduce 后，本 rank 槽位应为各 rank 同槽位初值的规约结果，
+// 且 CCL-IN 半区与槽位之外的 guard 不被改写、收尾回写从 CCL-OUT 槽位指向用户输出。
+TEST_F(DpuWriteReduceTest, NhrInlineReduceNumericReplayKeepsGuardedSlotsAndCopyBack)
+{
+    constexpr u32 kRanks = 3;
+    constexpr u32 kMeshSize = 2;
+    constexpr u32 kCount = 2;
+    constexpr s32 kGuard = -1234567;
+    constexpr u64 kHalf = 128;
+    constexpr u64 kTotal = 2 * kHalf;
+    constexpr u64 kSliceSize = kCount * sizeof(s32);
+    constexpr u64 kSlotSpan = kMeshSize * kSliceSize;
+
+    const auto value = [](u32 rank, u32 sliceIdx, u32 elem) {
+        return static_cast<s32>(rank * 100 + sliceIdx * 10 + elem);
+    };
+
+    for (HcclReduceOp op : {HCCL_REDUCE_SUM, HCCL_REDUCE_MIN, HCCL_REDUCE_MAX}) {
+        SCOPED_TRACE(testing::Message() << "op=" << op);
+        std::vector<std::array<u8, kTotal>> ccl(kRanks);
+        std::vector<std::array<u8, kTotal>> initial(kRanks);
+        std::vector<std::array<u8, 64>> output(kRanks);
+        std::vector<std::array<u8, 64>> npu2Dpu(kRanks);
+        std::vector<std::array<u8, 64>> dpu2Npu(kRanks);
+        for (u32 rank = 0; rank < kRanks; ++rank) {
+            s32* cells = reinterpret_cast<s32*>(ccl[rank].data());
+            for (u64 i = 0; i < kTotal / sizeof(s32); ++i) {
+                cells[i] = kGuard;
+            }
+            for (u32 sliceIdx = 0; sliceIdx < kRanks; ++sliceIdx) {
+                s32* slot = reinterpret_cast<s32*>(ccl[rank].data() + kHalf + sliceIdx * kSlotSpan);
+                for (u32 elem = 0; elem < kCount; ++elem) {
+                    slot[elem] = value(rank, sliceIdx, elem);
+                }
+            }
+            initial[rank] = ccl[rank];
+        }
+
+        std::vector<std::vector<StubCall>> programs;
+        for (u32 rank = 0; rank < kRanks; ++rank) {
+            TemplateDataParams params{};
+            params.buffInfo.hcclBuff = {HCCL_MEM_TYPE_HOST, ccl[rank].data(), kTotal};
+            params.buffInfo.hcclBuffBaseOff = kHalf;
+            params.buffInfo.inputPtr = ccl[rank].data();
+            params.buffInfo.inBuffBaseOff = kHalf;
+            params.buffInfo.outputPtr = output[rank].data();
+            params.buffInfo.outBuffBaseOff = 8;
+            params.buffInfo.outBuffType = BufferType::OUTPUT;
+            params.repeatNum = 1;
+            params.outputRepeatStride = kHalf;
+            params.dataType = HCCL_DATA_TYPE_INT32;
+            params.reduceOp = op;
+            params.allRankSliceSize.assign(kRanks, kSliceSize);
+            params.allRankProcessedDataCount.assign(kRanks, kCount);
+            params.allRankDispls.assign(kRanks, 0);
+            for (u32 i = 0; i < kRanks; ++i) {
+                params.allRankDispls[i] = i * kSlotSpan;
+            }
+
+            OpParam param{};
+            param.DataDes.dataType = HCCL_DATA_TYPE_INT32;
+            param.reduceType = op;
+            InsTempReduceScatterNhrDpu algorithm(param, rank, {{0, 1, 2}});
+
+            TemplateResource resource{};
+            resource.threads = {0x11};
+            resource.npu2DpuShmemPtr = npu2Dpu[rank].data();
+            resource.dpu2NpuShmemPtr = dpu2Npu[rank].data();
+            for (u32 peer = 0; peer < kRanks; ++peer) {
+                if (peer == rank) {
+                    continue;
+                }
+                ChannelInfo channel = MakeDpuChannel(peer + 1, ccl[peer].data());
+                channel.remoteCclMem.size = kTotal;
+                resource.channels[peer] = {channel};
+            }
+
+            ResetHostPathCapture();
+            ASSERT_EQ(algorithm.KernelRun(param, params, resource), HCCL_SUCCESS);
+            // 收尾回写只搬本 rank 槽位：源为 CCL-OUT 半区槽位，目标是用户输出
+            ASSERT_EQ(g_localCopies.size(), 1u);
+            EXPECT_EQ(g_localCopies[0].srcAddr, ccl[rank].data());
+            EXPECT_EQ(g_localCopies[0].srcOffset, kHalf + rank * kSlotSpan);
+            EXPECT_EQ(g_localCopies[0].dstAddr, output[rank].data());
+            EXPECT_EQ(g_localCopies[0].dstOffset, 8u);
+
+            DPURunInfo runInfo{};
+            runInfo.DeSerialize(g_sendRequestPayload);
+            g_calls.clear();
+            ASSERT_EQ(
+                algorithm.DPUKernelRun(runInfo.tempAlgParams, runInfo.channels, runInfo.myRank, runInfo.subCommRanks),
+                HCCL_SUCCESS);
+            const auto writes = std::count_if(g_calls.begin(), g_calls.end(), [](const StubCall& call) {
+                return call.api == StubApi::WRITE_REDUCE;
+            });
+            ASSERT_GT(writes, 0) << "rank=" << rank;
+            programs.push_back(g_calls);
+        }
+
+        ASSERT_TRUE(ReplayNhrPrograms(programs, op));
+        for (u32 rank = 0; rank < kRanks; ++rank) {
+            SCOPED_TRACE(testing::Message() << "rank=" << rank);
+            const s32* got = reinterpret_cast<const s32*>(ccl[rank].data());
+            const s32* before = reinterpret_cast<const s32*>(initial[rank].data());
+            // CCL-IN 半区不参与原地规约，必须保持初值
+            EXPECT_TRUE(std::equal(before, before + kHalf / sizeof(s32), got));
+            // 本 rank 槽位是各 rank 同槽位初值的完整规约
+            const s32* own = reinterpret_cast<const s32*>(ccl[rank].data() + kHalf + rank * kSlotSpan);
+            for (u32 elem = 0; elem < kCount; ++elem) {
+                s32 expected = value(0, rank, elem);
+                for (u32 peer = 1; peer < kRanks; ++peer) {
+                    expected = FoldValue(expected, value(peer, rank, elem), op);
+                }
+                EXPECT_EQ(own[elem], expected);
+            }
+            // 槽位之外的 guard（槽位间隙与尾部）不被越界写破坏
+            for (u64 off = kHalf; off < kTotal; ++off) {
+                bool inSlot = false;
+                for (u32 sliceIdx = 0; sliceIdx < kRanks; ++sliceIdx) {
+                    const u64 begin = kHalf + sliceIdx * kSlotSpan;
+                    inSlot = inSlot || (off >= begin && off < begin + kSliceSize);
+                }
+                if (!inSlot) {
+                    ASSERT_EQ(ccl[rank][off], initial[rank][off]) << "off=" << off;
+                }
+            }
+        }
+    }
+}
+
+// 独立 ReduceScatter 的 in-place 契约：用户输出就是 CCL-OUT 槽位本身时，
+// 收尾回写源与目的同一地址，应跳过 LocalCopy。
+TEST_F(DpuWriteReduceTest, NhrInlineReduceSkipsCopyWhenResultSlotIsUserOutput)
+{
+    constexpr u32 kRanks = 3;
+    constexpr u32 kMeshSize = 2;
+    constexpr u32 kCount = 2;
+    constexpr u64 kHalf = 128;
+    constexpr u64 kTotal = 2 * kHalf;
+    constexpr u64 kSliceSize = kCount * sizeof(s32);
+    constexpr u64 kSlotSpan = kMeshSize * kSliceSize;
+
+    std::array<u8, kTotal> ccl{};
+    std::array<u8, 64> npu2Dpu{};
+    std::array<u8, 64> dpu2Npu{};
+
+    TemplateDataParams params{};
+    params.buffInfo.hcclBuff = {HCCL_MEM_TYPE_HOST, ccl.data(), kTotal};
+    params.buffInfo.hcclBuffBaseOff = kHalf;
+    params.buffInfo.inputPtr = ccl.data();
+    params.buffInfo.inBuffBaseOff = kHalf;
+    params.buffInfo.outputPtr = ccl.data();
+    params.buffInfo.outBuffBaseOff = kHalf + kSlotSpan; // rank 1 槽位的绝对位置
+    params.buffInfo.outBuffType = BufferType::OUTPUT;
+    params.repeatNum = 1;
+    params.outputRepeatStride = kHalf;
+    params.dataType = HCCL_DATA_TYPE_INT32;
+    params.reduceOp = HCCL_REDUCE_SUM;
+    params.allRankSliceSize = {kSliceSize, kSliceSize, kSliceSize};
+    params.allRankProcessedDataCount = {kCount, kCount, kCount};
+    params.allRankDispls = {0, kSlotSpan, 2 * kSlotSpan};
+
+    OpParam param{};
+    param.DataDes.dataType = HCCL_DATA_TYPE_INT32;
+    param.reduceType = HCCL_REDUCE_SUM;
+    InsTempReduceScatterNhrDpu algorithm(param, 1, {{0, 1, 2}});
+
+    TemplateResource resource{};
+    resource.threads = {0x11};
+    resource.npu2DpuShmemPtr = npu2Dpu.data();
+    resource.dpu2NpuShmemPtr = dpu2Npu.data();
+    resource.channels[0] = {MakeDpuChannel(1, ccl.data())};
+    resource.channels[2] = {MakeDpuChannel(3, ccl.data())};
+
+    ASSERT_EQ(algorithm.KernelRun(param, params, resource), HCCL_SUCCESS);
+    EXPECT_EQ(g_localCopyCount, 0u);
+    EXPECT_TRUE(g_localCopies.empty());
+}
+
 TEST_F(DpuWriteReduceTest, ExistingBatchTransferStillUsesPlainWrite)
 {
     std::array<u8, 8> src{};

@@ -48,23 +48,12 @@ public:
 private:
     HcclResult GetStepInfo(uint32_t step, AicpuNHRStepInfo& stepInfo);
     u32 GetRankFromMap(const uint32_t rankIdx);
-    // stride 约定（reduce_scatter 框间步）归一化为 SplitData 表：槽位 j = j * outputSliceStride，
-    // DPU 侧与 wrapper 即可走 SplitData 约定同一条路径。strideLayout 由 KernelRun 判定一次后下传；
-    // 非 stride 时只校验表长度一致性，避免后续 .at() 越界。
-    HcclResult
-    NormalizeStrideLayout(const TemplateDataParams& rawParams, TemplateDataParams& workParams, const bool strideLayout);
-    // host 预拷贝：本端对每个分片的贡献 input → scratch 对应槽位（write-reduce 的槽位初值）
-    HcclResult LocalDataCopy(
-        const TemplateDataParams& rawParams, const TemplateDataParams& workParams, const bool strideLayout,
-        const TemplateResource& templateResource);
     // NHR-step 循环：每步调用 DpuBatchWriteReduceTransferNHR 做 write-reduce 交换
     HcclResult RunNHR(
         const TemplateDataParams& tempAlgParams, const std::map<u32, std::vector<ChannelInfo>>& channels,
         ThreadHandle thread = 0, bool isDrainSupported = false);
-    // host 收尾：自己分片的槽位（已是全量规约结果）→ output
-    HcclResult PostLocalCopy(
-        const TemplateDataParams& rawParams, const TemplateDataParams& workParams,
-        const TemplateResource& templateResource);
+    // host 收尾：本 rank 槽位 → output
+    HcclResult PostLocalCopy(const TemplateDataParams& rawParams, const TemplateResource& templateResource);
     void GetNotifyIdxMainToSub(std::vector<u32>& notifyIdxMainToSub) override {}
     void GetNotifyIdxSubToMain(std::vector<u32>& notifyIdxSubToMain) override {}
 };

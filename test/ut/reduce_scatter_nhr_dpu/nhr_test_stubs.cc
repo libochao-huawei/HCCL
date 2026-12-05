@@ -173,7 +173,7 @@ HcclResult ValidateReduceScatterNhrParams(const TemplateDataParams& tempAlgParam
 // 使 RunNHR 的下发次数、线程透传与失败传播可在 UT 中断言。
 HcclResult DpuBatchWriteReduceTransferNHR(
     const AicpuNHRStepInfo& stepInfo, const std::map<u32, std::vector<ChannelInfo>>& channels,
-    const TemplateDataParams& tempAlgParam, u32 repeat, u32 templateRankSize, ThreadHandle thread,
+    const TemplateDataParams& tempAlgParam, u64 repeat, u32 templateRankSize, ThreadHandle thread,
     bool isDrainSupported)
 {
     (void)stepInfo;

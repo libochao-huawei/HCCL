@@ -59,7 +59,7 @@ HcclResult ValidateReduceScatterNhrParams(const TemplateDataParams& tempAlgParam
  */
 HcclResult DpuBatchWriteReduceTransferNHR(
     const AicpuNHRStepInfo& stepInfo, const std::map<u32, std::vector<ChannelInfo>>& channels,
-    const TemplateDataParams& tempAlgParam, u32 repeat, u32 templateRankSize, ThreadHandle thread = 0,
+    const TemplateDataParams& tempAlgParam, u64 repeat, u32 templateRankSize, ThreadHandle thread = 0,
     bool isDrainSupported = false);
 
 // ========== 三阶段批量传输 ==========

@@ -37,7 +37,17 @@ struct StubCall {
     u32 timeout = 0;
 };
 
+// host 侧 LocalCopy 的寻址捕获：KernelRun 收尾回写只在 host 路径发生，需单独记录切片地址。
+struct LocalCopyCall {
+    void* srcAddr;
+    u64 srcOffset;
+    u64 srcSize;
+    void* dstAddr;
+    u64 dstOffset;
+};
+
 inline std::vector<StubCall> g_calls;
+inline std::vector<LocalCopyCall> g_localCopies;
 inline StubApi g_failureApi = StubApi::FENCE;
 inline u32 g_failureOccurrence = 0;
 inline HcclResult g_failureCode = HCCL_SUCCESS;
@@ -122,6 +132,9 @@ inline TemplateDataParams MakeNhrParams(void* localCclAddress)
     TemplateDataParams params{};
     params.buffInfo.hcclBuff = {HCCL_MEM_TYPE_HOST, localCclAddress, 4096};
     params.buffInfo.hcclBuffBaseOff = 4;
+    params.buffInfo.inputPtr = localCclAddress;
+    params.buffInfo.inBuffBaseOff = 4;
+    params.buffInfo.outBuffType = BufferType::OUTPUT;
     params.repeatNum = 2;
     params.outputRepeatStride = 64;
     params.dataType = HCCL_DATA_TYPE_FP16;
@@ -251,6 +264,7 @@ inline void ExpectTemplateDataParamsEqual(const TemplateDataParams& actual, cons
 
 inline void ResetHostPathCapture()
 {
+    g_localCopies.clear();
     g_batchModeStartCount = 0;
     g_batchModeEndCount = 0;
     g_threadSyncCount = 0;

@@ -76,6 +76,7 @@ protected:
         u32 totalRankAlign{0};
         HcclMem cclInMem{};
         HcclMem cclOutMem{};
+        HcclMem cclMem{};
     };
 
     struct LoopState {

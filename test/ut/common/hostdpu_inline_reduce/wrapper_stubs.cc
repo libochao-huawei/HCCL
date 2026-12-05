@@ -119,9 +119,10 @@ int32_t HcommWaitResponse(uint64_t, void*, size_t, uint32_t* msgId)
 
 namespace ops_hccl {
 
-HcclResult LocalCopy(const ThreadHandle&, const DataSlice&, const DataSlice&)
+HcclResult LocalCopy(const ThreadHandle&, const DataSlice& srcSlice, const DataSlice& dstSlice)
 {
     ++g_localCopyCount;
+    g_localCopies.push_back({srcSlice.addr_, srcSlice.offset_, srcSlice.size_, dstSlice.addr_, dstSlice.offset_});
     if (g_localCopyFailOccurrence != 0 && g_localCopyCount == g_localCopyFailOccurrence) {
         return g_localCopyCode;
     }

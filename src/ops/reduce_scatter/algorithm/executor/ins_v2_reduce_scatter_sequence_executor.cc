@@ -8,6 +8,7 @@
  * See LICENSE in the root of the software repository for the full text of the License.
  */
 
+#include <type_traits>
 #include "ins_v2_reduce_scatter_sequence_executor.h"
 #include "ins_temp_reduce_scatter_mesh_1D.h"
 #include "ins_temp_reduce_scatter_mesh_1d_dpu.h"
@@ -368,18 +369,24 @@ HcclResult InsV2ReduceScatterSequenceExecutor<AlgTopoMatch, InsAlgTemplate0, Ins
 
         tempAlgParamsIntra.sliceSize = currDataCount * dataTypeSize_;
         tempAlgParamsIntra.tailSize = tempAlgParamsIntra.sliceSize;
-        // 这里的stride当成传统意义上的stride 间隔
+        // 这两个 stride 是通用模板字段；NhrDpu 原地规约路径不读取
+        tempAlgParamsIntra.inputSliceStride = templateScratchMultiplierInter * currDataCount * dataTypeSize_;
+        tempAlgParamsIntra.outputSliceStride = currDataCount * dataTypeSize_;
 
-        tempAlgParamsIntra.inputSliceStride
-            = templateScratchMultiplierInter * currDataCount * dataTypeSize_; // 框间从ccl-in拿数据，
-        tempAlgParamsIntra.outputSliceStride
-            = currDataCount * dataTypeSize_; // 如果是scratchbuffer，偏移是单次循环处理的最大数据量
-
-        // allRank* 表不再由本 executor 预填：本 executor 同时承载 NhrDpu L1（其 KernelRun
-        // 按 allRankSliceSize 是否为空判定 stride/table 布局，table 口径为 outputSliceStride），executor
-        // 预填（inputSliceStride 口径，≠outputSliceStride）会把 NhrDpu 切到表布局并致槽位错位。RHD DPU
-        // inter 模板在自身 KernelRun 入口按 inputSliceStride 口径自推导（与 executor 原填表逐字节等价），
-        // 与 NhrDpu 各管各口径、互不污染。
+        // NhrDpu 的 write-reduce 只认三表，在 executor 侧预填
+        if constexpr (std::is_same_v<InsAlgTemplate1, InsTempReduceScatterNhrDpu>) {
+            // 原地规约：工作区取整块 CCL，CCL-OUT 由 hcclBuffBaseOff 算出，
+            // 使本地与对端 remoteCclMem 使用同一基准偏移落点
+            tempAlgParamsIntra.buffInfo.hcclBuff = resCtx.cclMem;
+            tempAlgParamsIntra.buffInfo.hcclBuffBaseOff = resCtx.cclMem.size / 2;
+            tempAlgParamsIntra.allRankSliceSize.assign(rankSizeLevel1_, tempAlgParamsIntra.sliceSize);
+            tempAlgParamsIntra.allRankProcessedDataCount.assign(rankSizeLevel1_, tempAlgParamsIntra.count);
+            tempAlgParamsIntra.allRankDispls.resize(rankSizeLevel1_);
+            for (u32 rankIdx = 0; rankIdx < rankSizeLevel1_; ++rankIdx) {
+                tempAlgParamsIntra.allRankDispls[rankIdx]
+                    = static_cast<u64>(rankIdx) * tempAlgParamsInter.outputRepeatStride;
+            }
+        }
 
         HCCL_INFO(
             "[InsV2ReduceScatterSequenceExecutor] loop [%u] tempAlgParamsIntra.inputSliceStride [%u],"

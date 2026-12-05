@@ -104,11 +104,11 @@ namespace {
         return HCCL_SUCCESS;
     }
 
-    HcclResult CalcRepeatBase(u64 baseOffset, u64 repeatStride, u32 repeatIdx, u64& repeatBase)
+    HcclResult CalcRepeatBase(u64 baseOffset, u64 repeatStride, u64 repeatIdx, u64& repeatBase)
     {
         CHK_PRT_RET(
             repeatIdx != 0 && repeatStride > UINT64_MAX / repeatIdx,
-            HCCL_ERROR("[ValidateReduceScatterNhrParams] repeat offset overflow, repeatIdx[%u].", repeatIdx),
+            HCCL_ERROR("[ValidateReduceScatterNhrParams] repeat offset overflow, repeatIdx[%llu].", repeatIdx),
             HCCL_E_PARA);
         const u64 repeatOffset = repeatStride * repeatIdx;
         CHK_PRT_RET(
@@ -144,7 +144,7 @@ namespace {
     }
 
     void BuildTxSlices(
-        const AicpuNHRStepInfo& stepInfo, const TemplateDataParams& tempAlgParam, u32 repeat, u32 templateRankSize,
+        const AicpuNHRStepInfo& stepInfo, const TemplateDataParams& tempAlgParam, u64 repeat, u32 templateRankSize,
         void* sendCclBuffAddr, std::vector<DataSlice>& txSrcSlices, std::vector<DataSlice>& txDstSlices)
     {
         for (u32 i = 0; i < stepInfo.txSliceIdxs.size(); i++) {
@@ -164,7 +164,7 @@ namespace {
     }
 
     void BuildRxSlices(
-        const AicpuNHRStepInfo& stepInfo, const TemplateDataParams& tempAlgParam, u32 repeat, u32 templateRankSize,
+        const AicpuNHRStepInfo& stepInfo, const TemplateDataParams& tempAlgParam, u64 repeat, u32 templateRankSize,
         void* recvCclBuffAddr, std::vector<DataSlice>& rxSrcSlices, std::vector<DataSlice>& rxDstSlices)
     {
         for (u32 i = 0; i < stepInfo.rxSliceIdxs.size(); i++) {
@@ -248,7 +248,7 @@ HcclResult ValidateReduceScatterNhrParams(const TemplateDataParams& tempAlgParam
     CHK_PRT_RET(
         tempAlgParams.buffInfo.hcclBuff.addr == nullptr,
         HCCL_ERROR("[RunReduceScatterNhrDpu] local CCL buffer is null."), HCCL_E_PTR);
-    for (u32 repeatIdx = 0; repeatIdx < tempAlgParams.repeatNum; ++repeatIdx) {
+    for (u64 repeatIdx = 0; repeatIdx < tempAlgParams.repeatNum; ++repeatIdx) {
         for (u32 sliceIdx = 0; sliceIdx < rankSize; ++sliceIdx) {
             const u64 scratchRepeatStride = rankSize * tempAlgParams.allRankSliceSize[sliceIdx];
             u64 scratchBase = 0;
@@ -303,7 +303,7 @@ HcclResult BatchTransferNHR(
     DpuTransferCtx ctx;
     ctx.txCh = txCh;
     ctx.rxCh = rxCh;
-    for (u32 rpt = 0; rpt < tempAlgParam.repeatNum; ++rpt) {
+    for (u64 rpt = 0; rpt < tempAlgParam.repeatNum; ++rpt) {
         if (hasTx) {
             BuildTxSlices(
                 stepInfo, tempAlgParam, rpt, templateRankSize, sendCclBuffAddr, ctx.txSrcSlices, ctx.txDstSlices);
@@ -327,7 +327,7 @@ HcclResult BatchTransferNHR(
 
 HcclResult DpuBatchWriteReduceTransferNHR(
     const AicpuNHRStepInfo& stepInfo, const std::map<u32, std::vector<ChannelInfo>>& channels,
-    const TemplateDataParams& tempAlgParam, u32 repeat, u32 templateRankSize, ThreadHandle thread,
+    const TemplateDataParams& tempAlgParam, u64 repeat, u32 templateRankSize, ThreadHandle thread,
     bool isDrainSupported)
 {
     const auto validSliceIndex = [&](u32 sliceIdx) {

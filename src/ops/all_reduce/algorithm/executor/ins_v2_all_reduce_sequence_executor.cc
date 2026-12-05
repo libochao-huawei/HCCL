@@ -8,6 +8,7 @@
  * See LICENSE in the root of the software repository for the full text of the License.
  */
 
+#include <type_traits>
 #include "ins_v2_all_reduce_sequence_executor.h"
 #include "executor_common_ops.h"
 #include "ins_temp_reduce_scatter_mesh_1D_intra.h"
@@ -19,6 +20,7 @@
 #include "ins_temp_all_gather_mesh_1D_intra.h"
 #include "ins_temp_all_gather_mesh_1D_Z_axis_detour.h"
 #include "ins_v2_all_reduce_sequence_rhd_tail.h"
+#include "template_utils.h"
 #include "ins_temp_reduce_scatter_mesh_1D_Z_axis_detour.h"
 #include "ins_temp_all_gather_rhd_dpu.h"
 #if CANN_VERSION_NUM >= CANN_VERSION(9, 0, 0)
@@ -275,7 +277,13 @@ InsV2AllReduceSequenceExecutor<AlgTopoMatch, InsAlgTemplate0, InsAlgTemplate1, I
     rankSizeLevel0_ = intraHierarchyInfo_[0].size();
     rankSizeLevel1_ = interHierarchyInfo_[0].size();
     rankIdxLevel0_ = myRank_ % rankSizeLevel0_;
-    rankIdxLevel1_ = myRank_ / rankSizeLevel0_;
+    if constexpr (std::is_same_v<InsAlgTemplate1, InsTempReduceScatterNhrDpu>) {
+        u32 algRank = 0;
+        CHK_RET(GetAlgRank(myRank_, interHierarchyInfo_[0], algRank));
+        rankIdxLevel1_ = algRank;
+    } else {
+        rankIdxLevel1_ = myRank_ / rankSizeLevel0_;
+    }
     CHK_RET(RestoreChannelMap(resCtx, remoteRankToChannelInfo_));
 
     // 算法展开
@@ -301,6 +309,7 @@ InsV2AllReduceSequenceExecutor<AlgTopoMatch, InsAlgTemplate0, InsAlgTemplate1, I
     ctx.cclInMem = {resCtx.cclMem.type, cclInAddr, resCtx.cclMem.size / 2};
     void* cclOutAddr = static_cast<void*>(static_cast<s8*>(resCtx.cclMem.addr) + resCtx.cclMem.size / 2);
     ctx.cclOutMem = {resCtx.cclMem.type, cclOutAddr, resCtx.cclMem.size / 2};
+    ctx.cclMem = resCtx.cclMem;
 
     // 声明框内ReduceScatterMesh1D的templateargs
     ctx.rsIntra.params.buffInfo.inputPtr = param.inputPtr;
@@ -645,9 +654,16 @@ InsV2AllReduceSequenceExecutor<AlgTopoMatch, InsAlgTemplate0, InsAlgTemplate1, I
     // 框间的数据偏移和搬运量计算
     ctx.rsInter.params.count = ctx.rsIntra.params.allRankProcessedDataCount.at(rankIdxLevel0_);
     if (ctx.rsInter.params.count != 0) { // 如果卡里没有数据，不参与框间，让该框有数据的其他卡参与跨框
-        ctx.rsInter.params.buffInfo.inBuffBaseOff = 0;   // ccl-out偏移量，每次更新，所以是0
-        ctx.rsInter.params.buffInfo.outBuffBaseOff = 0;  // ccl-out偏移量，每次更新，所以是0
-        ctx.rsInter.params.buffInfo.hcclBuffBaseOff = 0; // ccl-in
+        ctx.rsInter.params.buffInfo.inBuffBaseOff = 0;  // ccl-out偏移量，每次更新，所以是0
+        ctx.rsInter.params.buffInfo.outBuffBaseOff = 0; // ccl-out偏移量，每次更新，所以是0
+        if constexpr (std::is_same_v<InsAlgTemplate1, InsTempReduceScatterNhrDpu>) {
+            // 原地规约：工作区取整块 CCL，CCL-OUT 由 hcclBuffBaseOff 算出，
+            // 使本地与对端 remoteCclMem 使用同一基准偏移落点
+            ctx.rsInter.params.buffInfo.hcclBuff = ctx.cclMem;
+            ctx.rsInter.params.buffInfo.hcclBuffBaseOff = ctx.cclMem.size / 2;
+        } else {
+            ctx.rsInter.params.buffInfo.hcclBuffBaseOff = 0; // ccl-in
+        }
         ctx.rsInter.params.sliceSize = 0;
         ctx.rsInter.params.tailSize = 0;
         CHK_RET(SplitData(ctx.rsInter.params.count, rankSizeLevel1_, ctx.rsInter.params));
@@ -700,6 +716,10 @@ InsV2AllReduceSequenceExecutor<AlgTopoMatch, InsAlgTemplate0, InsAlgTemplate1, I
         ctx.agInter.params.allRankDispls = ctx.rsInter.params.allRankDispls;
         ctx.agInter.params.allRankSliceSize = ctx.rsInter.params.allRankSliceSize;
         ctx.agInter.params.allRankProcessedDataCount = ctx.rsInter.params.allRankProcessedDataCount;
+        if constexpr (std::is_same_v<InsAlgTemplate1, InsTempReduceScatterNhrDpu>) {
+            // 框间 RS 的规约结果留在 CCL-OUT 的本 rank 槽位，框间 AG 直接从该槽位读取
+            ctx.agInter.params.buffInfo.inBuffBaseOff = ctx.agInter.params.allRankDispls.at(rankIdxLevel1_);
+        }
 
         ctx.agInter.params.sliceSize = 0;
         ctx.agInter.params.tailSize = 0;

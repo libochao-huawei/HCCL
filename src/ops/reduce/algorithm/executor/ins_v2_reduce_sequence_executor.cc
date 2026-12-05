@@ -8,6 +8,7 @@
  * See LICENSE in the root of the software repository for the full text of the License.
  */
 
+#include <type_traits>
 #include "ins_v2_reduce_sequence_executor.h"
 #include "reduce_sequence_rhd_tail.h"
 #include "alg_attrs_registry.h"
@@ -202,7 +203,13 @@ InsV2ReduceSequenceExecutor<AlgTopoMatch, InsAlgTemplate0, InsAlgTemplate1, InsA
     rankSizeLevel0_ = intraHierarchyInfo_[0].size();
     rankSizeLevel1_ = interHierarchyInfo_[0].size();
     rankIdxLevel0_ = myRank_ % rankSizeLevel0_;
-    rankIdxLevel1_ = myRank_ / rankSizeLevel0_;
+    if constexpr (std::is_same_v<InsAlgTemplate1, InsTempReduceScatterNhrDpu>) {
+        u32 algRank = 0;
+        CHK_RET(GetAlgRank(myRank_, interHierarchyInfo_[0], algRank));
+        rankIdxLevel1_ = algRank;
+    } else {
+        rankIdxLevel1_ = myRank_ / rankSizeLevel0_;
+    }
 
     CHK_RET(RestoreChannelMap(resCtx, remoteRankToChannelInfo_));
 
@@ -513,9 +520,16 @@ InsV2ReduceSequenceExecutor<AlgTopoMatch, InsAlgTemplate0, InsAlgTemplate1, InsA
             }
         } else if (
             tempAlgParamsReduceScatterDpu.count != 0) { // 如果卡里没有数据，不参与框间，让该框有数据的其他卡参与跨框
-            tempAlgParamsReduceScatterDpu.buffInfo.inBuffBaseOff = 0;   // ccl-out偏移量，每次更新，所以是0
-            tempAlgParamsReduceScatterDpu.buffInfo.outBuffBaseOff = 0;  // ccl-out偏移量，每次更新，所以是0
-            tempAlgParamsReduceScatterDpu.buffInfo.hcclBuffBaseOff = 0; // ccl-in
+            tempAlgParamsReduceScatterDpu.buffInfo.inBuffBaseOff = 0;  // ccl-out偏移量，每次更新，所以是0
+            tempAlgParamsReduceScatterDpu.buffInfo.outBuffBaseOff = 0; // ccl-out偏移量，每次更新，所以是0
+            if constexpr (std::is_same_v<InsAlgTemplate1, InsTempReduceScatterNhrDpu>) {
+                // 原地规约：工作区取整块 CCL，CCL-OUT 由 hcclBuffBaseOff 算出，
+                // 使本地与对端 remoteCclMem 使用同一基准偏移落点
+                tempAlgParamsReduceScatterDpu.buffInfo.hcclBuff = loopResCtx.cclMem;
+                tempAlgParamsReduceScatterDpu.buffInfo.hcclBuffBaseOff = loopResCtx.cclMem.size / 2;
+            } else {
+                tempAlgParamsReduceScatterDpu.buffInfo.hcclBuffBaseOff = 0; // ccl-in
+            }
             tempAlgParamsReduceScatterDpu.sliceSize = 0;
             tempAlgParamsReduceScatterDpu.tailSize = 0;
             CHK_RET(SplitData(tempAlgParamsReduceScatterDpu.count, rankSizeLevel1_, tempAlgParamsReduceScatterDpu));
@@ -586,6 +600,10 @@ InsV2ReduceSequenceExecutor<AlgTopoMatch, InsAlgTemplate0, InsAlgTemplate1, InsA
             tempAlgParamsGatherDpu.allRankDispls = tempAlgParamsReduceScatterDpu.allRankDispls;
             tempAlgParamsGatherDpu.allRankSliceSize = tempAlgParamsReduceScatterDpu.allRankSliceSize;
             tempAlgParamsGatherDpu.allRankProcessedDataCount = tempAlgParamsReduceScatterDpu.allRankProcessedDataCount;
+            if constexpr (std::is_same_v<InsAlgTemplate1, InsTempReduceScatterNhrDpu>) {
+                // 框间 RS 的规约结果留在 CCL-OUT 的本 rank 槽位，框间 AG 直接从该槽位读取
+                tempAlgParamsGatherDpu.buffInfo.inBuffBaseOff = tempAlgParamsGatherDpu.allRankDispls.at(rankIdxLevel1_);
+            }
 
             tempAlgParamsGatherDpu.sliceSize = 0;
             tempAlgParamsGatherDpu.tailSize = 0;

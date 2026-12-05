@@ -51,9 +51,8 @@ TEST_F(DpuWriteReduceTest, KernelRunSerializesHandoffPayloadWithReduceTypeAndDat
 
     ASSERT_EQ(algorithm.KernelRun(param, params, resource), HCCL_SUCCESS);
 
-    // 预拷贝按非零分片（3 片）× repeat（2 遍）执行；batch 包裹与线程同步各按 host 流程调用。
-    EXPECT_EQ(g_localCopyCount, 6u);
-    EXPECT_EQ(g_batchModeStartCount, 2u);
+    EXPECT_EQ(g_localCopyCount, 0u);
+    EXPECT_EQ(g_batchModeStartCount, 1u);
     EXPECT_EQ(g_batchModeEndCount, 1u);
     EXPECT_EQ(g_threadSyncCount, 1u);
     EXPECT_EQ(g_sendRequestShmemHandle, reinterpret_cast<uint64_t>(npu2Dpu.data()));
@@ -198,31 +197,6 @@ TEST_F(DpuWriteReduceTest, CalcResPropagatesChannelRequestFailure)
     EXPECT_EQ(g_channelRequestCallCount, 1u);
 }
 
-// KernelRun 预拷贝失败：LocalDataCopy 的错误直接透传，且不会进入 batch 收尾/线程同步/下发。
-TEST_F(DpuWriteReduceTest, KernelRunPropagatesLocalDataCopyFailure)
-{
-    OpParam param{};
-    param.DataDes.dataType = HCCL_DATA_TYPE_FP16;
-    param.reduceType = HCCL_REDUCE_SUM;
-    InsTempReduceScatterNhrDpu algorithm(param, 10, {{10, 20, 30, 40}});
-
-    std::array<u8, 256> localCcl{};
-    std::array<u8, 64> npu2Dpu{};
-    std::array<u8, 64> dpu2Npu{};
-    TemplateDataParams params = MakeNhrParams(localCcl.data());
-    TemplateResource resource = MakeKernelResource(npu2Dpu.data(), dpu2Npu.data());
-
-    g_localCopyFailOccurrence = 2;
-    g_localCopyCode = HCCL_E_INTERNAL;
-
-    EXPECT_EQ(algorithm.KernelRun(param, params, resource), HCCL_E_INTERNAL);
-    EXPECT_EQ(g_localCopyCount, 2u);
-    EXPECT_EQ(g_batchModeStartCount, 1u);
-    EXPECT_EQ(g_batchModeEndCount, 0u);
-    EXPECT_EQ(g_threadSyncCount, 0u);
-    EXPECT_TRUE(g_sendRequestPayload.empty());
-}
-
 // KernelRun 收尾回写失败：任务书已下发，PostLocalCopy 的错误码作为最终返回值。
 TEST_F(DpuWriteReduceTest, KernelRunPropagatesPostLocalCopyFailure)
 {
@@ -239,40 +213,16 @@ TEST_F(DpuWriteReduceTest, KernelRunPropagatesPostLocalCopyFailure)
     params.buffInfo.outputPtr = output.data();
     TemplateResource resource = MakeKernelResource(npu2Dpu.data(), dpu2Npu.data());
 
-    // 预拷贝 3 片 × 2 遍 = 6 次，收尾回写从第 7 次开始。
-    g_localCopyFailOccurrence = 7;
+    // 原地规约无预拷贝，收尾回写从第 1 次开始。
+    g_localCopyFailOccurrence = 1;
     g_localCopyCode = HCCL_E_INTERNAL;
 
     EXPECT_EQ(algorithm.KernelRun(param, params, resource), HCCL_E_INTERNAL);
-    EXPECT_EQ(g_localCopyCount, 7u);
-    EXPECT_EQ(g_batchModeStartCount, 2u);
+    EXPECT_EQ(g_localCopyCount, 1u);
+    EXPECT_EQ(g_batchModeStartCount, 1u);
     EXPECT_EQ(g_batchModeEndCount, 1u);
     EXPECT_EQ(g_threadSyncCount, 1u);
     EXPECT_FALSE(g_sendRequestPayload.empty());
-}
-
-// KernelRun 第二次 BatchModeStart 失败：CHK_RET 透传，DPU 任务书不会下发。
-TEST_F(DpuWriteReduceTest, KernelRunPropagatesSecondBatchModeStartFailure)
-{
-    OpParam param{};
-    param.DataDes.dataType = HCCL_DATA_TYPE_FP16;
-    param.reduceType = HCCL_REDUCE_SUM;
-    InsTempReduceScatterNhrDpu algorithm(param, 10, {{10, 20, 30, 40}});
-
-    std::array<u8, 256> localCcl{};
-    std::array<u8, 64> npu2Dpu{};
-    std::array<u8, 64> dpu2Npu{};
-    TemplateDataParams params = MakeNhrParams(localCcl.data());
-    TemplateResource resource = MakeKernelResource(npu2Dpu.data(), dpu2Npu.data());
-
-    g_batchModeStartFailOccurrence = 2;
-
-    EXPECT_EQ(algorithm.KernelRun(param, params, resource), HCCL_E_INTERNAL);
-    EXPECT_EQ(g_localCopyCount, 6u);
-    EXPECT_EQ(g_batchModeStartCount, 2u);
-    EXPECT_EQ(g_batchModeEndCount, 1u);
-    EXPECT_EQ(g_threadSyncCount, 0u);
-    EXPECT_TRUE(g_sendRequestPayload.empty());
 }
 
 } // namespace wrapper_ut

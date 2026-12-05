@@ -123,36 +123,7 @@ namespace {
         EXPECT_EQ(BatchModeCounts().startCount, 0u);
     }
 
-    TEST(NhrGuardTest, KernelRunRejectsStrideLargerThanSliceSize)
-    {
-        InsTempReduceScatterNhrDpu tpl = MakeTemplate();
-        const OpParam param = MakeOpParam();
-        TemplateDataParams params = MakeStrideParams();
-        params.outputSliceStride = params.sliceSize + 8; // 槽位间隔大于片长，最后一个槽位会越过 scratch 尾部
-        TemplateResource resource = MakeResource();
-        ResetStubState();
-
-        EXPECT_EQ(tpl.KernelRun(param, params, resource), HCCL_E_PARA);
-        // 必须在预拷贝与 batch 窗口之前拦截，避免越界写落盘
-        EXPECT_TRUE(CopyCalls().empty());
-        EXPECT_EQ(BatchModeCounts().startCount, 0u);
-    }
-
-    TEST(NhrGuardTest, KernelRunRejectsStrideSmallerThanSliceSize)
-    {
-        InsTempReduceScatterNhrDpu tpl = MakeTemplate();
-        const OpParam param = MakeOpParam();
-        TemplateDataParams params = MakeStrideParams();
-        params.outputSliceStride = params.sliceSize / 2; // 槽位间隔小于片长，相邻槽位重叠
-        TemplateResource resource = MakeResource();
-        ResetStubState();
-
-        EXPECT_EQ(tpl.KernelRun(param, params, resource), HCCL_E_PARA);
-        EXPECT_TRUE(CopyCalls().empty());
-        EXPECT_EQ(BatchModeCounts().startCount, 0u);
-    }
-
-    TEST(NhrGuardTest, KernelRunFailsWhenBatchStartFails)
+    TEST(NhrGuardTest, KernelRunFailsWhenBatchModeRestoreFails)
     {
         InsTempReduceScatterNhrDpu tpl = MakeTemplate();
         const OpParam param = MakeOpParam();
@@ -163,11 +134,12 @@ namespace {
 
         EXPECT_EQ(tpl.KernelRun(param, params, resource), HCCL_E_INTERNAL);
         EXPECT_TRUE(CopyCalls().empty());
+        // 入口先 End 冲刷批次，下发完成后再 Start 恢复；恢复失败作为最终返回值
         EXPECT_EQ(BatchModeCounts().startCount, 1u);
-        EXPECT_EQ(BatchModeCounts().endCount, 0u);
+        EXPECT_EQ(BatchModeCounts().endCount, 1u);
     }
 
-    TEST(NhrGuardTest, KernelRunFailsWhenBatchEndFails)
+    TEST(NhrGuardTest, KernelRunFailsWhenBatchModeEndFails)
     {
         InsTempReduceScatterNhrDpu tpl = MakeTemplate();
         const OpParam param = MakeOpParam();
@@ -177,8 +149,24 @@ namespace {
         SetBatchModeEndResult(HCCL_E_INTERNAL);
 
         EXPECT_EQ(tpl.KernelRun(param, params, resource), HCCL_E_INTERNAL);
-        // 预拷贝已完成，但 DPU 未下发
-        EXPECT_EQ(CopyCalls().size(), static_cast<size_t>(kRankSize * params.repeatNum));
+        // End 失败也要补一次 Start 恢复 batch，避免 thread_local 残留在 EAGER
+        EXPECT_TRUE(CopyCalls().empty());
+        EXPECT_EQ(BatchModeCounts().startCount, 1u);
+        EXPECT_EQ(BatchModeCounts().endCount, 1u);
+    }
+
+    TEST(NhrGuardTest, KernelRunSkipsPostCopyWhenOutputIsNotUserBuffer)
+    {
+        InsTempReduceScatterNhrDpu tpl = MakeTemplate();
+        const OpParam param = MakeOpParam();
+        TemplateDataParams params = MakeStrideParams();
+        // Reduce/AllReduce 的框间结果留在 CCL-OUT，由后续模板消费，不做收尾回写
+        params.buffInfo.outBuffType = BufferType::HCCL_BUFFER;
+        TemplateResource resource = MakeResource();
+        ResetStubState();
+
+        EXPECT_EQ(tpl.KernelRun(param, params, resource), HCCL_SUCCESS);
+        EXPECT_TRUE(CopyCalls().empty());
         EXPECT_EQ(BatchModeCounts().startCount, 1u);
         EXPECT_EQ(BatchModeCounts().endCount, 1u);
     }
@@ -193,8 +181,9 @@ namespace {
         SetThreadSyncResult(HCCL_E_INTERNAL);
 
         EXPECT_EQ(tpl.KernelRun(param, params, resource), HCCL_E_INTERNAL);
-        EXPECT_EQ(CopyCalls().size(), static_cast<size_t>(kRankSize * params.repeatNum));
-        EXPECT_EQ(BatchModeCounts().startCount, 2u);
+        EXPECT_TRUE(CopyCalls().empty());
+        // 同步失败也要 Start 恢复 batch 模式，避免遗留 eager 状态
+        EXPECT_EQ(BatchModeCounts().startCount, 1u);
         EXPECT_EQ(BatchModeCounts().endCount, 1u);
     }
 
@@ -208,7 +197,10 @@ namespace {
         SetSendRequestResult(HCCL_E_INTERNAL);
 
         EXPECT_EQ(tpl.KernelRun(param, params, resource), HCCL_E_INTERNAL);
-        EXPECT_EQ(CopyCalls().size(), static_cast<size_t>(kRankSize * params.repeatNum));
+        EXPECT_TRUE(CopyCalls().empty());
+        // 下发失败后仍要 Start 恢复 batch 模式
+        EXPECT_EQ(BatchModeCounts().startCount, 1u);
+        EXPECT_EQ(BatchModeCounts().endCount, 1u);
     }
 
     TEST(NhrGuardTest, KernelRunPropagatesWaitResponseFailure)
@@ -221,8 +213,10 @@ namespace {
         SetWaitResponseResult(HCCL_E_INTERNAL);
 
         EXPECT_EQ(tpl.KernelRun(param, params, resource), HCCL_E_INTERNAL);
-        // 收尾回写未执行
-        EXPECT_EQ(CopyCalls().size(), static_cast<size_t>(kRankSize * params.repeatNum));
+        // 收尾回写未执行，但 batch 模式必须恢复
+        EXPECT_TRUE(CopyCalls().empty());
+        EXPECT_EQ(BatchModeCounts().startCount, 1u);
+        EXPECT_EQ(BatchModeCounts().endCount, 1u);
     }
 
     TEST(NhrGuardTest, KernelRunRejectsMismatchedMsgId)
@@ -236,7 +230,9 @@ namespace {
         SetWaitResponseMsgId(2);
 
         EXPECT_EQ(tpl.KernelRun(param, params, resource), HCCL_E_INTERNAL);
-        EXPECT_EQ(CopyCalls().size(), static_cast<size_t>(kRankSize * params.repeatNum));
+        EXPECT_TRUE(CopyCalls().empty());
+        EXPECT_EQ(BatchModeCounts().startCount, 1u);
+        EXPECT_EQ(BatchModeCounts().endCount, 1u);
     }
 
     TEST(NhrGuardTest, KernelRunDpuThreadEnabledHandshakeOrder)
@@ -254,8 +250,8 @@ namespace {
         // 新路径走线程通知，不再打开共享内存 batch 窗口
         EXPECT_EQ(BatchModeCounts().startCount, 0u);
         EXPECT_EQ(BatchModeCounts().endCount, 0u);
-        // 预拷贝 N*repeatNum + 收尾回写 repeatNum
-        EXPECT_EQ(CopyCalls().size(), static_cast<size_t>(kRankSize * params.repeatNum + params.repeatNum));
+        // 原地规约后仅剩收尾回写 repeatNum
+        EXPECT_EQ(CopyCalls().size(), static_cast<size_t>(params.repeatNum));
 
         const std::vector<NotifyRecordCall>& records = NotifyRecordCalls();
         ASSERT_EQ(records.size(), 2u);
@@ -287,9 +283,8 @@ namespace {
             EXPECT_EQ(call.thread, resource.dpuThread);
         }
 
-        // 完整时序：预拷贝 → record → wait → RunNHR → record → wait → 收尾回写
+        // 完整时序：record → wait → RunNHR → record → wait → 收尾回写
         std::vector<HandshakeEvent> expected;
-        expected.insert(expected.end(), kRankSize * params.repeatNum, HandshakeEvent::kLocalCopy);
         expected.push_back(HandshakeEvent::kNotifyRecord);
         expected.push_back(HandshakeEvent::kNotifyWait);
         expected.insert(expected.end(), GetNHRStepNum(kRankSize) * params.repeatNum, HandshakeEvent::kDpuTransfer);
@@ -304,7 +299,7 @@ namespace {
         InsTempReduceScatterNhrDpu tpl;
         // 取 4 rank（2 个 NHR step），使「repeat 在外层、step 在内层」的嵌套可从下标序列区分
         SetupTemplate(tpl, 0, MakeRankIds(4));
-        TemplateDataParams params = MakeStrideParams();
+        TemplateDataParams params = MakeStrideParams(4);
         ResetStubState();
 
         EXPECT_EQ(tpl.RunNHR(params, {}, 42, true), HCCL_SUCCESS);
@@ -328,8 +323,8 @@ namespace {
         SetDpuTransferResult(static_cast<s32>(HCCL_E_INTERNAL));
 
         EXPECT_EQ(tpl.KernelRun(param, params, resource), HCCL_E_INTERNAL);
-        // 预拷贝已完成，但收尾回写不执行
-        EXPECT_EQ(CopyCalls().size(), static_cast<size_t>(kRankSize * params.repeatNum));
+        // 原地规约无预拷贝，收尾回写不执行
+        EXPECT_EQ(CopyCalls().size(), 0u);
         // RunNHR 失败后不得补完工通知：只保留开工的 record/wait
         ASSERT_EQ(NotifyRecordCalls().size(), 1u);
         ASSERT_EQ(NotifyWaitCalls().size(), 1u);
@@ -347,8 +342,8 @@ namespace {
         SetNotifyRecordResult(static_cast<s32>(HCCL_E_INTERNAL));
 
         EXPECT_EQ(tpl.KernelRun(param, params, resource), HCCL_E_INTERNAL);
-        // 预拷贝先于开工通知完成，此后不得再有 Wait/RunNHR/收尾回写
-        EXPECT_EQ(CopyCalls().size(), static_cast<size_t>(kRankSize * params.repeatNum));
+        // 开工通知失败，DPU 未开工，收尾回写也不执行
+        EXPECT_EQ(CopyCalls().size(), 0u);
         ASSERT_EQ(NotifyRecordCalls().size(), 1u);
         EXPECT_EQ(NotifyRecordCalls()[0].dstThread, resource.dpuThread);
         EXPECT_TRUE(NotifyWaitCalls().empty());
@@ -366,14 +361,14 @@ namespace {
 
         EXPECT_EQ(tpl.KernelRun(param, params, resource), HCCL_E_INTERNAL);
         // 开工通知已发出，但等不到 DPU 开工，不得下发 write-reduce 或补完工通知
-        EXPECT_EQ(CopyCalls().size(), static_cast<size_t>(kRankSize * params.repeatNum));
+        EXPECT_EQ(CopyCalls().size(), 0u);
         ASSERT_EQ(NotifyRecordCalls().size(), 1u);
         ASSERT_EQ(NotifyWaitCalls().size(), 1u);
         EXPECT_EQ(NotifyWaitCalls()[0].thread, resource.dpuThread);
         EXPECT_TRUE(DpuTransferCalls().empty());
     }
 
-    TEST(NhrGuardTest, KernelRunHappyPathWritesBackWithBatchWindow)
+    TEST(NhrGuardTest, KernelRunHappyPathWritesBackInBatchWindow)
     {
         InsTempReduceScatterNhrDpu tpl = MakeTemplate();
         const OpParam param = MakeOpParam();
@@ -382,10 +377,10 @@ namespace {
         ResetStubState();
 
         EXPECT_EQ(tpl.KernelRun(param, params, resource), HCCL_SUCCESS);
-        // 预拷贝 N*repeatNum + 收尾回写 repeatNum
-        EXPECT_EQ(CopyCalls().size(), static_cast<size_t>(kRankSize * params.repeatNum + params.repeatNum));
-        // End 后立即背靠背 Start，收窄 eager 窗口
-        EXPECT_EQ(BatchModeCounts().startCount, 2u);
+        // 原地规约后仅剩收尾回写 repeatNum
+        EXPECT_EQ(CopyCalls().size(), static_cast<size_t>(params.repeatNum));
+        // 入口 End 冲刷已有批次，下发完成后 Start 恢复
+        EXPECT_EQ(BatchModeCounts().startCount, 1u);
         EXPECT_EQ(BatchModeCounts().endCount, 1u);
     }
 
@@ -399,9 +394,9 @@ namespace {
         ResetStubState();
 
         EXPECT_EQ(tpl.KernelRun(param, params, resource), HCCL_SUCCESS);
-        // repeatNum=0 入口归一为 1：预拷贝 N*1 + 收尾回写 1，避免三处循环空跑却静默成功
-        EXPECT_EQ(CopyCalls().size(), static_cast<size_t>(kRankSize + 1));
-        EXPECT_EQ(BatchModeCounts().startCount, 2u);
+        // repeatNum=0 入口归一为 1：原地规约 + 收尾回写 1，避免循环空跑却静默成功
+        EXPECT_EQ(CopyCalls().size(), 1u);
+        EXPECT_EQ(BatchModeCounts().startCount, 1u);
         EXPECT_EQ(BatchModeCounts().endCount, 1u);
     }
 

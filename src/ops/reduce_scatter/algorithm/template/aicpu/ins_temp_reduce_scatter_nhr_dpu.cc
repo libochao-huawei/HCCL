@@ -73,48 +73,6 @@ u64 InsTempReduceScatterNhrDpu::CalcScratchMultiple(BufferType inBufferType, Buf
     return scratchMultiple;
 }
 
-HcclResult InsTempReduceScatterNhrDpu::NormalizeStrideLayout(
-    const TemplateDataParams& rawParams, TemplateDataParams& workParams, const bool strideLayout)
-{
-    if (!strideLayout) {
-        // 调用方已按 SplitData 约定给表，此处只做长度一致性校验，避免后续 .at() 越界
-        CHK_PRT_RET(
-            rawParams.allRankSliceSize.size() != templateRankSize_
-                || rawParams.allRankDispls.size() != templateRankSize_
-                || rawParams.allRankProcessedDataCount.size() != templateRankSize_,
-            HCCL_ERROR(
-                "[InsTempReduceScatterNhrDpu][NormalizeStrideLayout] inconsistent slice metadata, rankSize[%u], "
-                "sizes[%zu], displs[%zu], counts[%zu].",
-                templateRankSize_, rawParams.allRankSliceSize.size(), rawParams.allRankDispls.size(),
-                rawParams.allRankProcessedDataCount.size()),
-            HCCL_E_PARA);
-        return HCCL_SUCCESS;
-    }
-    // scratch 按 N 个 sliceSize 的紧密槽位申请，槽位间隔必须等于 sliceSize：
-    // 大于会越过 scratch 尾部，小于会造成槽位重叠，且都发生在 host 预拷贝阶段，须在此拦截
-    CHK_PRT_RET(
-        rawParams.sliceSize != 0 && rawParams.outputSliceStride != rawParams.sliceSize,
-        HCCL_ERROR(
-            "[InsTempReduceScatterNhrDpu][NormalizeStrideLayout] rank[%u] outputSliceStride[%llu] must equal "
-            "sliceSize[%llu] under stride layout.",
-            myRank_, static_cast<unsigned long long>(rawParams.outputSliceStride),
-            static_cast<unsigned long long>(rawParams.sliceSize)),
-        HCCL_E_PARA);
-    // stride 约定归一化为 N 个等大片，槽位 j 偏移 = j * outputSliceStride
-    workParams.allRankSliceSize.assign(templateRankSize_, rawParams.sliceSize);
-    workParams.allRankProcessedDataCount.assign(templateRankSize_, rawParams.count);
-    workParams.allRankDispls.resize(templateRankSize_);
-    for (u32 rankIdx = 0; rankIdx < templateRankSize_; ++rankIdx) {
-        workParams.allRankDispls[rankIdx] = static_cast<u64>(rankIdx) * rawParams.outputSliceStride;
-    }
-    HCCL_INFO(
-        "[InsTempReduceScatterNhrDpu][NormalizeStrideLayout] rank[%u] normalize stride layout to uniform slices, "
-        "sliceSize[%llu] outputSliceStride[%llu]",
-        myRank_, static_cast<unsigned long long>(rawParams.sliceSize),
-        static_cast<unsigned long long>(rawParams.outputSliceStride));
-    return HCCL_SUCCESS;
-}
-
 HcclResult InsTempReduceScatterNhrDpu::KernelRun(
     const OpParam& param, const TemplateDataParams& tempAlgParams, TemplateResource& templateResource)
 {
@@ -128,27 +86,18 @@ HcclResult InsTempReduceScatterNhrDpu::KernelRun(
         return HCCL_E_INTERNAL;
     }
 
-    // repeatNum 缺省为 0 时预拷贝/规约/收尾三处循环均空跑并静默成功，入口统一归一到至少执行一次
+    // repeatNum 为 0 时规约/收尾两处循环空跑，入口归一到至少执行一次
     TemplateDataParams rawParams = tempAlgParams;
     rawParams.repeatNum = std::max<u64>(1, rawParams.repeatNum);
 
-    // stride 约定先归一化为 SplitData 表，后续预拷贝/序列化/收尾统一按表寻址
-    TemplateDataParams workParams = rawParams;
-    // 是否 stride 布局在此判定一次并显式下传，避免预拷贝再按 rawParams 重算一遍
-    const bool strideLayout = rawParams.allRankSliceSize.empty();
-    CHK_RET(NormalizeStrideLayout(rawParams, workParams, strideLayout));
-
-    TemplateDataParams dpuAlgParams = workParams;
+    TemplateDataParams dpuAlgParams = rawParams;
     dpuAlgParams.dataType = param.DataDes.dataType;
     dpuAlgParams.reduceOp = param.reduceType;
 
     if (templateResource.isDpuThreadEnabled) {
-        // 新路径：预拷贝结果作为 DPU write-reduce 的累加初值，须先于 DPU 开工完成；
-        // 随后主流通知DPU线程开工，把write-reduce任务下发到DPU线程，最后等其完工通知
-        CHK_RET(LocalDataCopy(rawParams, workParams, strideLayout, templateResource));
+        // 主流通知 DPU 线程开工并下发 write-reduce 任务，最后等完工通知
         CHK_RET(static_cast<HcclResult>(HcommThreadNotifyRecordOnThread(
             templateResource.threads[0], templateResource.dpuThread, HOST_DPU_THREAD_NOTIFY_IDX)));
-        // 获取执行超时时间
         u32 execTimeout = ExecTimeoutManager::Instance().GetExecTimeout();
         CHK_RET(static_cast<HcclResult>(
             HcommThreadNotifyWaitOnThread(templateResource.dpuThread, HOST_DPU_THREAD_NOTIFY_IDX, execTimeout)));
@@ -161,61 +110,64 @@ HcclResult InsTempReduceScatterNhrDpu::KernelRun(
         CHK_RET(static_cast<HcclResult>(HcommThreadNotifyWaitOnThread(
             templateResource.threads[0], templateResource.dpuThreadNotifyIdxOnMain, execTimeout)));
     } else {
-        // 老路径：保持原共享内存请求/响应流程
-        if (HcommBatchModeStart(param.algTag) != HCCL_SUCCESS) {
-            HCCL_ERROR("[InsTempReduceScatterNhrDpu] failed set batch mode, tag is %s.", param.algTag);
-            return HCCL_E_INTERNAL;
-        }
-        // 预拷贝结果作为 DPU write-reduce 的累加初值，须先于 DPU 开工完成
-        CHK_RET(LocalDataCopy(rawParams, workParams, strideLayout, templateResource));
-
+        // 不走 DPU 线程，由主流下发任务和等待完工
         if (HcommBatchModeEnd(param.algTag) != HCCL_SUCCESS) {
-            HCCL_ERROR("[InsTempReduceScatterNhrDpu] failed set eager mode, tag is %s.", param.algTag);
-            return HCCL_E_INTERNAL;
-        }
-        if (HcommBatchModeStart(param.algTag) != HCCL_SUCCESS) {
-            HCCL_ERROR("[InsTempReduceScatterNhrDpu] failed set batch mode, tag is %s.", param.algTag);
+            HCCL_ERROR("[InsTempReduceScatterNhrDpu] failed to set eager mode, tag is %s.", param.algTag);
+            if (HcommBatchModeStart(param.algTag) != HCCL_SUCCESS) {
+                HCCL_ERROR("[InsTempReduceScatterNhrDpu] failed to restore batch mode, tag is %s.", param.algTag);
+            }
             return HCCL_E_INTERNAL;
         }
 
         HcclResult result = static_cast<HcclResult>(HcommThreadSynchronize(templateResource.threads[0]));
         if (result != HCCL_SUCCESS) {
             HCCL_ERROR("[InsTempReduceScatterNhrDpu] HcommThreadSynchronize failed");
-            return result;
+        } else {
+            u32 sendMsgId = 0;
+            DPURunInfo dpuRunInfo;
+            dpuRunInfo.execTimeout = param.opConfig.execTimeout;
+            dpuRunInfo.templateName = "InsTempReduceScatterNhrDpu";
+            dpuRunInfo.tempAlgParams = dpuAlgParams;
+            dpuRunInfo.channels = templateResource.channels;
+            dpuRunInfo.myRank = myRank_;
+            dpuRunInfo.subCommRanks = subCommRanks_;
+            auto dpuRunInfoSeqData = dpuRunInfo.Serialize();
+            result = static_cast<HcclResult>(HcommSendRequest(
+                reinterpret_cast<uint64_t>(templateResource.npu2DpuShmemPtr), param.algTag,
+                static_cast<void*>(dpuRunInfoSeqData.data()), dpuRunInfoSeqData.size(), &sendMsgId));
+            if (result != HCCL_SUCCESS) {
+                HCCL_ERROR("[InsTempReduceScatterNhrDpu] HcommSendRequest failed");
+            } else {
+                HCCL_INFO("[InsTempReduceScatterNhrDpu] HcommSendRequest run over, sendMsgId[%u]", sendMsgId);
+
+                // 等待DPU write-reduce规约完成
+                void* recvData = nullptr;
+                u32 recvMsgId = 0;
+                result = static_cast<HcclResult>(HcommWaitResponse(
+                    reinterpret_cast<uint64_t>(templateResource.dpu2NpuShmemPtr), recvData, 0, &recvMsgId));
+                if (result == HCCL_SUCCESS && recvMsgId != sendMsgId) {
+                    HCCL_ERROR(
+                        "[InsTempReduceScatterNhrDpu] recvMsgId[%u] not equal to sendMsgId[%u]", recvMsgId, sendMsgId);
+                    result = HCCL_E_INTERNAL;
+                }
+                HCCL_INFO("[InsTempReduceScatterNhrDpu] HcommWaitResponse run over, recvMsgId[%u]", recvMsgId);
+            }
         }
 
-        u32 sendMsgId = 0;
-        DPURunInfo dpuRunInfo;
-        dpuRunInfo.execTimeout = param.opConfig.execTimeout;
-        dpuRunInfo.templateName = "InsTempReduceScatterNhrDpu";
-        dpuRunInfo.tempAlgParams = dpuAlgParams;
-        dpuRunInfo.channels = templateResource.channels;
-        dpuRunInfo.myRank = myRank_;
-        dpuRunInfo.subCommRanks = subCommRanks_;
-        auto dpuRunInfoSeqData = dpuRunInfo.Serialize();
-        result = static_cast<HcclResult>(HcommSendRequest(
-            reinterpret_cast<uint64_t>(templateResource.npu2DpuShmemPtr), param.algTag,
-            static_cast<void*>(dpuRunInfoSeqData.data()), dpuRunInfoSeqData.size(), &sendMsgId));
-        if (result != HCCL_SUCCESS) {
-            HCCL_ERROR("[InsTempReduceScatterNhrDpu] HcommSendRequest failed");
-            return result;
-        }
-        HCCL_INFO("[InsTempReduceScatterNhrDpu] HcommSendRequest run over, sendMsgId[%u]", sendMsgId);
-
-        // 等待DPU write-reduce传输（即规约）完成
-        void* recvData = nullptr;
-        u32 recvMsgId = 0;
-        result = static_cast<HcclResult>(
-            HcommWaitResponse(reinterpret_cast<uint64_t>(templateResource.dpu2NpuShmemPtr), recvData, 0, &recvMsgId));
-        if (result == HCCL_SUCCESS && recvMsgId != sendMsgId) {
-            HCCL_ERROR("[InsTempReduceScatterNhrDpu] recvMsgId[%u] not equal to sendMsgId[%u]", recvMsgId, sendMsgId);
-            result = HCCL_E_INTERNAL;
-        }
-        HCCL_INFO("[InsTempReduceScatterNhrDpu] HcommWaitResponse run over, recvMsgId[%u]", recvMsgId);
-        CHK_RET(result);
+        const HcclResult restoreRet = static_cast<HcclResult>(HcommBatchModeStart(param.algTag));
+        CHK_PRT_RET(
+            result != HCCL_SUCCESS || restoreRet != HCCL_SUCCESS,
+            HCCL_ERROR(
+                "[InsTempReduceScatterNhrDpu] DPU transfer failed, runRet[%d], restoreRet[%d], tag is %s.", result,
+                restoreRet, param.algTag),
+            result != HCCL_SUCCESS ? result : restoreRet);
     }
 
-    CHK_RET(PostLocalCopy(rawParams, workParams, templateResource));
+    // 只有 ReduceScatter 需要把本 rank 槽位的规约结果写到用户输出；AllReduce/Reduce 的框间结果
+    // 留在 CCL-OUT 槽位，由框间 AllGather 直接按槽位操作
+    if (rawParams.buffInfo.outBuffType == BufferType::OUTPUT) {
+        CHK_RET(PostLocalCopy(rawParams, templateResource));
+    }
 
     HCCL_INFO("[InsTempReduceScatterNhrDpu] Run End");
     return HcclResult::HCCL_SUCCESS;
@@ -281,36 +233,6 @@ HcclResult InsTempReduceScatterNhrDpu::GetStepInfo(uint32_t step, AicpuNHRStepIn
 
 u32 InsTempReduceScatterNhrDpu::GetRankFromMap(const uint32_t rankIdx) { return subCommRanks_[0].at(rankIdx); }
 
-HcclResult InsTempReduceScatterNhrDpu::LocalDataCopy(
-    const TemplateDataParams& rawParams, const TemplateDataParams& workParams, const bool strideLayout,
-    const TemplateResource& templateResource)
-{
-    for (uint32_t algRankIdx = 0; algRankIdx < templateRankSize_; ++algRankIdx) {
-        u64 sliceSize = workParams.allRankSliceSize.at(algRankIdx);
-        u64 sliceCount = workParams.allRankProcessedDataCount.at(algRankIdx);
-        u64 sliceOffset = workParams.allRankDispls.at(algRankIdx);
-        u64 srcSliceOffset = strideLayout ? static_cast<u64>(algRankIdx) * rawParams.inputSliceStride : sliceOffset;
-
-        if (sliceSize == 0) {
-            HCCL_INFO(
-                "[InsTempReduceScatterNhrDpu][LocalDataCopy] slice[%u] of rank[%u] is empty, skip.", algRankIdx,
-                myRank_);
-            continue;
-        }
-
-        for (uint64_t rpt = 0; rpt < rawParams.repeatNum; ++rpt) {
-            const u64 inBaseOff = rawParams.buffInfo.inBuffBaseOff + rpt * rawParams.inputRepeatStride;
-            const u64 scratchBaseoff
-                = rawParams.buffInfo.hcclBuffBaseOff + rpt * templateRankSize_ * sliceSize + sliceOffset;
-
-            DataSlice srcSlices(rawParams.buffInfo.inputPtr, inBaseOff + srcSliceOffset, sliceSize, sliceCount);
-            DataSlice dstSlice(rawParams.buffInfo.hcclBuff.addr, scratchBaseoff, sliceSize, sliceCount);
-            CHK_RET(LocalCopy(templateResource.threads[0], srcSlices, dstSlice));
-        }
-    }
-    return HcclResult::HCCL_SUCCESS;
-}
-
 HcclResult InsTempReduceScatterNhrDpu::RunNHR(
     const TemplateDataParams& tempAlgParams, const std::map<u32, std::vector<ChannelInfo>>& channels,
     ThreadHandle thread, bool isDrainSupported)
@@ -331,7 +253,7 @@ HcclResult InsTempReduceScatterNhrDpu::RunNHR(
     }
 
     CHK_RET(ValidateReduceScatterNhrParams(tempAlgParams, templateRankSize_));
-    for (uint32_t rpt = 0; rpt < tempAlgParams.repeatNum; ++rpt) {
+    for (u64 rpt = 0; rpt < tempAlgParams.repeatNum; ++rpt) {
         for (uint32_t step = 0; step < nSteps; ++step) {
             CHK_RET(DpuBatchWriteReduceTransferNHR(
                 stepInfos[step], channels, tempAlgParams, rpt, templateRankSize_, thread, isDrainSupported));
@@ -340,8 +262,8 @@ HcclResult InsTempReduceScatterNhrDpu::RunNHR(
     return HcclResult::HCCL_SUCCESS;
 }
 
-HcclResult InsTempReduceScatterNhrDpu::PostLocalCopy(
-    const TemplateDataParams& rawParams, const TemplateDataParams& workParams, const TemplateResource& templateResource)
+HcclResult
+InsTempReduceScatterNhrDpu::PostLocalCopy(const TemplateDataParams& rawParams, const TemplateResource& templateResource)
 {
     if (rawParams.buffInfo.outputPtr == nullptr) {
         return HcclResult::HCCL_SUCCESS;
@@ -350,21 +272,45 @@ HcclResult InsTempReduceScatterNhrDpu::PostLocalCopy(
     uint32_t myAlgRank = 0;
     CHK_RET(GetAlgRank(myRank_, subCommRanks_[0], myAlgRank));
 
-    u64 sliceSize = workParams.allRankSliceSize.at(myAlgRank);
-    u64 sliceCount = workParams.allRankProcessedDataCount.at(myAlgRank);
-    u64 sliceOffset = workParams.allRankDispls.at(myAlgRank);
+    CHK_PRT_RET(
+        rawParams.allRankSliceSize.size() != templateRankSize_ || rawParams.allRankDispls.size() != templateRankSize_
+            || rawParams.allRankProcessedDataCount.size() != templateRankSize_,
+        HCCL_ERROR(
+            "[InsTempReduceScatterNhrDpu][PostLocalCopy] inconsistent slice metadata, rankSize[%u], "
+            "sizes[%zu], displs[%zu], counts[%zu].",
+            templateRankSize_, rawParams.allRankSliceSize.size(), rawParams.allRankDispls.size(),
+            rawParams.allRankProcessedDataCount.size()),
+        HCCL_E_PARA);
 
+    const u64 sliceSize = rawParams.allRankSliceSize.at(myAlgRank);
+    const u64 sliceCount = rawParams.allRankProcessedDataCount.at(myAlgRank);
+    const u64 sliceOffset = rawParams.allRankDispls.at(myAlgRank);
     if (sliceSize == 0) {
         HCCL_INFO("[InsTempReduceScatterNhrDpu][PostLocalCopy] Rank %u has no data to process.", myRank_);
         return HcclResult::HCCL_SUCCESS;
     }
 
-    for (u32 rpt = 0; rpt < rawParams.repeatNum; ++rpt) {
-        // 槽位经 write-reduce 后已是全量规约结果，拷回 output
+    for (u64 rpt = 0; rpt < rawParams.repeatNum; ++rpt) {
         const u64 outBaseOff = rawParams.buffInfo.outBuffBaseOff + rpt * rawParams.outputRepeatStride;
         const u64 scratchBase = rawParams.buffInfo.hcclBuffBaseOff + rpt * templateRankSize_ * sliceSize + sliceOffset;
 
-        DataSlice srcSlice(workParams.buffInfo.hcclBuff.addr, scratchBase, sliceSize, sliceCount);
+        CHK_PRT_RET(
+            scratchBase > rawParams.buffInfo.hcclBuff.size
+                || sliceSize > rawParams.buffInfo.hcclBuff.size - scratchBase,
+            HCCL_ERROR(
+                "[InsTempReduceScatterNhrDpu][PostLocalCopy] slot out of CCL-OUT range, rank[%u], rpt[%llu], "
+                "scratchBase[%llu], sliceSize[%llu], bufferSize[%llu].",
+                myRank_, static_cast<unsigned long long>(rpt), static_cast<unsigned long long>(scratchBase),
+                static_cast<unsigned long long>(sliceSize),
+                static_cast<unsigned long long>(rawParams.buffInfo.hcclBuff.size)),
+            HCCL_E_PARA);
+
+        const u64 srcAddr = reinterpret_cast<u64>(rawParams.buffInfo.hcclBuff.addr) + scratchBase;
+        const u64 dstAddr = reinterpret_cast<u64>(rawParams.buffInfo.outputPtr) + outBaseOff;
+        if (srcAddr == dstAddr) {
+            continue;
+        }
+        DataSlice srcSlice(rawParams.buffInfo.hcclBuff.addr, scratchBase, sliceSize, sliceCount);
         DataSlice dstSlice(rawParams.buffInfo.outputPtr, outBaseOff, sliceSize, sliceCount);
         CHK_RET(LocalCopy(templateResource.threads[0], srcSlice, dstSlice));
     }

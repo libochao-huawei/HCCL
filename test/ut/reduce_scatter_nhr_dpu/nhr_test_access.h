@@ -63,7 +63,7 @@ std::vector<NotifyWaitCall>& NotifyWaitCalls();
 // DpuBatchWriteReduceTransferNHR 桩捕获的下发线程句柄
 struct DpuTransferCall {
     u64 thread = 0;
-    u32 repeat = 0;
+    u64 repeat = 0;
 };
 
 std::vector<DpuTransferCall>& DpuTransferCalls();
@@ -136,7 +136,7 @@ inline std::vector<u32> MakeRankIds(u32 rankSize)
     return rankIds;
 }
 
-inline TemplateDataParams MakeStrideParams()
+inline TemplateDataParams MakeStrideParams(u32 rankSize = 2)
 {
     TemplateDataParams params;
     params.sliceSize = 16;
@@ -146,14 +146,21 @@ inline TemplateDataParams MakeStrideParams()
     params.inputRepeatStride = 1000;
     params.outputRepeatStride = 70;
     params.repeatNum = 2;
-    params.buffInfo.inputPtr = reinterpret_cast<void*>(0x1000);
+    params.buffInfo.inputPtr = reinterpret_cast<void*>(0x2000);
     params.buffInfo.outputPtr = reinterpret_cast<void*>(0x3000);
     params.buffInfo.hcclBuff.type = HcclMemType::HCCL_MEM_TYPE_DEVICE;
     params.buffInfo.hcclBuff.addr = reinterpret_cast<void*>(0x2000);
     params.buffInfo.hcclBuff.size = 4096;
-    params.buffInfo.inBuffBaseOff = 8;
+    params.buffInfo.inBuffBaseOff = 40;
     params.buffInfo.outBuffBaseOff = 4;
     params.buffInfo.hcclBuffBaseOff = 40;
+    params.buffInfo.outBuffType = BufferType::OUTPUT;
+    params.allRankSliceSize.assign(rankSize, params.sliceSize);
+    params.allRankProcessedDataCount.assign(rankSize, params.count);
+    params.allRankDispls.resize(rankSize);
+    for (u32 rankIdx = 0; rankIdx < rankSize; ++rankIdx) {
+        params.allRankDispls[rankIdx] = static_cast<u64>(rankIdx) * params.inputSliceStride;
+    }
     return params;
 }
 
