@@ -13,6 +13,7 @@
 
 #include <gtest/gtest.h>
 
+#include "all_reduce_auto_selector.h"
 #include "auto_selector_base.h"
 #include "cost_table.h"
 #include "dlhcomm_function.h"
@@ -56,6 +57,44 @@ std::vector<OpExecuteConfig> EngineList(std::initializer_list<OpExecuteConfig> e
     return std::vector<OpExecuteConfig>(engines);
 }
 } // namespace
+
+TEST(AllReduceAivSelectorTest, PcieMixOneShotThreshold)
+{
+    using ops_hccl::Level0Shape;
+    constexpr char ONE_SHOT[] = "AivAllReduceSoleMeshOneShot";
+    constexpr char TWO_SHOT[] = "AivAllReduceSoleMeshTwoShot";
+    struct TestCase {
+        Level0Shape shape;
+        bool isPcieMix;
+        uint64_t bytes;
+        const char* expectedAlgo;
+    };
+    const TestCase cases[] = {
+        {Level0Shape::MESH_1D_CLOS, true, 1, ONE_SHOT},    {Level0Shape::MESH_1D_CLOS, true, 1024, ONE_SHOT},
+        {Level0Shape::MESH_1D_CLOS, true, 1025, TWO_SHOT}, {Level0Shape::MESH_1D_CLOS, false, 1, TWO_SHOT},
+        {Level0Shape::MESH_1D, true, 1025, ONE_SHOT},
+    };
+
+    ops_hccl::AllReduceAutoSelector selector;
+    for (const auto& testCase : cases) {
+        SCOPED_TRACE(
+            ::testing::Message() << "topo=" << static_cast<int>(testCase.shape) << " pcieMix=" << testCase.isPcieMix
+                                 << " bytes=" << testCase.bytes);
+        TopoInfoWithNetLayerDetails topo{};
+        topo.topoLevelNums = 1;
+        topo.userRankSize = 8;
+        topo.level0Topo = testCase.shape;
+        topo.level0PcieMix = testCase.isPcieMix;
+        auto param = MakeParam(OpExecuteConfig::AIV, HcclCMDType::HCCL_CMD_ALLREDUCE, HCCL_DATA_TYPE_INT8);
+        param.opMode = ops_hccl::OpMode::OPBASE;
+        param.DataDes.count = testCase.bytes;
+        param.reduceType = HCCL_REDUCE_SUM;
+
+        std::string algName;
+        ASSERT_EQ(selector.Select(param, &topo, algName), ops_hccl::SelectorStatus::MATCH);
+        EXPECT_EQ(algName, testCase.expectedAlgo);
+    }
+}
 
 // ---------- IsRollBackAiv 触发判据: only 报错分支与基模式回退分支共用该条件 ----------
 TEST(AutoSelectorBaseTest, AllToAllOnPcieMeshBigClosTriggersRollback)
@@ -371,6 +410,4 @@ HcclResult GetHcommVersion(int32_t* version)
     }
     return HCCL_SUCCESS;
 }
-
-HcclResult HcclGetHcclBuffer(HcclComm, void**, uint64_t*) { return HCCL_E_PARA; }
 }

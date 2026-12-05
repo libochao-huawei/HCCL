@@ -51,6 +51,7 @@ constexpr u64 OMNI_UBX_AR_LARGE_SIZE = 128 * 1024 * 1024;
 constexpr u64 OMNI_UBX_AR_16P_LARGE_SIZE = 256 * 1024 * 1024;
 constexpr u32 OMNI_UBX_AR_RANK_SIZE = 16;
 constexpr u64 AR_AIV_SMALL_DATA_SIZE_IN_BOARD = 128 * 1024;
+constexpr u64 AR_AIV_PCIE_MIX_ONESHOT_MAX_DATA_SIZE = 1024;
 constexpr u64 AR_AIV_BOARD_SIZE = 8;
 constexpr u32 DEVICE_NUM_PER_MODULE_8 = 8;
 constexpr u64 AR_2P_DETOUR_DATA_SIZE = 8 * 1024 * 1024;
@@ -688,7 +689,9 @@ SelectorStatus AllReduceAutoSelector::SelectAivAlgo(
     }
 
     if (topoInfo->level0Topo != Level0Shape::MESH_1D) {
-        selectAlgName = "AivAllReduceSoleMeshTwoShot";
+        selectAlgName = (topoInfo->level0PcieMix && dataSize <= AR_AIV_PCIE_MIX_ONESHOT_MAX_DATA_SIZE) ?
+                            "AivAllReduceSoleMeshOneShot" :
+                            "AivAllReduceSoleMeshTwoShot";
     } else if (topoInfo->userRankSize <= AR_AIV_BOARD_SIZE) {
         // 板内8p场景，按照时延拐点选择算法
         if (dataSize < AR_AIV_SMALL_DATA_SIZE_IN_BOARD) {
