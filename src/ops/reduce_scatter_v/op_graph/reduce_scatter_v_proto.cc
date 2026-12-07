@@ -59,6 +59,12 @@ static ge::graphStatus HcomReduceScatterVInferShapeV2(gert::InferShapeContext* c
         CUBE_INNER_ERR_REPORT(opName, "recv_count is empty or dtype is not supported.");
         return GRAPH_FAILED;
     }
+    for (size_t i = 0; i < recvCount.size(); ++i) {
+        if (recvCount[i] < 0) {
+            CUBE_INNER_ERR_REPORT(opName, "recv_count[%zu] must be non-negative, but got %ld.", i, recvCount[i]);
+            return GRAPH_FAILED;
+        }
+    }
 
     // recv_count 的单位为首维长度，输出首维即 recvCount[0]
     *outputShape = *inputShape;

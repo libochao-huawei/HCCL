@@ -175,10 +175,17 @@ ge::graphStatus HcomReceiveOp::AllocateStaticOutput(
     storageShape.MutableOriginShape() = outputShape;
     storageShape.MutableStorageShape() = outputShape;
     const gert::StorageFormat storageFormat(ge::FORMAT_ND, ge::FORMAT_ND, gert::ExpandDimsType());
-    gert::Tensor* outputTensor
-        = st.ctx->MallocOutputTensor(OUTPUT_INDEX, storageShape, storageFormat, static_cast<ge::DataType>(dtype));
+    // 0 元素输出只定形不分配: GE eager MallocOutputTensor 不支持 0 字节申请。
+    gert::Tensor* outputTensor = nullptr;
+    if (st.count == 0) {
+        outputTensor = hccl::SetEmptyOutputTensor(
+            st.ctx, OUTPUT_INDEX, storageShape, storageFormat, static_cast<ge::DataType>(dtype), false);
+    } else {
+        outputTensor
+            = st.ctx->MallocOutputTensor(OUTPUT_INDEX, storageShape, storageFormat, static_cast<ge::DataType>(dtype));
+    }
     if (outputTensor == nullptr) {
-        HCCL_ERROR("[HcomReceiveOp][ExtractParamsStatic] MallocOutputTensor failed.");
+        HCCL_ERROR("[HcomReceiveOp][ExtractParamsStatic] MallocOutputTensor/SetEmptyOutputTensor failed.");
         return ge::GRAPH_FAILED;
     }
     // 防御: 框架静态分支无越界检查, output 上报尺寸小于接收字节数时报错而非越界写
@@ -547,11 +554,19 @@ ge::graphStatus HcomReceiveOp::AllocateNegotiatedOutput(
     storageShape.MutableOriginShape() = negotiatedShape;
     storageShape.MutableStorageShape() = negotiatedShape;
     const gert::StorageFormat storageFormat(ge::FORMAT_ND, ge::FORMAT_ND, gert::ExpandDimsType());
-    gert::Tensor* outputTensor
-        = st.ctx->MallocOutputTensor(OUTPUT_INDEX, storageShape, storageFormat, static_cast<ge::DataType>(*dtypeAttr));
+    // 动态协商也可能得到空 shape, 与静态路径一样只定形、不申请 0 字节。
+    gert::Tensor* outputTensor = nullptr;
+    if (count == 0) {
+        outputTensor = hccl::SetEmptyOutputTensor(
+            st.ctx, OUTPUT_INDEX, storageShape, storageFormat, static_cast<ge::DataType>(*dtypeAttr), true);
+    } else {
+        outputTensor = st.ctx->MallocOutputTensor(
+            OUTPUT_INDEX, storageShape, storageFormat, static_cast<ge::DataType>(*dtypeAttr));
+    }
     if (outputTensor == nullptr) {
         // 两段协议无回滚原语: 分配失败时对端数据消息滞留信道, 只能干净报错并提示重建会话
-        HCCL_ERROR("[HcomReceiveOp][LaunchHcclOpDynamic] MallocOutputTensor failed; two-phase protocol desynced "
+        HCCL_ERROR("[HcomReceiveOp][LaunchHcclOpDynamic] MallocOutputTensor/SetEmptyOutputTensor failed; "
+                   "two-phase protocol desynced "
                    "(data message pending on channel), session rebuild required.");
         return ge::GRAPH_FAILED;
     }
@@ -615,9 +630,10 @@ ge::graphStatus HcomReceiveOp::InferShape(gert::InferShapeContext* ctx)
 
     // 动态/静态判定 (attr 依据; 与基类 Execute 的 kStaticModel 口径相互独立 —
     // InferShape 发生在编译期, 无 EagerOpExecutionContext 可查):
-    //   任一维为非正值 (含 -1 未知维) → 动态占位, output 置 -1 未知维, 真实 shape 由
+    //   任一维为 -1 未知维 → 动态占位, output 置 -1 未知维, 真实 shape 由
     //     Execute 运行时取得 (实测 InferShape 期 attr 即以含 -1 占位形态到达);
-    //   维数 > 0 且全部维为正 → 静态, 从 attr 推导 output shape;
+    //   其他负值 → 记录错误并返回失败, 与 recv_proto.cc 的值域校验保持一致;
+    //   全部维为非负值 (含 0 空维) → 静态, 从 attr 推导 output shape;
     //   attr 缺失 → 报错 (HcomReceive IR 中 shape 为必选属性, 缺失属异常形态,
     //     不静默猜测动态 — 恢复原始实现行为)。实测未观测到该形态。
     if (shapeAttr == nullptr) {
@@ -632,15 +648,18 @@ ge::graphStatus HcomReceiveOp::InferShape(gert::InferShapeContext* ctx)
     }
     const int64_t* dims = shapeAttr->GetData();
     const size_t dimCount = shapeAttr->GetSize();
-    bool hasNonPositiveDim = false;
+    bool hasUnknownDim = false;
     for (size_t i = 0; i < dimCount; i++) {
-        if (dims[i] <= 0) {
-            hasNonPositiveDim = true;
-            break;
+        if (dims[i] == UNKNOWN_DIM) {
+            hasUnknownDim = true;
+        } else if (dims[i] < 0) {
+            HCCL_ERROR(
+                "[HcomReceiveOp][InferShape] invalid shape dim[%zu]=%ld, expected non-negative or -1.", i, dims[i]);
+            return ge::GRAPH_FAILED;
         }
     }
-    if (hasNonPositiveDim) {
-        HCCL_INFO("[HcomReceiveOp][InferShape] shape attr has non-positive dim, output dims=[-1].");
+    if (hasUnknownDim) {
+        HCCL_INFO("[HcomReceiveOp][InferShape] shape attr has unknown dim, output dims=[-1].");
         outputShape->SetDimNum(0U);
         outputShape->AppendDim(UNKNOWN_DIM);
         return ge::GRAPH_SUCCESS;

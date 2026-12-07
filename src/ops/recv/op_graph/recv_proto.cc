@@ -43,9 +43,9 @@ static ge::graphStatus HcomReceiveInferShapeV2(gert::InferShapeContext* context)
 
     for (size_t i = 0; i < shapeAttr->GetSize(); ++i) {
         const int64_t dim = sizesArray[i];
-        // -1 is a valid dynamic dimension; zero and other negative values are invalid.
-        if ((dim <= 0) && (dim != ge::UNKNOWN_DIM)) {
-            OP_LOGE(opName, "value of sizes[%zu] must be greater than 0 or equal to -1, but got %ld", i, dim);
+        // Zero is a valid empty dimension and -1 is a valid dynamic dimension; other negative values are invalid.
+        if ((dim < 0) && (dim != ge::UNKNOWN_DIM)) {
+            OP_LOGE(opName, "value of sizes[%zu] must be non-negative or equal to -1, but got %ld", i, dim);
             return GRAPH_FAILED;
         }
         outputShape->SetDim(i, dim);

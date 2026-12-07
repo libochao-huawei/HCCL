@@ -19,6 +19,7 @@
 #include "runtime/infer_datatype_context.h"
 #include "op_util.h"
 #include "base/alog_pub.h"
+#include <limits>
 
 using namespace ge;
 
@@ -55,6 +56,13 @@ static ge::graphStatus HcomAllGatherVInferShapeV2(gert::InferShapeContext* conte
         CUBE_INNER_ERR_REPORT(opName, "recv_counts is empty or dtype is not supported.");
         return GRAPH_FAILED;
     }
+    for (size_t i = 0; i < recvCounts.size(); ++i) {
+        if (recvCounts[i] < 0) {
+            CUBE_INNER_ERR_REPORT(opName, "recv_counts[%zu] must be non-negative, but got %ld.", i, recvCounts[i]);
+            return GRAPH_FAILED;
+        }
+    }
+    constexpr int64_t maxDim = std::numeric_limits<int64_t>::max();
 
     // 计算recvDisp：recv_displacements为可选输入(index 3)，有非空const数据时使用真实值，
     // 未传入或为空列表（size为0）时按recvCounts连续累加
@@ -73,13 +81,30 @@ static ge::graphStatus HcomAllGatherVInferShapeV2(gert::InferShapeContext* conte
         int64_t tempSum = 0;
         for (size_t i = 0; i < recvCounts.size(); i++) {
             recvDisp.push_back(tempSum);
+            if (recvCounts[i] > maxDim - tempSum) {
+                CUBE_INNER_ERR_REPORT(opName, "recv_counts prefix sum overflows at index %zu.", i);
+                return GRAPH_FAILED;
+            }
             tempSum += recvCounts[i];
+        }
+    }
+
+    for (size_t i = 0; i < recvDisp.size(); ++i) {
+        if (recvDisp[i] < 0) {
+            CUBE_INNER_ERR_REPORT(opName, "recv_displacements[%zu] must be non-negative, but got %ld.", i, recvDisp[i]);
+            return GRAPH_FAILED;
         }
     }
 
     // recv_counts 的单位为首维长度，输出首维 = max(recvDisp[i] + recvCounts[i])
     int64_t outDim = 0;
     for (size_t i = 0; i < recvCounts.size(); i++) {
+        if (recvDisp[i] > maxDim - recvCounts[i]) {
+            CUBE_INNER_ERR_REPORT(
+                opName, "recv_displacements[%zu]=%ld + recv_counts[%zu]=%ld exceeds int64 range.", i, recvDisp[i], i,
+                recvCounts[i]);
+            return GRAPH_FAILED;
+        }
         int64_t tempRecvSum = recvDisp[i] + recvCounts[i];
         if (outDim < tempRecvSum) {
             outDim = tempRecvSum;
