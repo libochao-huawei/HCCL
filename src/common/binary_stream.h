@@ -13,6 +13,7 @@
 
 #include <vector>
 #include <cstdint>
+#include <map>
 #include <sstream>
 #include <algorithm>
 
@@ -99,6 +100,7 @@ public:
         for (auto& elem : vec) {
             *this >> elem;
             if (!stream) {
+                vec.clear();
                 break;
             }
         }
@@ -125,17 +127,21 @@ public:
         size_t size = 0;
         *this >> size;
         if (!stream || !IsLengthValid(size)) {
+            m.clear();
             return *this; // 流已失效或长度不可信，置failbit由调用方判错，不再按脏长度驱动循环
         }
+        m.clear();
         for (size_t i = 0; i < size; i++) {
             T1 key{};
             *this >> key;
             if (!stream) {
+                m.clear();
                 break;
             }
             T2 value{};
             *this >> value;
             if (!stream) {
+                m.clear();
                 break;
             }
             m[key] = value;
@@ -176,8 +182,9 @@ public:
     std::string SplitStream(u64& start, u64& end)
     {
         std::string temp = stream.str();
-        if (start >= temp.length()) {
-            HCCL_ERROR("[SplitStream]start[%llu] is bigger than stream length[%llu]", start, temp.length());
+        if (start >= temp.length() || end < start || end > temp.length()) {
+            HCCL_ERROR(
+                "[SplitStream]invalid range, start[%llu], end[%llu], stream length[%zu]", start, end, temp.length());
             return "";
         }
 

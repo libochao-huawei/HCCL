@@ -235,9 +235,7 @@ namespace {
         BinaryStream stream(buffer);
         std::vector<uint32_t> value;
         stream >> value;
-        ASSERT_EQ(value.size(), 2u);
-        EXPECT_EQ(value[0], firstElement);
-        EXPECT_EQ(value[1], 0u);
+        EXPECT_TRUE(value.empty());
         EXPECT_EQ(stream.GetReadPos(), BinaryStream::INVALID_POS);
     }
 
@@ -290,7 +288,7 @@ namespace {
         std::map<uint32_t, uint32_t> value = {{1, 2}};
 
         stream >> value;
-        EXPECT_EQ(value.size(), 1u);
+        EXPECT_TRUE(value.empty());
     }
 
     TEST(BinaryStreamTest, MapTruncatedPayload)
@@ -307,6 +305,58 @@ namespace {
         std::map<uint32_t, uint32_t> value;
         stream >> value;
         EXPECT_TRUE(value.empty());
+    }
+
+    TEST(BinaryStreamTest, MapTruncatedKeyClearsStaleEntries)
+    {
+        std::vector<char> buffer;
+        const size_t size = 2;
+        buffer.resize(sizeof(size));
+        std::memcpy(buffer.data(), &size, sizeof(size));
+        const uint32_t firstKey = 1;
+        const uint32_t firstValue = 2;
+        buffer.resize(sizeof(size) + sizeof(firstKey) + sizeof(firstValue));
+        std::memcpy(buffer.data() + sizeof(size), &firstKey, sizeof(firstKey));
+        std::memcpy(buffer.data() + sizeof(size) + sizeof(firstKey), &firstValue, sizeof(firstValue));
+
+        BinaryStream stream(buffer);
+        std::map<uint32_t, uint32_t> value = {{9, 9}};
+        stream >> value;
+        EXPECT_TRUE(value.empty());
+        EXPECT_EQ(stream.GetReadPos(), BinaryStream::INVALID_POS);
+    }
+
+    TEST(BinaryStreamTest, MapTruncatedValueClearsStaleEntries)
+    {
+        std::vector<char> buffer;
+        const size_t size = 2;
+        buffer.resize(sizeof(size));
+        std::memcpy(buffer.data(), &size, sizeof(size));
+        const uint32_t firstKey = 1;
+        const uint32_t firstValue = 2;
+        const uint32_t secondKey = 3;
+        buffer.resize(sizeof(size) + sizeof(firstKey) + sizeof(firstValue) + sizeof(secondKey));
+        std::memcpy(buffer.data() + sizeof(size), &firstKey, sizeof(firstKey));
+        std::memcpy(buffer.data() + sizeof(size) + sizeof(firstKey), &firstValue, sizeof(firstValue));
+        std::memcpy(
+            buffer.data() + sizeof(size) + sizeof(firstKey) + sizeof(firstValue), &secondKey, sizeof(secondKey));
+
+        BinaryStream stream(buffer);
+        std::map<uint32_t, uint32_t> value = {{9, 9}};
+        stream >> value;
+        EXPECT_TRUE(value.empty());
+        EXPECT_EQ(stream.GetReadPos(), BinaryStream::INVALID_POS);
+    }
+
+    TEST(BinaryStreamTest, MapEmptyPayloadReplacesStaleEntries)
+    {
+        std::vector<char> buffer(sizeof(size_t), 0);
+        BinaryStream stream(buffer);
+        std::map<uint32_t, uint32_t> value = {{9, 9}};
+
+        stream >> value;
+        EXPECT_TRUE(value.empty());
+        EXPECT_EQ(stream.GetReadPos(), sizeof(size_t));
     }
 
     TEST(BinaryStreamTest, ReadPosTracksConsumedBytes)
@@ -330,6 +380,54 @@ namespace {
 
         stream >> value;
         EXPECT_EQ(stream.GetReadPos(), BinaryStream::INVALID_POS);
+    }
+
+    TEST(BinaryStreamTest, SplitStreamReturnsRequestedRange)
+    {
+        BinaryStream stream;
+        for (char c : std::string("0123456789abcdef")) {
+            stream << c;
+        }
+        u64 start = 4;
+        u64 end = 8;
+
+        EXPECT_EQ(stream.SplitStream(start, end), "4567");
+    }
+
+    TEST(BinaryStreamTest, SplitStreamRejectsEndBeforeStart)
+    {
+        BinaryStream stream;
+        for (char c : std::string("0123456789abcdef")) {
+            stream << c;
+        }
+        u64 start = 10;
+        u64 end = 5;
+
+        EXPECT_EQ(stream.SplitStream(start, end), "");
+    }
+
+    TEST(BinaryStreamTest, SplitStreamRejectsEndBeyondLength)
+    {
+        BinaryStream stream;
+        for (char c : std::string("0123456789abcdef")) {
+            stream << c;
+        }
+        u64 start = 4;
+        u64 end = 100;
+
+        EXPECT_EQ(stream.SplitStream(start, end), "");
+    }
+
+    TEST(BinaryStreamTest, SplitStreamAllowsEndAtLength)
+    {
+        BinaryStream stream;
+        for (char c : std::string("0123456789abcdef")) {
+            stream << c;
+        }
+        u64 start = 4;
+        u64 end = 16;
+
+        EXPECT_EQ(stream.SplitStream(start, end), "456789abcdef");
     }
 
 } // namespace
