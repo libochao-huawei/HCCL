@@ -271,8 +271,8 @@ namespace {
 
 TEST(AlltoallUrmaAivCore, PairSetFullCoverageAcrossRounds)
 {
-    // 奇/偶rankSize与跨GROUP_SIZE分轮: 2/3/5/17/33(多轮+尾轮)
-    for (uint32_t ranks : {2u, 3u, 5u, 9u, 17u, 33u}) {
+    // 奇/偶rankSize与跨GROUP_SIZE分轮: 33(整轮)/34(尾轮)/65(多轮)
+    for (uint32_t ranks : {2u, 3u, 5u, 9u, 33u, 34u, 65u}) {
         RunScenario({ranks, 4});
     }
 }
@@ -283,7 +283,7 @@ TEST(AlltoallUrmaAivCore, CoreAssignmentRemainderAndIdle)
     RunScenario({9, 1});
     RunScenario({5, 3});
     RunScenario({9, 20});
-    RunScenario({33, 4});
+    RunScenario({65, 4});
 }
 
 TEST(AlltoallUrmaAivCore, MultiChannelSplitConservation)
@@ -295,9 +295,9 @@ TEST(AlltoallUrmaAivCore, MultiChannelSplitConservation)
 
 TEST(AlltoallUrmaAivCore, NotifyProtocolMultiRoundProgress)
 {
-    // 33卡=3轮, 每轮WAIT(1)/WAIT(2)清零后复用同一slot, 由调度器收敛性保证
-    RunScenario({33, 8});
-    RunScenario({17, 8, 2, 1});
+    // 65卡=2轮/34卡尾轮1对端, 每轮WAIT(1)/WAIT(2)清零后复用同一slot, 由调度器收敛性保证
+    RunScenario({65, 8});
+    RunScenario({34, 8, 2, 1});
 }
 
 TEST(AlltoallUrmaAivCore, ZeroCountPairsSkipped)

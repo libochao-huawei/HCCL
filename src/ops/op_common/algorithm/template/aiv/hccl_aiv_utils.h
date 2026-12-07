@@ -26,7 +26,7 @@ namespace ops_hccl {
 constexpr u32 MAX_RANK_SIZE_V = 256;               // 注意要和device侧的一致
 constexpr u32 MAX_RANK_SIZE = 1024;                // 对端对称 VA 数组容量，注意要和device侧的一致
 constexpr u32 MAX_RANK_SIZE_V_LARGE = 768;         // 注意要和device侧的一致
-constexpr u32 AIV_URMA_ALLTOALLV_GROUP_SIZE = 16U; // 注意要和device侧的一致
+constexpr u32 AIV_URMA_ALLTOALLV_GROUP_SIZE = 32U; // 注意要和device侧的一致
 // AllToAllV家族selector准入上限: >768全依赖混合链(表变长无硬上限), 1024=当前支持上限
 constexpr u32 AIV_ALLTOALLV_MAX_RANK_SIZE = 1024;
 
