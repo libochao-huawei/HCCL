@@ -61,6 +61,11 @@ protected:
     std::vector<u64> sizeOut_;
     std::vector<u64> elemOffset_;
     bool supportSymmetricMemAccess_{false};
+
+private:
+    void SetCclSliceStride(const OpParam& param, const TemplateDataParams& tempAlgParams);
+    u64 cclSliceStride_{0};
+    u64 cclRepeatStride_{0};
 };
 
 } // namespace ops_hccl

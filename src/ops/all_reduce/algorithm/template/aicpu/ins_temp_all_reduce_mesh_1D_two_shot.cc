@@ -9,6 +9,7 @@
  */
 
 #include "ins_temp_all_reduce_mesh_1D_two_shot.h"
+#include <cstring>
 
 namespace ops_hccl {
 
@@ -152,8 +153,11 @@ HcclResult InsTempAllReduceMesh1DTwoShot::KernelRun(
         return HcclResult::HCCL_SUCCESS;
     }
 
-    // 数据切片
-    CHK_RET(SplitData());
+    // 为 ReduceScatter 和 AllGather 两个阶段生成同一份 rank 切片布局，在容量允许时对齐 rank 边界。
+    const bool alignSlices = param.engine == CommEngine::COMM_ENGINE_AICPU_TS && param.opMode == OpMode::OPBASE
+                             && param.opExecuteConfig == OpExecuteConfig::AICPU_TS
+                             && std::strcmp(param.algName, "AicpuAllReduceConcurMeshTwoShotNHR") == 0;
+    CHK_RET(SplitData(alignSlices));
     CHK_PRT_RET(
         sliceInfoList_.size() != templateRankSize_,
         HCCL_ERROR(
@@ -175,29 +179,36 @@ HcclResult InsTempAllReduceMesh1DTwoShot::KernelRun(
     return HcclResult::HCCL_SUCCESS;
 }
 
-HcclResult InsTempAllReduceMesh1DTwoShot::SplitData()
+HcclResult InsTempAllReduceMesh1DTwoShot::SplitData(bool alignSlices)
 {
     u32 sliceNum = templateRankSize_;
     sliceInfoList_.clear();
     sliceInfoList_.reserve(sliceNum);
 
+    // 默认按 rank 向上均分；对齐模式下前 R-1 个 rank 向下取整，全部剩余元素交给最后一个 rank。
     u64 sliceCount = RoundUp(count_, sliceNum);
-    u64 sliceSize = sliceCount * dataTypeSize_;
+    if (alignSlices && sliceNum > 1) {
+        const u64 alignCount = HCCL_MIN_PIPELINE_SLICE_ALIGN / dataTypeSize_;
+        const u64 alignedSliceCount = count_ / sliceNum / alignCount * alignCount;
+        const u64 tailCount = count_ - alignedSliceCount * (sliceNum - 1);
+        // 尾 rank 需要接收 R 份尾片，scratch 最多容纳 2*count_ 个元素。
+        // 用 2*floor(count_/R) 限制 tailCount，确保尾片接收量不超预算，且前面的切片不能被取整为 0。
+        // 不满足条件时保留按 rank 均分的布局。
+        if (alignedSliceCount != 0 && tailCount <= (count_ / sliceNum) * 2) {
+            sliceCount = alignedSliceCount;
+        }
+    }
 
     u64 offsetCount = 0;
     u64 offsetSize = 0;
+    // 按实际切片长度累计连续偏移，最后一个 rank 收齐余数，保证总元素数仍为 count_。
     for (u32 sliceIdx = 0; sliceIdx < sliceNum; ++sliceIdx) {
-        if (count_ - offsetCount > sliceCount) {
-            sliceInfoList_.emplace_back(offsetSize, sliceSize, sliceCount);
-            offsetCount += sliceCount;
-            offsetSize = offsetCount * dataTypeSize_;
-        } else {
-            u64 curSliceCount = count_ - offsetCount;
-            u64 curSliceSize = curSliceCount * dataTypeSize_;
-            sliceInfoList_.emplace_back(offsetSize, curSliceSize, curSliceCount);
-            offsetCount = count_;
-            offsetSize = offsetCount * dataTypeSize_;
-        }
+        const u64 curSliceCount
+            = sliceIdx == sliceNum - 1 ? count_ - offsetCount : std::min(sliceCount, count_ - offsetCount);
+        const u64 curSliceSize = curSliceCount * dataTypeSize_;
+        sliceInfoList_.emplace_back(offsetSize, curSliceSize, curSliceCount);
+        offsetCount += curSliceCount;
+        offsetSize = offsetCount * dataTypeSize_;
     }
 
     for (u32 i = 0; i < sliceInfoList_.size(); ++i) {

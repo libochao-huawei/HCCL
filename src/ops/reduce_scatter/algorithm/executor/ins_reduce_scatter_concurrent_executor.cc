@@ -9,6 +9,8 @@
  */
 
 #include <cmath>
+#include <cstring>
+#include <numeric>
 #include <string>
 #include <type_traits>
 #include "alg_data_trans_wrapper.h"
@@ -31,12 +33,22 @@ constexpr u32 MESH_BW_MS = 12;
 constexpr u32 CLOS_BW_MS = 9;
 // concurrent RS 默认引擎(AICPU_TS)下的 CLOS port 数
 constexpr u32 RS_CONCUR_CLOS_PORT_DEFAULT = 4;
+constexpr u32 CLOS_TUNE_AICPU_TS = 5;
 
 #include "alg_attrs_registry.h"
 #include "auto_selector_base.h"
 namespace ops_hccl {
 
 constexpr u32 MAX_RANK_NUM_FOR_CONCURRENT_ALGO = 4;
+
+// 计算当前末轮还能容纳的元素数，用于判断移动两路分界后是否会增加循环轮数。
+static u64 GetLastLoopFreeCount(u64 count, u64 maxCountPerLoop)
+{
+    if (count == 0 || maxCountPerLoop == 0) {
+        return 0;
+    }
+    return maxCountPerLoop - 1 - (count - 1) % maxCountPerLoop;
+}
 
 template <typename AlgTopoMatch, typename InsAlgTemplate0, typename InsAlgTemplate1>
 InsReduceScatterConcurrentExecutor<AlgTopoMatch, InsAlgTemplate0, InsAlgTemplate1>::InsReduceScatterConcurrentExecutor()
@@ -324,7 +336,14 @@ HcclResult InsReduceScatterConcurrentExecutor<AlgTopoMatch, InsAlgTemplate0, Ins
     void* cclMemAddr = resCtx.cclMem.addr;
     const u64 cclMemSize = resCtx.cclMem.size;
     const auto cclMemType = resCtx.cclMem.type;
-    const u64 sliceAlignCount = HCCL_MIN_SLICE_ALIGN / dataTypeSize_;
+    // dataCount_ 表示每个 rank 的输出元素数，两路切分均在单个 rank 的数据段内进行，目标粒度为 512B。
+    const u64 closAlignSize = HCCL_MIN_PIPELINE_SLICE_ALIGN;
+    // 仅在 UBX 非 PCIe 混合拓扑、AICPU_TS 单算子且每 rank 数据量至少 512KB 时调整双路布局。
+    const bool useClosFirstLayout = param.engine == CommEngine::COMM_ENGINE_AICPU_TS && param.opMode == OpMode::OPBASE
+                                    && param.opExecuteConfig == OpExecuteConfig::AICPU_TS
+                                    && std::strcmp(param.algName, "AicpuReduceScatterConcurMeshNHR") == 0
+                                    && resCtx.topoInfo.level0Topo == Level0Shape::MESH_1D_CLOS
+                                    && !resCtx.topoInfo.level0PcieMix && dataSize_ >= SMALL_SIZE_512KB;
     HcclMem cclMem1 = {cclMemType, cclMemAddr, cclMemSize};
     HcclMem cclMem0 = {cclMemType, cclMemAddr, cclMemSize};
 
@@ -334,15 +353,20 @@ HcclResult InsReduceScatterConcurrentExecutor<AlgTopoMatch, InsAlgTemplate0, Ins
         const u64 bufferRatioTerm1 = portNum * templateScratchMultiplier1;
         const double bufferRatio0 = static_cast<double>(bufferRatioTerm0) / (bufferRatioTerm0 + bufferRatioTerm1);
         cclMem0.size = static_cast<u64>(cclMemSize * bufferRatio0);
-        cclMem0.size = cclMem0.size / HCCL_MIN_SLICE_ALIGN * HCCL_MIN_SLICE_ALIGN;
+        // Mesh 分区长度同时决定 CLOS scratch 起点；最小公倍数使该起点按 512B 对齐，
+        // 且分区除以 scratch 倍数后仍可按 128B 划分。倍数为卡数 R，2P/3P/4P 对应 512/1536/512B。
+        const u64 bufferAlign
+            = useClosFirstLayout && templateScratchMultiplier0 != 0 ?
+                  std::lcm(HCCL_MIN_PIPELINE_SLICE_ALIGN, templateScratchMultiplier0 * HCCL_MIN_SLICE_ALIGN) :
+                  HCCL_MIN_SLICE_ALIGN;
+        cclMem0.size = cclMem0.size / bufferAlign * bufferAlign;
         cclMem1.addr = static_cast<void*>(static_cast<s8*>(cclMemAddr) + cclMem0.size);
         cclMem1.size = cclMemSize - cclMem0.size;
     }
     u64 maxCountPerLoopforTemp0 = static_cast<u64>(UB_MAX_DATA_SIZE) / dataTypeSize_;
     u64 maxCountPerLoopforTemp1 = static_cast<u64>(UB_MAX_DATA_SIZE) / dataTypeSize_;
 
-    u64 dataCountforTemp0 = dataCount_ * portNum0 / (portNum0 + portNum) / sliceAlignCount * sliceAlignCount; // 128对齐
-    u64 dataCountforTemp1 = dataCount_ - dataCountforTemp0;
+    // 每路单轮容量取传输上限和可用 scratch 容量中的较小值，后续尾数转移不得突破该上限。
     if (templateScratchMultiplier0 > 0) {
         u64 scratchMemBlockSizeforTemp0
             = cclMem0.size / templateScratchMultiplier0 / HCCL_MIN_SLICE_ALIGN * HCCL_MIN_SLICE_ALIGN;
@@ -362,15 +386,55 @@ HcclResult InsReduceScatterConcurrentExecutor<AlgTopoMatch, InsAlgTemplate0, Ins
             "dataTypeSize_[%llu].",
             __func__, maxCountPerLoopforTemp0, maxCountPerLoopforTemp1, dataTypeSize_),
         HCCL_E_INTERNAL);
+
+    // 按端口权重计算每 rank 数据段中 Mesh 的初始份额，再调整两路分界以对齐 CLOS 长度。
+    const u64 totalPorts = portNum0 + portNum;
+    const u64 preferredMeshCount = dataCount_ / totalPorts * portNum0 + dataCount_ % totalPorts * portNum0 / totalPorts;
+    const u64 closFirstAlignCount = closAlignSize / dataTypeSize_;
+    const u64 minSliceAlignCount = HCCL_MIN_SLICE_ALIGN / dataTypeSize_;
+    const bool alignSplitForClosFirst = useClosFirstLayout && preferredMeshCount >= closFirstAlignCount;
+    // 启用分界对齐且总量可按 512B 整除时，直接对齐分界；否则先按 128B 划分，再尝试转移尾数。
+    const u64 meshAlignCount
+        = alignSplitForClosFirst && dataCount_ % closFirstAlignCount == 0 ? closFirstAlignCount : minSliceAlignCount;
+    u64 dataCountforTemp0 = preferredMeshCount / meshAlignCount * meshAlignCount;
+    const u64 closTailCount = (dataCount_ - dataCountforTemp0) % closFirstAlignCount;
+    if (alignSplitForClosFirst && closTailCount != 0) {
+        // 优先把 CLOS 的取整余数转给 Mesh，使 CLOS 长度向下对齐。
+        // 若 Mesh 末轮装不下，则尝试从 Mesh 转入部分元素补齐 CLOS；两种转移均不得增加循环轮数。
+        // 两路末轮都没有足够空间时保留当前分界，完整保留尾部元素。
+        const u64 extraClosCount = closFirstAlignCount - closTailCount;
+        if (closTailCount <= GetLastLoopFreeCount(dataCountforTemp0, maxCountPerLoopforTemp0)) {
+            dataCountforTemp0 += closTailCount;
+        } else if (extraClosCount <= GetLastLoopFreeCount(dataCount_ - dataCountforTemp0, maxCountPerLoopforTemp1)) {
+            dataCountforTemp0 -= extraClosCount;
+        }
+    }
+    const u64 dataCountforTemp1 = dataCount_ - dataCountforTemp0;
+    // 尝试将两路完整轮容量向下对齐到 512B；仅在末轮序号不变时采用，避免为对齐新增循环。
+    const u64 meshLoopAlignCount = HCCL_MIN_PIPELINE_SLICE_ALIGN / dataTypeSize_;
+    const u64 alignedMeshLoopCount = maxCountPerLoopforTemp0 / meshLoopAlignCount * meshLoopAlignCount;
+    if (useClosFirstLayout && dataCountforTemp0 != 0 && alignedMeshLoopCount != 0
+        && (dataCountforTemp0 - 1) / alignedMeshLoopCount == (dataCountforTemp0 - 1) / maxCountPerLoopforTemp0) {
+        maxCountPerLoopforTemp0 = alignedMeshLoopCount;
+    }
+    const u64 alignedClosLoopCount = maxCountPerLoopforTemp1 / closFirstAlignCount * closFirstAlignCount;
+    if (useClosFirstLayout && dataCountforTemp1 != 0 && alignedClosLoopCount != 0
+        && (dataCountforTemp1 - 1) / alignedClosLoopCount == (dataCountforTemp1 - 1) / maxCountPerLoopforTemp1) {
+        maxCountPerLoopforTemp1 = alignedClosLoopCount;
+    }
+    // 在每个 rank 的输入数据段内将 CLOS 放在前面，避免其起点受 Mesh 尾数影响；rank 间跨度仍为 dataSize_。
+    const u64 meshUserOffset = useClosFirstLayout ? dataCountforTemp1 * dataTypeSize_ : 0;
+    const u64 closUserOffset = useClosFirstLayout ? 0 : dataCountforTemp0 * dataTypeSize_;
     u32 loopTimesforTemp0 = (dataCountforTemp0 + maxCountPerLoopforTemp0 - 1) / maxCountPerLoopforTemp0;
     u32 loopTimesforTemp1 = (dataCountforTemp1 + maxCountPerLoopforTemp1 - 1) / maxCountPerLoopforTemp1;
 
     HCCL_INFO(
         "[InsReduceScatterConcurrentExecutor][%s]portNum0[%llu], portNum1[%llu], dataCount[%llu], "
         "maxCountPerLoopforTemp0[%llu], "
-        "maxCountPerLoopforTemp1[%llu], dataCountforTemp0[%llu], dataCountforTemp1[%llu]",
+        "maxCountPerLoopforTemp1[%llu], dataCountforTemp0[%llu], dataCountforTemp1[%llu], useClosFirstLayout[%u], "
+        "meshUserOffset[%llu], closUserOffset[%llu], closAlignSize[%llu]",
         __func__, portNum0, portNum, dataCount_, maxCountPerLoopforTemp0, maxCountPerLoopforTemp1, dataCountforTemp0,
-        dataCountforTemp1);
+        dataCountforTemp1, static_cast<u32>(useClosFirstLayout), meshUserOffset, closUserOffset, closAlignSize);
 
     // 同步资源信息
     std::vector<ThreadHandle> subThreads;
@@ -381,16 +445,16 @@ HcclResult InsReduceScatterConcurrentExecutor<AlgTopoMatch, InsAlgTemplate0, Ins
     tempAlgParamsforTemp0.buffInfo.hcclBuff = cclMem0;
     tempAlgParamsforTemp0.buffInfo.hcclBuffBaseOff = 0;
     tempAlgParamsforTemp0.buffInfo.hcclBuffSize = cclMem0.size;
-    tempAlgParamsforTemp0.buffInfo.inBuffBaseOff = 0;
-    tempAlgParamsforTemp0.buffInfo.outBuffBaseOff = 0;
+    tempAlgParamsforTemp0.buffInfo.inBuffBaseOff = meshUserOffset;
+    tempAlgParamsforTemp0.buffInfo.outBuffBaseOff = meshUserOffset;
     tempAlgParamsforTemp0.inputRepeatStride = 0;
     tempAlgParamsforTemp0.outputRepeatStride = 0;
 
     tempAlgParamsforTemp1.buffInfo.hcclBuff = resCtx.cclMem;
     tempAlgParamsforTemp1.buffInfo.hcclBuffBaseOff = cclMem0.size;
     tempAlgParamsforTemp1.buffInfo.hcclBuffSize = cclMem1.size;
-    tempAlgParamsforTemp1.buffInfo.inBuffBaseOff = dataCountforTemp0 * dataTypeSize_;
-    tempAlgParamsforTemp1.buffInfo.outBuffBaseOff = dataCountforTemp0 * dataTypeSize_;
+    tempAlgParamsforTemp1.buffInfo.inBuffBaseOff = closUserOffset;
+    tempAlgParamsforTemp1.buffInfo.outBuffBaseOff = closUserOffset;
     tempAlgParamsforTemp1.inputRepeatStride = 0;
     tempAlgParamsforTemp1.outputRepeatStride = 0;
 
@@ -403,7 +467,7 @@ HcclResult InsReduceScatterConcurrentExecutor<AlgTopoMatch, InsAlgTemplate0, Ins
             u64 currCount = (loopIndex == loopTimesforTemp0 - 1) ?
                                 (dataCountforTemp0 - loopIndex * maxCountPerLoopforTemp0) :
                                 maxCountPerLoopforTemp0;
-            u64 dataOffsetforMesh = loopIndex * maxCountPerLoopforTemp0 * dataTypeSize_;
+            u64 dataOffsetforMesh = meshUserOffset + loopIndex * maxCountPerLoopforTemp0 * dataTypeSize_;
             GenTempAlgParams(dataOffsetforMesh, currCount, maxCountPerLoopforTemp0, tempAlgParamsforTemp0);
             tempAlgParamsforTemp0.outputSliceStride = 0;
             CHK_RET(tempAlg0->KernelRun(param, tempAlgParamsforTemp0, templateAlgResforTemp0));
@@ -413,8 +477,7 @@ HcclResult InsReduceScatterConcurrentExecutor<AlgTopoMatch, InsAlgTemplate0, Ins
             u64 currCount = (loopIndex == loopTimesforTemp1 - 1) ?
                                 (dataCountforTemp1 - loopIndex * maxCountPerLoopforTemp1) :
                                 maxCountPerLoopforTemp1;
-            u64 dataOffsetforNhr
-                = dataCountforTemp0 * dataTypeSize_ + loopIndex * maxCountPerLoopforTemp1 * dataTypeSize_;
+            u64 dataOffsetforNhr = closUserOffset + loopIndex * maxCountPerLoopforTemp1 * dataTypeSize_;
             GenTempAlgParams(dataOffsetforNhr, currCount, maxCountPerLoopforTemp1, tempAlgParamsforTemp1);
             tempAlgParamsforTemp1.outputSliceStride = 0;
             CHK_RET(tempAlg1->KernelRun(param, tempAlgParamsforTemp1, templateAlgResforTemp1));
@@ -552,7 +615,7 @@ void InsReduceScatterConcurrentExecutor<AlgTopoMatch, InsAlgTemplate0, InsAlgTem
         closPort = CLOS_BW_MS;
     } else if (param.opExecuteConfig == OpExecuteConfig::AICPU_TS) {
         if (param.supportSymmetricMemory) {
-            GetConcurrentPortNum(rankSize, 1, rankSize, meshPort, closPort);
+            GetConcurrentPortNum(rankSize, 1, rankSize, meshPort, closPort, CLOS_TUNE_AICPU_TS);
         } else {
             GetConcurrentPortNum(rankSize, 0, rankSize, meshPort, closPort);
         }

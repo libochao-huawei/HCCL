@@ -14,6 +14,38 @@
 
 namespace ops_hccl {
 
+// 将非末通道长度向下取整到 512B，余数合入末通道，再重算连续字节偏移，保持总元素数不变。
+static HcclResult AlignConcurrentChannelSlices(
+    u64 dataTypeSize, std::vector<u64>& elemCounts, std::vector<u64>& sizes, std::vector<u64>& offsets)
+{
+    CHK_PRT_RET(
+        dataTypeSize == 0 || HCCL_MIN_PIPELINE_SLICE_ALIGN % dataTypeSize != 0 || elemCounts.size() != sizes.size()
+            || elemCounts.size() != offsets.size(),
+        HCCL_ERROR("[AlignConcurrentChannelSlices] invalid data type size or slice vector sizes."), HCCL_E_PARA);
+    const u64 alignCount = HCCL_MIN_PIPELINE_SLICE_ALIGN / dataTypeSize;
+    // 保留小切片中的有效通道，避免对齐取整将原本有数据的通道清零。
+    for (size_t channelIdx = 0; channelIdx + 1 < elemCounts.size(); ++channelIdx) {
+        if (elemCounts[channelIdx] < alignCount) {
+            return HCCL_SUCCESS;
+        }
+    }
+    u64 remainder = 0;
+    u64 offset = 0;
+    for (size_t channelIdx = 0; channelIdx < elemCounts.size(); ++channelIdx) {
+        if (channelIdx + 1 < elemCounts.size()) {
+            const u64 alignedCount = elemCounts[channelIdx] / alignCount * alignCount;
+            remainder += elemCounts[channelIdx] - alignedCount;
+            elemCounts[channelIdx] = alignedCount;
+        } else {
+            elemCounts[channelIdx] += remainder;
+        }
+        sizes[channelIdx] = elemCounts[channelIdx] * dataTypeSize;
+        offsets[channelIdx] = offset;
+        offset += sizes[channelIdx];
+    }
+    return HCCL_SUCCESS;
+}
+
 InsTempAllReduceNHR::InsTempAllReduceNHR(
     const OpParam& param, const u32 rankId, const std::vector<std::vector<u32>>& subCommRanks)
     : InsAlgTemplateBase(param, rankId, subCommRanks)
@@ -140,22 +172,31 @@ void InsTempAllReduceNHR::GetNotifyIdxSubToMain(std::vector<u32>& notifyIdxSubTo
     }
 }
 
-HcclResult InsTempAllReduceNHR::PrepareDataSplitForMultiChannel(const TemplateResource& templateResource)
+HcclResult
+InsTempAllReduceNHR::PrepareDataSplitForMultiChannel(const TemplateResource& templateResource, bool alignSlices)
 {
     CHK_PRT_RET(
         templateResource.channels.empty() || templateResource.channels.begin()->second.empty(),
         HCCL_ERROR("[InsTempAllReduceNHR][PrepareDataSplitForMultiChannel] channels is empty."), HCCL_E_INTERNAL);
     std::vector<u64> elemCountOut;
     u64 totalDataCount = sliceSize_ / dataTypeSize_;
+    // 每个 rank 的切片先按通道端口权重分配；对齐模式下再调整该片内部的通道分界。
     CHK_RET(CalcDataSplitByPortGroup(
         totalDataCount, dataTypeSize_, templateResource.channels.begin()->second, elemCountOut, dataSplit_,
         dataOffset_));
+    if (alignSlices) {
+        CHK_RET(AlignConcurrentChannelSlices(dataTypeSize_, elemCountOut, dataSplit_, dataOffset_));
+    }
+    // 末 rank 的片长可能不同，需按真实尾片长度独立计算通道长度和偏移。
     if (tailSize_ != sliceSize_ && tailSize_ > 0) {
         std::vector<u64> elemCountOutTail;
         u64 totalDataCountTail = tailSize_ / dataTypeSize_;
         CHK_RET(CalcDataSplitByPortGroup(
             totalDataCountTail, dataTypeSize_, templateResource.channels.begin()->second, elemCountOutTail,
             dataSplitTail_, dataOffsetTail_));
+        if (alignSlices) {
+            CHK_RET(AlignConcurrentChannelSlices(dataTypeSize_, elemCountOutTail, dataSplitTail_, dataOffsetTail_));
+        }
     } else {
         dataSplitTail_ = dataSplit_;
         dataOffsetTail_ = dataOffset_;
@@ -217,11 +258,18 @@ HcclResult InsTempAllReduceNHR::KernelRun(
         return HcclResult::HCCL_SUCCESS;
     }
 
-    // 数据切片：向下取整，前N-1个rank各拿sliceSize_，最后rank拿tailSize_
+    // 只在 AICPU_TS 单算子的 MeshTwoShot+NHR 非 DMA Read 路径中调整 rank 和通道边界。
+    const bool alignSlices = param.engine == CommEngine::COMM_ENGINE_AICPU_TS && param.opMode == OpMode::OPBASE
+                             && param.opExecuteConfig == OpExecuteConfig::AICPU_TS
+                             && std::strcmp(param.algName, "AicpuAllReduceConcurMeshTwoShotNHR") == 0 && !isDmaRead_;
+    // 对齐模式下，常规 rank 片长达到 512B 后向下取整，前 R-1 个 rank 取该长度，末 rank 保留全部余数。
     sliceSize_ = (count_ / templateRankSize_) * dataTypeSize_;
+    if (alignSlices && sliceSize_ >= HCCL_MIN_PIPELINE_SLICE_ALIGN) {
+        sliceSize_ = sliceSize_ / HCCL_MIN_PIPELINE_SLICE_ALIGN * HCCL_MIN_PIPELINE_SLICE_ALIGN;
+    }
     tailSize_ = count_ * dataTypeSize_ - sliceSize_ * (templateRankSize_ - 1);
 
-    CHK_RET(PrepareDataSplitForMultiChannel(templateResource));
+    CHK_RET(PrepareDataSplitForMultiChannel(templateResource, alignSlices));
     threadNum_ = GetThreadNum();
     CHK_PRT_RET(
         threadNum_ > templateResource.threads.size(),

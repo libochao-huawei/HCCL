@@ -9,7 +9,8 @@
  */
 
 #include "ins_v2_all_reduce_concurrent_executor.h"
-#include <string>
+#include <cstring>
+#include <numeric>
 #include <type_traits>
 #include "alg_data_trans_wrapper.h"
 #include "ccu_alg_template_base.h"
@@ -30,6 +31,15 @@ constexpr u32 MESH_BW_MS = 22;
 constexpr u32 CLOS_BW_MS = 16;
 
 namespace ops_hccl {
+
+// 计算当前末轮还能容纳的元素数，用于判断移动两路分界后是否会增加循环轮数。
+static u64 GetLastLoopFreeCount(u64 count, u64 maxCountPerLoop)
+{
+    if (count == 0 || maxCountPerLoop == 0) {
+        return 0;
+    }
+    return maxCountPerLoop - 1 - (count - 1) % maxCountPerLoop;
+}
 
 template <typename AlgTopoMatch, typename InsAlgTemplate0, typename InsAlgTemplate1>
 std::vector<CostModelParam>
@@ -331,8 +341,8 @@ HcclResult InsV2AllReduceConcurrentExecutor<AlgTopoMatch, InsAlgTemplate0, InsAl
     // 构造template
     std::shared_ptr<InsAlgTemplate0> temp0 = std::make_shared<InsAlgTemplate0>(param, myRank_, subCommRanks0);
     std::shared_ptr<InsAlgTemplate1> temp1 = std::make_shared<InsAlgTemplate1>(param, myRank_, subCommRanks1);
-    const bool useSymmetricMemory
-        = param.supportSymmetricMemory && std::string(param.algName) == "AicpuAllReduceConcurMeshTwoShotNHR";
+    const bool isAicpuMeshNhr = std::strcmp(param.algName, "AicpuAllReduceConcurMeshTwoShotNHR") == 0;
+    const bool useSymmetricMemory = param.supportSymmetricMemory && isAicpuMeshNhr;
     if (useSymmetricMemory) {
         HCCL_INFO("[InsV2AllReduceConcurrentExecutor][OrchestrateLoop] %s: symmetric memory enabled", param.algName);
     }
@@ -349,14 +359,13 @@ HcclResult InsV2AllReduceConcurrentExecutor<AlgTopoMatch, InsAlgTemplate0, InsAl
     u32 portNum1;
     GetParallelDataSplit(param, rankSize_, portNum0, portNum1);
     const u64 totalCounts = param.DataDes.count;
-    const u64 sliceAlignCount = HCCL_MIN_SLICE_ALIGN / dataTypeSize_;
-    const u64 totalCount0 = (totalCounts * portNum0) / (portNum0 + portNum1) / sliceAlignCount * sliceAlignCount;
-    const u64 totalCount1 = totalCounts - totalCount0;
-    const u64 dataOffset = totalCount0 * dataTypeSize_;
-
-    HCCL_INFO(
-        "[%s]portNum0[%u], portNum1[%u], totalCounts[%llu], totalCount0[%llu], totalCount1[%llu]", __func__, portNum0,
-        portNum1, totalCounts, totalCount0, totalCount1);
+    // 仅在 AICPU_TS 单算子的 MeshTwoShot+NHR 并发路径中启用 CLOS 前置布局。
+    const bool useClosFirstLayout = param.engine == CommEngine::COMM_ENGINE_AICPU_TS && param.opMode == OpMode::OPBASE
+                                    && param.opExecuteConfig == OpExecuteConfig::AICPU_TS
+                                    && std::strcmp(param.algName, "AicpuAllReduceConcurMeshTwoShotNHR") == 0;
+    // CLOS 数据还要按 R 个 rank 划分；外层以 R*512B 为目标粒度，使常规 rank 切片按 512B 对齐。
+    // R 为通信域卡数，2P/3P/4P 对应的外层粒度分别为 1024/1536/2048B。
+    const u64 closAlignSize = static_cast<u64>(rankSize_) * HCCL_MIN_PIPELINE_SLICE_ALIGN;
 
     void* cclMemAddr = resCtx.cclMem.addr;
     const u64 cclMemSize = resCtx.cclMem.size;
@@ -370,10 +379,84 @@ HcclResult InsV2AllReduceConcurrentExecutor<AlgTopoMatch, InsAlgTemplate0, InsAl
         const u64 bufferRatioTerm1 = portNum1 * temp1ScratchMultiple;
         const double bufferRatio0 = static_cast<double>(bufferRatioTerm0) / (bufferRatioTerm0 + bufferRatioTerm1);
         cclMem0.size = static_cast<u64>(cclMemSize * bufferRatio0);
-        cclMem0.size = cclMem0.size / HCCL_MIN_SLICE_ALIGN * HCCL_MIN_SLICE_ALIGN;
+        // Mesh 分区长度同时决定 CLOS scratch 的起始偏移。启用对齐布局时取两种粒度的最小公倍数，
+        // 使该偏移按 512B 对齐，且 Mesh 分区除以 scratch 倍数后仍可按 128B 划分。
+        const u64 bufferAlign
+            = useClosFirstLayout && temp0ScratchMultiple != 0 ?
+                  std::lcm(HCCL_MIN_PIPELINE_SLICE_ALIGN, temp0ScratchMultiple * HCCL_MIN_SLICE_ALIGN) :
+                  HCCL_MIN_SLICE_ALIGN;
+        cclMem0.size = cclMem0.size / bufferAlign * bufferAlign;
         cclMem1.addr = static_cast<void*>(static_cast<s8*>(cclMemAddr) + cclMem0.size);
         cclMem1.size = cclMemSize - cclMem0.size;
     }
+
+    // 每路单轮上限同时受传输大小和 scratch 容量限制；先得到上限，供后续尾数转移判断。
+    const u64 maxCountUBLimit = UB_MAX_DATA_SIZE / dataTypeSize_;
+    u64 maxCountPerLoop0 = maxCountUBLimit;
+    u64 maxCountPerLoop1 = maxCountUBLimit;
+    if (temp0ScratchMultiple > 0) {
+        maxCountPerLoop0 = std::min(
+            maxCountUBLimit,
+            cclMem0.size / temp0ScratchMultiple / HCCL_MIN_SLICE_ALIGN * HCCL_MIN_SLICE_ALIGN / dataTypeSize_);
+    }
+    if (temp1ScratchMultiple > 0) {
+        maxCountPerLoop1 = std::min(
+            maxCountUBLimit,
+            cclMem1.size / temp1ScratchMultiple / HCCL_MIN_SLICE_ALIGN * HCCL_MIN_SLICE_ALIGN / dataTypeSize_);
+    }
+    CHK_PRT_RET(
+        rankSize_ == 0 || maxCountPerLoop0 == 0 || maxCountPerLoop1 == 0,
+        HCCL_ERROR("[InsV2AllReduceConcurrentExecutor] invalid rank size or zero loop capacity."), HCCL_E_INTERNAL);
+
+    // 按端口权重计算 Mesh 的初始份额，分开计算商和余数，避免总元素数与端口数直接相乘。
+    const u64 totalPorts = static_cast<u64>(portNum0) + portNum1;
+    const u64 preferredMeshCount
+        = totalCounts / totalPorts * portNum0 + (totalCounts % totalPorts) * portNum0 / totalPorts;
+    const u64 closFirstAlignCount = closAlignSize / dataTypeSize_;
+    const u64 minSliceAlignCount = HCCL_MIN_SLICE_ALIGN / dataTypeSize_;
+    const bool alignSplitForClosFirst = useClosFirstLayout && preferredMeshCount >= closFirstAlignCount;
+    // 启用分界对齐且总量可按 CLOS 目标粒度整除时，直接对齐分界；否则先按 128B 划分，再尝试转移尾数。
+    const u64 meshAlignCount
+        = alignSplitForClosFirst && totalCounts % closFirstAlignCount == 0 ? closFirstAlignCount : minSliceAlignCount;
+    u64 totalCount0 = preferredMeshCount / meshAlignCount * meshAlignCount;
+    const u64 closTailCount = (totalCounts - totalCount0) % closFirstAlignCount;
+    if (alignSplitForClosFirst && closTailCount != 0) {
+        // 优先把 CLOS 的取整余数转给 Mesh，使 CLOS 长度向下对齐。
+        // 若 Mesh 末轮装不下，则尝试从 Mesh 转入部分元素补齐 CLOS；两种转移均不得增加循环轮数。
+        // 两路末轮都没有足够空间时保留当前分界，完整保留尾部元素。
+        const u64 extraClosCount = closFirstAlignCount - closTailCount;
+        if (closTailCount <= GetLastLoopFreeCount(totalCount0, maxCountPerLoop0)) {
+            totalCount0 += closTailCount;
+        } else if (extraClosCount <= GetLastLoopFreeCount(totalCounts - totalCount0, maxCountPerLoop1)) {
+            totalCount0 -= extraClosCount;
+        }
+    }
+    const u64 totalCount1 = totalCounts - totalCount0;
+    const u64 meshDataSize = totalCount0 * dataTypeSize_;
+    const u64 closDataSize = totalCount1 * dataTypeSize_;
+
+    // 尝试把完整轮容量向下对齐：Mesh 为 512B，CLOS 为 R*512B。
+    // (count-1)/capacity 表示末轮序号；仅在取整前后序号相等时采用新容量，避免新增一轮。
+    const u64 meshLoopAlignCount = HCCL_MIN_PIPELINE_SLICE_ALIGN / dataTypeSize_;
+    const u64 alignedMeshLoopCount = maxCountPerLoop0 / meshLoopAlignCount * meshLoopAlignCount;
+    if (useClosFirstLayout && totalCount0 != 0 && alignedMeshLoopCount != 0
+        && (totalCount0 - 1) / alignedMeshLoopCount == (totalCount0 - 1) / maxCountPerLoop0) {
+        maxCountPerLoop0 = alignedMeshLoopCount;
+    }
+    const u64 alignedClosLoopCount = maxCountPerLoop1 / closFirstAlignCount * closFirstAlignCount;
+    if (useClosFirstLayout && totalCount1 != 0 && alignedClosLoopCount != 0
+        && (totalCount1 - 1) / alignedClosLoopCount == (totalCount1 - 1) / maxCountPerLoop1) {
+        maxCountPerLoop1 = alignedClosLoopCount;
+    }
+    // 启用对齐布局时，CLOS 使用用户数据前缀，Mesh 从 CLOS 数据末尾开始，避免 CLOS 起点受 Mesh 尾数影响。
+    const u64 meshUserOffset = useClosFirstLayout ? closDataSize : 0;
+    const u64 closUserOffset = useClosFirstLayout ? 0 : meshDataSize;
+
+    HCCL_INFO(
+        "[%s]portNum0[%u], portNum1[%u], totalCounts[%llu], totalCount0[%llu], totalCount1[%llu], "
+        "useClosFirstLayout[%u], closAlignSize[%llu], maxCountPerLoop0[%llu], maxCountPerLoop1[%llu]",
+        __func__, portNum0, portNum1, totalCounts, totalCount0, totalCount1, static_cast<u32>(useClosFirstLayout),
+        closAlignSize, maxCountPerLoop0, maxCountPerLoop1);
 
     // 初始的data参数
     TemplateDataParams tempAlgParams0;
@@ -384,8 +467,8 @@ HcclResult InsV2AllReduceConcurrentExecutor<AlgTopoMatch, InsAlgTemplate0, InsAl
     tempAlgParams0.buffInfo.hcclBuff = cclMem0;
     tempAlgParams0.buffInfo.hcclBuffSize = cclMem0.size;
     tempAlgParams0.buffInfo.hcclBuffBaseOff = 0;
-    tempAlgParams0.buffInfo.inBuffBaseOff = 0;
-    tempAlgParams0.buffInfo.outBuffBaseOff = 0;
+    tempAlgParams0.buffInfo.inBuffBaseOff = meshUserOffset;
+    tempAlgParams0.buffInfo.outBuffBaseOff = meshUserOffset;
     tempAlgParams0.inputSliceStride = 0;
     tempAlgParams0.outputSliceStride = 0;
     tempAlgParams0.inputRepeatStride = 0;
@@ -399,8 +482,8 @@ HcclResult InsV2AllReduceConcurrentExecutor<AlgTopoMatch, InsAlgTemplate0, InsAl
     tempAlgParams1.buffInfo.hcclBuff = resCtx.cclMem;
     tempAlgParams1.buffInfo.hcclBuffSize = cclMem1.size;
     tempAlgParams1.buffInfo.hcclBuffBaseOff = cclMem0.size;
-    tempAlgParams1.buffInfo.inBuffBaseOff = dataOffset;
-    tempAlgParams1.buffInfo.outBuffBaseOff = dataOffset;
+    tempAlgParams1.buffInfo.inBuffBaseOff = closUserOffset;
+    tempAlgParams1.buffInfo.outBuffBaseOff = closUserOffset;
     tempAlgParams1.inputSliceStride = 0;
     tempAlgParams1.outputSliceStride = 0;
     tempAlgParams1.inputRepeatStride = 0;
@@ -462,21 +545,6 @@ HcclResult InsV2AllReduceConcurrentExecutor<AlgTopoMatch, InsAlgTemplate0, InsAl
     }
     for (auto i = 0; i < temp1ThreadsNum; ++i) {
         tempAlgResource1.threads.push_back(threads_[threadIdx++]);
-    }
-
-    // 分别计算两个template的maxCountPerLoop
-    const u64 maxCountUBLimit = UB_MAX_DATA_SIZE / dataTypeSize_;
-    u64 maxCountPerLoop0 = maxCountUBLimit;
-    u64 maxCountPerLoop1 = maxCountUBLimit;
-    if (temp0ScratchMultiple > 0) {
-        maxCountPerLoop0 = std::min(
-            maxCountUBLimit,
-            cclMem0.size / temp0ScratchMultiple / HCCL_MIN_SLICE_ALIGN * HCCL_MIN_SLICE_ALIGN / dataTypeSize_);
-    }
-    if (temp1ScratchMultiple > 0) {
-        maxCountPerLoop1 = std::min(
-            maxCountUBLimit,
-            cclMem1.size / temp1ScratchMultiple / HCCL_MIN_SLICE_ALIGN * HCCL_MIN_SLICE_ALIGN / dataTypeSize_);
     }
 
     // template间同步所需信息计算

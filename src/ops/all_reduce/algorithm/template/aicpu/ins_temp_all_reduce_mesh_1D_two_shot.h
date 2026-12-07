@@ -48,7 +48,7 @@ public:
     void GetNotifyIdxSubToMain(std::vector<u32>& notifyIdxSubToMain) override;
 
 private:
-    HcclResult SplitData();
+    HcclResult SplitData(bool alignSlices = false);
 
     HcclResult RunReduceScatter(
         const OpParam& param, const TemplateDataParams& tempAlgParams,

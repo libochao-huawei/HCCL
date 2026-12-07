@@ -72,7 +72,7 @@ public:
         const OpParam& param, const TemplateDataParams& tempAlgParams, TemplateResource& templateResource) override;
 
 private:
-    HcclResult PrepareDataSplitForMultiChannel(const TemplateResource& templateResource);
+    HcclResult PrepareDataSplitForMultiChannel(const TemplateResource& templateResource, bool alignSlices = false);
 
     HcclResult
     PreCopy(const TemplateDataParams& tempAlgParams, const std::vector<ThreadHandle>& threads, u32 channelIdx) const;

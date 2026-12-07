@@ -12,6 +12,8 @@
 #include "template_utils.h"
 
 #include <algorithm>
+#include <cstring>
+#include <limits>
 
 namespace ops_hccl {
 
@@ -125,6 +127,44 @@ u64 InsTempReduceScatterMesh1D::CalcScratchMultiple(BufferType inBuffType, Buffe
     return scratchMultiple;
 }
 
+void InsTempReduceScatterMesh1D::SetCclSliceStride(const OpParam& param, const TemplateDataParams& tempAlgParams)
+{
+    cclSliceStride_ = 0;
+    cclRepeatStride_ = 0;
+    const bool alignStride = param.engine == CommEngine::COMM_ENGINE_AICPU_TS && param.opMode == OpMode::OPBASE
+                             && param.opExecuteConfig == OpExecuteConfig::AICPU_TS
+                             && std::strcmp(param.algName, "AicpuReduceScatterConcurMeshNHR") == 0
+                             && param.DataDes.count * DATATYPE_SIZE_TABLE[param.DataDes.dataType] >= SMALL_SIZE_512KB;
+    if (!alignStride || templateRankSize_ <= 1) {
+        return;
+    }
+    const auto& buff = tempAlgParams.buffInfo;
+    const u64 maxSliceSize = std::max(tempAlgParams.sliceSize, tempAlgParams.tailSize);
+    if (buff.hcclBuffBaseOff > buff.hcclBuff.size || tempAlgParams.repeatNum == 0
+        || maxSliceSize > std::numeric_limits<u64>::max() - HCCL_MIN_PIPELINE_SLICE_ALIGN + 1) {
+        return;
+    }
+    const u64 stride = (maxSliceSize + HCCL_MIN_PIPELINE_SLICE_ALIGN - 1) / HCCL_MIN_PIPELINE_SLICE_ALIGN
+                       * HCCL_MIN_PIPELINE_SLICE_ALIGN;
+    u64 availableBytes = buff.hcclBuff.size - buff.hcclBuffBaseOff;
+    if (buff.hcclBuffSize != 0) {
+        availableBytes = std::min(availableBytes, buff.hcclBuffSize);
+    }
+    // 仅填充接收槽位跨度，不增加实际搬运和归约元素；放不下时保留原布局，避免新增循环。
+    if (stride > availableBytes / templateRankSize_ / tempAlgParams.repeatNum) {
+        HCCL_DEBUG(
+            "[InsTempReduceScatterMesh1D] keep original CCL stride: alignedStride[%llu], availableBytes[%llu].", stride,
+            availableBytes);
+        return;
+    }
+    cclSliceStride_ = stride;
+    cclRepeatStride_ = static_cast<u64>(templateRankSize_) * stride;
+    HCCL_INFO(
+        "[InsTempReduceScatterMesh1D] CCL receive stride aligned: sliceSize[%llu], tailSize[%llu], "
+        "slotStride[%llu], repeatStride[%llu].",
+        tempAlgParams.sliceSize, tempAlgParams.tailSize, cclSliceStride_, cclRepeatStride_);
+}
+
 HcclResult InsTempReduceScatterMesh1D::KernelRun(
     const OpParam& param, const TemplateDataParams& tempAlgParams, TemplateResource& templateResource)
 {
@@ -140,6 +180,7 @@ HcclResult InsTempReduceScatterMesh1D::KernelRun(
     dataType_ = param.DataDes.dataType;
     processSize_ = tempAlgParams.sliceSize;
     count_ = tempAlgParams.sliceSize / DATATYPE_SIZE_TABLE[dataType_];
+    SetCclSliceStride(param, tempAlgParams);
     HCCL_INFO("[InsTempReduceScatterMesh1D] Run Start");
     HCCL_INFO(
         "[InsTempReduceScatterMesh1D] KernelRun threadNum_[%u], templateResource.threads.size()[%zu]", threadNum_,
@@ -242,11 +283,14 @@ HcclResult InsTempReduceScatterMesh1D::PostCopy(
         // 依次归约其他 rank 的 CCL 分片，跳过本 rank 的初值。
         for (u32 tmpRank = 0; tmpRank < templateRankSize_; tmpRank++) {
             if (tmpRank != rankIdx) {
-                DataSlice srcSlice = DataSlice(
-                    tempAlgParams.buffInfo.hcclBuff.addr,
-                    tempAlgParams.buffInfo.hcclBuffBaseOff + repeatIdx * tempAlgParams.outputRepeatStride
-                        + tmpRank * buffSliceStride,
-                    processSize_, count_);
+                const u64 scratchOffset = cclSliceStride_ != 0 ?
+                                              tempAlgParams.buffInfo.hcclBuffBaseOff + repeatIdx * cclRepeatStride_
+                                                  + tmpRank * cclSliceStride_ :
+                                              tempAlgParams.buffInfo.hcclBuffBaseOff
+                                                  + repeatIdx * tempAlgParams.outputRepeatStride
+                                                  + tmpRank * buffSliceStride;
+                DataSlice srcSlice
+                    = DataSlice(tempAlgParams.buffInfo.hcclBuff.addr, scratchOffset, processSize_, count_);
                 DataSlice dstSlice = DataSlice(
                     reduceDstPtr, reduceDstBaseOff + repeatIdx * reduceDstRepeatStride + rankIdx * reduceDstSliceStride,
                     processSize_, count_);
@@ -325,6 +369,11 @@ HcclResult InsTempReduceScatterMesh1D::RunReduceScatter(
 
             // 将属于对端的 input 分片写入对端 CCL，接收槽位按发送 rank 区分。
             for (u32 repeatIdx = 0; repeatIdx < tempAlgParam.repeatNum; repeatIdx++) {
+                // 发送源保持用户 input 布局，仅调整 CCL 接收槽位的地址，填充字节不发送。
+                const u64 receiveStride = cclSliceStride_ != 0 ? cclSliceStride_ : outputSliceStride;
+                const u64 scratchBase
+                    = tempAlgParam.buffInfo.hcclBuffBaseOff
+                      + repeatIdx * (cclSliceStride_ != 0 ? cclRepeatStride_ : tempAlgParam.outputRepeatStride);
                 txSrcSlices.push_back(DataSlice(
                     tempAlgParam.buffInfo.inputPtr,
                     tempAlgParam.buffInfo.inBuffBaseOff + repeatIdx * tempAlgParam.inputRepeatStride
@@ -339,14 +388,11 @@ HcclResult InsTempReduceScatterMesh1D::RunReduceScatter(
                     sliceSize, sliceCount)); // 接收源
                 rxDstSlices.push_back(DataSlice(
                     tempAlgParam.buffInfo.hcclBuff.addr,
-                    tempAlgParam.buffInfo.hcclBuffBaseOff + repeatIdx * tempAlgParam.outputRepeatStride
-                        + nextRank * outputSliceStride + elemOffset_[channelIdx],
-                    sliceSize, sliceCount)); // 接收目标
+                    scratchBase + nextRank * receiveStride + elemOffset_[channelIdx], sliceSize,
+                    sliceCount)); // 接收目标
                 txDstSlices.push_back(DataSlice(
-                    remoteCclBuffAddr,
-                    tempAlgParam.buffInfo.hcclBuffBaseOff + repeatIdx * tempAlgParam.outputRepeatStride
-                        + myAlgRank * outputSliceStride + elemOffset_[channelIdx],
-                    sliceSize, sliceCount)); // 发送目标
+                    remoteCclBuffAddr, scratchBase + myAlgRank * receiveStride + elemOffset_[channelIdx], sliceSize,
+                    sliceCount)); // 发送目标
             }
             // 对称路径在同一 peer 从流中依次处理各 channel，非对称路径按 channel 分配从流。
             SendRecvInfo sendRecvInfo{

@@ -9,6 +9,7 @@
  */
 
 #include "ins_temp_reduce_scatter_nhr.h"
+#include <cstring>
 #include "template_utils.h"
 
 namespace ops_hccl {
@@ -16,6 +17,38 @@ constexpr int TASK_NUM_EXTRA_OVERHEAD = 8;
 // UBX 单层拓扑下 SoleNHR 主要承接每卡 < 1MB 的数据段（CLOS 数非 mesh 数整数倍时 >=1MB 也走 SoleNHR），阈值与
 // IsLargeData 的 1MB 分界对齐
 constexpr u64 RS_NHR_UBX_ISOLATION_THRESHOLD = 1024 * 1024;
+
+// 将非末通道长度向下取整到 512B，余数合入末通道，再重算连续字节偏移，保持总元素数不变。
+static HcclResult AlignConcurrentChannelSlices(
+    u64 dataTypeSize, std::vector<u64>& elemCounts, std::vector<u64>& sizes, std::vector<u64>& offsets)
+{
+    CHK_PRT_RET(
+        dataTypeSize == 0 || HCCL_MIN_PIPELINE_SLICE_ALIGN % dataTypeSize != 0 || elemCounts.size() != sizes.size()
+            || elemCounts.size() != offsets.size(),
+        HCCL_ERROR("[AlignConcurrentChannelSlices] invalid data type size or slice vector sizes."), HCCL_E_PARA);
+    const u64 alignCount = HCCL_MIN_PIPELINE_SLICE_ALIGN / dataTypeSize;
+    // 保留小切片中的有效通道，避免对齐取整将原本有数据的通道清零。
+    for (size_t channelIdx = 0; channelIdx + 1 < elemCounts.size(); ++channelIdx) {
+        if (elemCounts[channelIdx] < alignCount) {
+            return HCCL_SUCCESS;
+        }
+    }
+    u64 remainder = 0;
+    u64 offset = 0;
+    for (size_t channelIdx = 0; channelIdx < elemCounts.size(); ++channelIdx) {
+        if (channelIdx + 1 < elemCounts.size()) {
+            const u64 alignedCount = elemCounts[channelIdx] / alignCount * alignCount;
+            remainder += elemCounts[channelIdx] - alignedCount;
+            elemCounts[channelIdx] = alignedCount;
+        } else {
+            elemCounts[channelIdx] += remainder;
+        }
+        sizes[channelIdx] = elemCounts[channelIdx] * dataTypeSize;
+        offsets[channelIdx] = offset;
+        offset += sizes[channelIdx];
+    }
+    return HCCL_SUCCESS;
+}
 
 std::vector<CostModelParam> InsTempReduceScatterNHR::CalcCostCoeff(CalcCostCoeffParam param)
 {
@@ -171,12 +204,21 @@ HcclResult InsTempReduceScatterNHR::KernelRun(
     std::vector<u64> elemCountOut;
     std::vector<u64> sizeOut;
     std::vector<u64> elemOffset;
+    // sliceSize 表示单个 rank 输出片的字节数；这里只调整片内通道分界，不改变 rank 对应的数据范围。
     u64 totalDataCount = tempAlgParams.sliceSize / dataTypeSize_;
     CHK_RET(CalcDataSplitByPortGroup(
         totalDataCount, dataTypeSize_, channels_.begin()->second, elemCountOut, sizeOut, elemOffset));
+    const bool alignChannelSlices = param.engine == CommEngine::COMM_ENGINE_AICPU_TS && param.opMode == OpMode::OPBASE
+                                    && param.opExecuteConfig == OpExecuteConfig::AICPU_TS
+                                    && std::strcmp(param.algName, "AicpuReduceScatterConcurMeshNHR") == 0 && !isDmaRead_
+                                    && param.DataDes.count * dataTypeSize_ >= SMALL_SIZE_512KB;
+    if (alignChannelSlices) {
+        CHK_RET(AlignConcurrentChannelSlices(dataTypeSize_, elemCountOut, sizeOut, elemOffset));
+    }
     elemOffset_ = elemOffset;
     sizeOut_ = sizeOut;
 
+    // 尾片按 tailSize 独立计算通道长度和偏移，确保尾部元素全部参与归约。
     if (tempAlgParams.tailSize > 0) {
         std::vector<u64> elemCountOutTail;
         std::vector<u64> sizeOutTail;
@@ -185,6 +227,9 @@ HcclResult InsTempReduceScatterNHR::KernelRun(
         CHK_RET(CalcDataSplitByPortGroup(
             totalDataCountTail, dataTypeSize_, channels_.begin()->second, elemCountOutTail, sizeOutTail,
             elemOffsetTail));
+        if (alignChannelSlices) {
+            CHK_RET(AlignConcurrentChannelSlices(dataTypeSize_, elemCountOutTail, sizeOutTail, elemOffsetTail));
+        }
         elemOffsetTail_ = elemOffsetTail;
         sizeOutTail_ = sizeOutTail;
     }
