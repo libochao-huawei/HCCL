@@ -252,4 +252,52 @@ DataCopyUB2GM(const GlobalTensor<T>& dstGlobal, const LocalTensor<T>& srcLocal, 
     }
 }
 
+// UB->GM 存储的L2策略
+// 取值（asc_store_l2_cache_mode): 0=NORMAL_FIRST_VICTIM 1=NORMAL_LAST_VICTIM 2=NORMAL_PERSISTENT
+// 4=NOTALLOC_CLEAN(不分配L2)
+// staging写： 仍分配L(对端远端读可能命中刚写的行)， 但标成最先淘汰， 不挤占input/output
+constexpr uint8_t AIV_STAGE_STORE_L2_HINT = 1;
+// 远端读落地（写用户output): OP内无人再读这份数据，不占L2,把容量让给staging与input
+constexpr uint8_t AIV_OUT_STORE_L2_HINT = 4;
+
+template <typename T>
+__aicore__ inline void DataCopyUB2GMHint(
+    const GlobalTensor<T>& dstGlobal, const LocalTensor<T>& srcLocal, const uint32_t calCount, const uint8_t l2Mode)
+{
+#if defined(__NPU_ARCH__)
+    const uint32_t nBytes = calCount * static_cast<uint32_t>(sizeof(T));
+    __gm__ void* dstAddr = const_cast<__gm__ void*>(reinterpret_cast<const __gm__ void*>(dstGlobal.GetPhyAddr()));
+    __ubuf__ void* srcAddr = reinterpret_cast<__ubuf__ void*>(srcLocal.GetPhyAddr());
+#if __NPU_ARCH__ == 3510
+    copy_ubuf_to_gm_align_v2(dstAddr, srcAddr, 0, 1, nBytes, l2Mode, 0, 0);
+#elif __NPU_ARCH__ == 9201
+    copy_ubuf_to_gm_align_v2(dstAddr, srcAddr, 0, 1, nBytes, false, false, 0, l2Mode, 0, 0, false);
+#else
+    // 其它架构（如 A2/A3 dav-c220）没有带 L2 策略的 copy_ubuf_to_gm_align_v2。
+    // 退回普通 UB->GM 拷贝（只丢 L2 策略，数据搬运语义与对齐规则不变），
+    (void)srcAddr;
+    if (((nBytes % UB_ALIGN_SIZE) == 0U) && ((reinterpret_cast<uint64_t>(dstAddr) % UB_ALIGN_SIZE) == 0U)) {
+        DataCopy(dstGlobal, srcLocal, calCount);
+    } else {
+        DataCopyExtParams copyParams{1, nBytes, 0, 0, 0};
+        DataCopyPad(dstGlobal, srcLocal, copyParams);
+    }
+#endif
+#else
+    // host侧桩编译， 不生成MTE3指令；__gm__/__ubuf__ 等设备限定符在此不可用
+    (void)dstGlobal;
+    (void)srcLocal;
+    (void)calCount;
+    (void)l2Mode;
+#endif
+}
+
+// hccl_vm/UT 等 host 桩环境的 AivCommBase 未同步 CpGM2GMHint，退化为普通 CpGM2GM；
+// 设备侧（ccec 定义 __NPU_ARCH__）仍走带 L2 策略的拷贝，数据正确性不受影响（l2Mode 只影响 cache 策略）
+#if defined(__NPU_ARCH__)
+#define AIV_CP_GM2GM_HINT(dst, src, cnt, l2Mode) CpGM2GMHint((dst), (src), (cnt), (l2Mode))
+#else
+#define AIV_CP_GM2GM_HINT(dst, src, cnt, l2Mode) CpGM2GM((dst), (src), (cnt))
+#endif
+
 #endif // AIV_DEFINES_H

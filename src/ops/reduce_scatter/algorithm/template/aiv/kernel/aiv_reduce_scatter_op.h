@@ -26,6 +26,8 @@ using namespace AscendC;
 // 对称内存使能探测：host 按窗口布局算好对端 input 对称 VA 数组后下发，本 rank 条目非 0 表示可用。
 // ConsumerSym 按输出连续区间切分全部核、不依赖「生产者/消费者」两段式，低核数（numBlocks <= 2*rankSize）
 // 也走对称分支，故入口不按 rankSize / 核数设限（host 侧 CalNumBlocks 只压核数上限，不会抬到 2 核）。
+// 小档（单卡分片 < 512KB，与 host CalNumBlocks 的小数据口径一致）走小档 kernel：不做 per-peer ready/consumed
+// 握手，入口（算子首轮）/出口（每轮）各一次 BarrierAll；大档仍走 BigData（同样无 flag，入口/出口 BarrierAll 收口）。
 __aicore__ inline bool AivReduceScatterSymInEnabled(GM_ADDR buffIn, uint32_t rank, uint32_t rankSize)
 {
     (void)rankSize;
@@ -43,7 +45,11 @@ __aicore__ inline bool AivReduceScatterSymInEnabled(GM_ADDR buffIn, uint32_t ran
     {                                                                             \
         AIV_INFO_HINT;                                                            \
         if (AivReduceScatterSymInEnabled(buffIn, rank, rankSize)) {               \
-            AivReduceScatterV2Mesh1DBigData<type>(KERNEL_ARGS_CALL);              \
+            if (inputSliceStride < DATA_LIMIT) {                                  \
+                AivReduceScatterV2Mesh1D<type>(KERNEL_ARGS_CALL);                 \
+            } else {                                                              \
+                AivReduceScatterV2Mesh1DBigData<type>(KERNEL_ARGS_CALL);          \
+            }                                                                     \
             return;                                                               \
         }                                                                         \
         if (isWrite && numBlocks > 2 * rankSize) {                                \
@@ -79,7 +85,11 @@ __aicore__ inline bool AivReduceScatterSymInEnabled(GM_ADDR buffIn, uint32_t ran
     {                                                                                \
         AIV_INFO_HINT;                                                               \
         if (AivReduceScatterSymInEnabled(buffIn, rank, rankSize)) {                  \
-            AivReduceScatterV2Mesh1DBigData<type>(KERNEL_ARGS_CALL);                 \
+            if (inputSliceStride < DATA_LIMIT) {                                     \
+                AivReduceScatterV2Mesh1D<type>(KERNEL_ARGS_CALL);                    \
+            } else {                                                                 \
+                AivReduceScatterV2Mesh1DBigData<type>(KERNEL_ARGS_CALL);             \
+            }                                                                        \
             return;                                                                  \
         }                                                                            \
         if (isWrite && numBlocks > 2 * rankSize) {                                   \

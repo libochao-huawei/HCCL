@@ -12,9 +12,7 @@
 
 using namespace AscendC;
 
-// 对称路径 UB 预算：只有 inOutQue(194560B) 在 UB 内真实可用 —— base Init 的 localFlagBuf(2560)
-// 加 inOutQue 与 3*48640 已超出 256KB 池，inQueueY 仅前 16384B 有效、outQueueZ 完全在 UB 外，
-// 超写会报 507035（MTE2 write UB out of bounds）。
+// 对称路径 UB 预算：只有 inOutQue(194560B) 在 UB 内真实可用，其它队列不在 UB 池内，越界写会踩到它们。
 constexpr uint64_t AR_SYM_UB_BYTES = 194560ULL;
 // 中等数据量时单核 tile 下限（按字节，避免随 dtype 变化）：再小只剩 DMA 固定开销。
 constexpr uint64_t AR_SYM_MIN_TILE_BYTES = 8192ULL;
@@ -27,10 +25,6 @@ constexpr uint32_t AR_SYM_READS_PER_EVENT = 3U;
 constexpr uint32_t AR_SYM_MAX_READ_EVENTS = 4U;
 // 写段（acc）双缓冲槽数：tile t 的广播写在 tile t+1 的累加/预取期间继续在飞
 constexpr uint32_t AR_SYM_WRITE_SLOTS = 2U;
-// rankSize >= AR_SYM_NP16_RANK 时，tile 数少于 AR_SYM_NP16_MIN_TILES 回退两 shot（固定开销吃光收益）
-constexpr uint32_t AR_SYM_NP16_RANK = 16U;
-constexpr uint64_t AR_SYM_NP16_MIN_TILES = 4ULL;
-constexpr uint32_t AR_SYM_TWOSHOT_MIN_RATIO = 2U;
 
 template <typename T>
 class AivAllReduceMesh1DTwoShot : public AivCommBase {
@@ -102,26 +96,9 @@ public:
         AllGather();
     }
 
-    // rankSize >= AR_SYM_NP16_RANK 时才可能回退；回退目标两 shot 要求核数 >= 2*rankSize，
-    // 否则消费者为 0 数据搬不动，这种核数下仍留在对称路径（按 tile 均分，任意核数可跑）。
-    __aicore__ inline bool SymSmallFallback() const
-    {
-        if (rankSize_ < AR_SYM_NP16_RANK) {
-            return false;
-        }
-        if (numBlocks_ < AR_SYM_TWOSHOT_MIN_RATIO * rankSize_) {
-            return false;
-        }
-        // 与 MakeSymPlan 同源估算 tile；只依赖全 rank 一致的量，避免边界档位各卡判定分叉。
-        const uint64_t symChunkCount = len_ / rankSize_;
-        const uint32_t symPeers = static_cast<uint32_t>(rankSize_ - 1U);
-        const uint64_t symMaxChunk = CalcSymTileElems(symChunkCount, symPeers, static_cast<uint32_t>(numBlocks_));
-        const uint64_t symTiles = (symChunkCount + symMaxChunk - 1) / symMaxChunk;
-        return (symTiles < AR_SYM_NP16_MIN_TILES);
-    }
-
-    // 走对称路径的条件：in/out 两侧窗口都就绪 + reduceOp 受 SymReduceLocal 支持 + 未触发小档回退。
+    // 走对称路径的条件：in/out 两侧窗口都就绪 + reduceOp 受 SymReduceLocal 支持。
     // SymReduceLocal 对 SUM/MAX/MIN 之外的算子不做任何累加（会静默丢对端数据），必须落回基线路径。
+    // 只允许依赖全 rank 一致的量（len_、rankSize_、numBlocks_、reduceOp_），否则各卡判定分叉会死锁或错数。
     __aicore__ inline bool UseSymPath() const
     {
         if ((symInEnable_ != 1) || (symOutEnable_ != 1)) {
@@ -130,7 +107,7 @@ public:
         const bool opSupported = (reduceOp_ == HcclReduceOp::HCCL_REDUCE_SUM)
                                  || (reduceOp_ == HcclReduceOp::HCCL_REDUCE_MAX)
                                  || (reduceOp_ == HcclReduceOp::HCCL_REDUCE_MIN);
-        return opSupported && !SymSmallFallback();
+        return opSupported;
     }
 
     // UB 本地累加 acc = acc ⊕ tmp（⊕ 由 reduceOp_ 决定）：用向量单元替代 GM 原子加，按 CHUNK_SIZE 分段下发。
@@ -171,7 +148,7 @@ public:
 
     // 对称内存「全核零同步」两段式：A 段按环序把 own + 各 peer 的同偏移片读进 UB 并向量累加，
     // B 段把归约结果直写本端与所有对端的 output 对称 VA。全程无 staging/flag/cclBuffer/原子加，
-    // 每元素累加顺序固定 → 结果确定；远端流量与两跳算法同量级，跨 rank 完成由入口 BarrierAll 收口。
+    // 每元素累加顺序固定 → 结果确定；远端流量与两跳算法同量级，跨 rank 完成由入口/出口 BarrierAll 收口。
     __aicore__ inline void SymProcess()
     {
         SymPlan p;
@@ -186,7 +163,7 @@ public:
     // 片划分 + UB 预算 + 核/tile 分配；false = 本核无 tile（入口统一调 BarrierAll）
     __aicore__ inline bool MakeSymPlan(SymPlan& p)
     {
-        // 片划分以 32B（UB_ALIGN_SIZE）为单位：chunkStart 必须 32B 对齐，否则 SymDataCopy* 会走
+        // 片划分以 32B（UB_ALIGN_SIZE）为单位：chunkStart 必须 32B 对齐，否则 CopySym* 会走
         // DataCopyPad 路径，非对齐起点 + 多 tile 会错元素；不足 32B 的零头并给最后一个 rank。
         const uint64_t alignElem = UB_ALIGN_SIZE / sizeof(T);
         const uint64_t units = len_ / alignElem;
@@ -200,7 +177,7 @@ public:
         if (p.chunkCount == 0U) {
             return false; // 本 rank 没有片（数据量小于 rankSize_ 个 32B 单位）；入口统一调 BarrierAll
         }
-        // 对端 VA 数组只含「窗口基址 + 算子级 inputOffset」，不含 host 分循环偏移 → 自己补 loopOffset
+        // 对端 VA 数组只含「窗口基址」，算子级 offset 与分循环偏移都由 本次地址-本rank基址 自补
         const uint64_t mySymIn = reinterpret_cast<uint64_t>(GetGmSymIn(rank_));
         p.loopOffsetIn = (input_ >= mySymIn) ? (input_ - mySymIn) : 0;
         const uint64_t mySymOut = reinterpret_cast<uint64_t>(GetGmSymOut(rank_));
@@ -699,9 +676,7 @@ __aicore__ inline void AivAllReduceV2Mesh1DTwoShot(KERNEL_ARGS_DEF)
     // 对称路径对核数无「>= 2*rankSize」要求，须优先走 Prepare/Process：是否进 SymProcess 由 UseSymPath 决定，
     // 否则 Process() 落回两 shot 基线，此时核数 < 2*rankSize 数据搬不动，必须走 SmallCore 分支。
     const bool symPath = op.UseSymPath();
-    // sliceId 是模板对象内每次 launch 自增的序号，每个算子从 1 开始，故 1 即本算子首轮：
-    // 首轮已确认全 rank 输入就绪，后续轮次读同一份输入的其他区段，由上一轮出口 BarrierAll 收口即可。
-    const bool needEntrySync = symPath && (sliceId == 1);
+    const bool needEntrySync = symPath && (sliceId == 1) && (op.tag_ != 1);
     if (needEntrySync) {
         op.BarrierAll(0); // 直读对端 input 前确认各 rank 本轮输入已提交
         SyncAll<true>();  // BarrierAll 只确认本核负责的 rank 子集，须补核间同步

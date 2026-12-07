@@ -569,8 +569,10 @@ bool IsAivCacheSupported(const OpParam& param)
            && param.opMode == OpMode::OPBASE && !IsStreamInCaptureMode(param.stream);
 }
 
-// 填充一份「对端对称 VA 数组」：任一侧取不到地址时清 0 整份数组，
+// 填充一份「对端对称窗口基址数组」：任一侧取不到地址时清 0 整份数组，
 // kernel 侧据本 rank 条目是否为 0 判断该侧对称是否可用，为 0 时回退非对称两跳路径。
+// 表项只存窗口基址、不含算子内 buffer 偏移：kernel 用 (本次 buffer 地址 - 本 rank 表项) 求窗口内偏移
+// 再加到对端基址上，因此同一窗口下换切片/offset 不需要重填（重填是固定开销的同步 H2D）。
 // 对端 VA 由 hcomm 的 HcclSymWinGetPeerDevicePointer 按 LSA memberId 计算，
 // 非 UB 窗口返回 HCCL_E_NOT_SUPPORT：全部 peer 失败时关闭本 rank 对称直读、算子继续；
 // 仅部分 peer 失败说明各 rank 窗口/偏移不一致，执行期返回参数错误终止（资源申请期降级重试），
@@ -607,10 +609,9 @@ static HcclResult FillSymPeerAddrArray(
         return clearArray();
     }
     void* symPeerAddrs[MAX_RANK_SIZE] = {};
-    // 本 rank 条目必须存用户 buffer VA 而非对称映射 VA：kernel 用
-    // (output_ - GetGmSymOut(rank_)) 求本次 launch 的分循环偏移，映射 VA 与用户 VA 不在同一
-    // 地址空间，差值恒为 0，多 loop 时会重写首轮片且尾部数据永不写入。
-    symPeerAddrs[myRank] = const_cast<void*>(myPtr);
+    // 表项统一存窗口基址：本 rank 条目由用户 buffer 地址反推（myPtr - winOffset），必须留在用户 VA 空间
+    // （不能用对称映射 VA），kernel 才能用 (output_/input_ - 本 rank 表项) 求出窗口内偏移。
+    symPeerAddrs[myRank] = reinterpret_cast<void*>(reinterpret_cast<uint64_t>(myPtr) - winOffset);
     u32 members[MAX_RANK_SIZE] = {};
     if (!GetSymWinRankToMemberTable(win, rankSize, members)) {
         // 映射未登记或已被并发淘汰（如窗口表超限）：不能按 identity 猜 memberId，多层/子团队下
@@ -632,7 +633,8 @@ static HcclResult FillSymPeerAddrArray(
             continue;
         }
         void* peerPtr = nullptr;
-        const HcclResult ret = HcclSymWinGetPeerDevicePointer(win, winOffset, members[peerRank], &peerPtr);
+        // offset 固定取 0：表项存窗口基址，算子内偏移由 kernel 侧补
+        const HcclResult ret = HcclSymWinGetPeerDevicePointer(win, 0, members[peerRank], &peerPtr);
         if (ret != HCCL_SUCCESS) {
             if (failCount == 0) {
                 failedPeer = peerRank;
@@ -768,6 +770,9 @@ HcclResult HcclAivCacheCheckAndReplay(HcclComm comm, OpParam& param, bool& cache
 
     // 对称指令集只能在对称模式下复用：本次 buffer 不支持对称时放弃命中，按本次 buffer 重判走完整流程。
     AivSymSign curSign;
+    // 设备表只存窗口基址，签名不含偏移；偏移仅在重填时用于从本 rank buffer 地址反推基址。
+    u64 curInOffset = 0;
+    u64 curOutOffset = 0;
     if (cachedSymMode != 0) {
         OpParam probeParam;
         probeParam.hcclComm = comm;
@@ -784,8 +789,8 @@ HcclResult HcclAivCacheCheckAndReplay(HcclComm comm, OpParam& param, bool& cache
         CheckAndSetSymmetricMemory(probeParam);
         curSign.inWin = reinterpret_cast<u64>(probeParam.inputSymWindow);
         curSign.outWin = reinterpret_cast<u64>(probeParam.outputSymWindow);
-        curSign.inOffset = probeParam.inputOffset;
-        curSign.outOffset = probeParam.outputOffset;
+        curInOffset = probeParam.inputOffset;
+        curOutOffset = probeParam.outputOffset;
         // 录制时拿到对称窗口的一侧本次也必须拿到：否则该侧对称能力已消失，指令集不可原样复现，交给完整流程重判。
         const bool reproducible = probeParam.supportSymmetricMemory && (cachedSign.inWin == 0 || curSign.inWin != 0)
                                   && (cachedSign.outWin == 0 || curSign.outWin != 0);
@@ -796,13 +801,14 @@ HcclResult HcclAivCacheCheckAndReplay(HcclComm comm, OpParam& param, bool& cache
         }
     }
 
-    // 对端 VA 数组会被中间算子覆盖，命中后需按本次签名重填；非对称模式传空窗口即清 0 整份数组。
+    // 对端 VA 数组会被中间算子覆盖，命中后需按本次签名校验；非对称模式传空窗口即清 0 整份数组。
+    // 表内容只由窗口决定（存窗口基址，偏移由 kernel 自补），窗口未变时换切片/offset 无需重填。
     // 判定/写表/记录签名由 RefreshAivSymPeerTable 在同一临界区内完成，签名命中即跳过重填。
     if (insCount > 0 && instructions[0].opArgs.buffersIn != nullptr && instructions[0].opArgs.rank < MAX_RANK_SIZE) {
         u8* commInfo = static_cast<u8*>(instructions[0].opArgs.buffersIn);
         CHK_RET(RefreshAivSymPeerTable(
-            commInfo, curSign, false, reinterpret_cast<void*>(curSign.outWin), curSign.outOffset, param.outputPtr,
-            reinterpret_cast<void*>(curSign.inWin), curSign.inOffset, param.inputPtr, instructions[0].opArgs.rankSize,
+            commInfo, curSign, false, reinterpret_cast<void*>(curSign.outWin), curOutOffset, param.outputPtr,
+            reinterpret_cast<void*>(curSign.inWin), curInOffset, param.inputPtr, instructions[0].opArgs.rankSize,
             instructions[0].opArgs.rank, /*strictWhenPartial=*/true));
     }
 
@@ -898,14 +904,13 @@ HcclResult ExecuteAivCacheLogic(
 {
     bool useCache = IsAivCacheSupported(param);
     // 对称签名随指令集一起录制：命中后据此重填对端 VA 数组，保证同一套指令在相同模式下重放。
+    // 签名只含窗口（表内容=窗口基址），同一窗口下换切片/offset 不触发重填。
     u32 symMode = 0;
     AivSymSign symSign;
     if (param.supportSymmetricMemory) {
         symMode = 1;
         symSign.inWin = reinterpret_cast<u64>(param.inputSymWindow);
         symSign.outWin = reinterpret_cast<u64>(param.outputSymWindow);
-        symSign.inOffset = param.inputOffset;
-        symSign.outOffset = param.outputOffset;
     }
 
     std::string ctxTag;
@@ -1767,9 +1772,9 @@ HcclResult AicpuKernelLaunch(HcclComm comm, OpParam& param, ThreadHandle unfoldT
 }
 
 // A5/950 对称内存：把「对端 output/input 对称 VA 数组」写入 aivCommInfo 空闲区（buffIn）。
-// 对端VA = 对端窗口基址 + 算子内偏移，与算子内 buffer 偏移强相关；同一通信域复用引擎ctx
-// （algTag相同、TryReuseResource命中）时 HcclAllocAlgResourceAiv 不再执行，数组会沿用到上一档
-// 算子的地址导致写错位置，故必须逐算子刷新；窗口与偏移签名未变时直接返回，无设备拷贝开销。
+// 对端VA = 对端窗口基址（不含算子内偏移，偏移由 kernel 侧用「本次 buffer 地址 - 本 rank 表项」自补）；
+// 同一通信域复用引擎ctx（algTag相同、TryReuseResource命中）时 HcclAllocAlgResourceAiv 不再执行，
+// 数组会沿用到上一档算子的窗口导致写错位置，故必须逐算子校验；窗口签名未变时直接返回，无设备拷贝开销。
 // 使用约束：各 rank 必须对同一算子使用同一对称窗口与同一偏移，违反时对端取址会失败或指向错误数据，
 // 属未定义行为；此处只能感知取址失败，无法校验偏移是否一致。
 static HcclResult FillAivSymWinPeerAddrs(const OpParam& param, AlgResourceCtxSerializable& resCtxHost, bool force)
@@ -1785,9 +1790,7 @@ static HcclResult FillAivSymWinPeerAddrs(const OpParam& param, AlgResourceCtxSer
     u8* commInfo = static_cast<u8*>(resCtxHost.aivCommInfoPtr);
     AivSymSign filledSign;
     filledSign.outWin = reinterpret_cast<u64>(outWin);
-    filledSign.outOffset = outOffset;
     filledSign.inWin = reinterpret_cast<u64>(inWin);
-    filledSign.inOffset = inOffset;
     // 同一通信域内不同 algTag 的 AIV 执行器共享同一块 aivCommInfo（按 commModeTag 取 ctx），设备表可能
     // 已被其他算子覆盖；跳过判据必须查 commInfo 记录的最近一次写入签名，不能用 per-resCtxHost 缓存
     // （它只反映本 resCtx 上次写的内容，与设备当前内容可能脱节）。判定/写表/记录签名在同一临界区内完成。
@@ -5666,18 +5669,25 @@ static bool IsUbxAicpuTsSymAlg(const OpParam& param, const TopoInfoWithNetLayerD
 }
 
 // UBX 上 AIV 引擎的对称内存算法白名单（与各算子入口的 isAiv*SoleMeshSym 一致）
-static bool IsUbxAivSymAlg(const OpParam& param)
+static bool IsUbxAivSymAlg(const OpParam& param, uint32_t rankSize)
 {
     const std::string alg(param.algName);
+    static constexpr u64 AIV_ALLTOALL_SYM_MIN_TOTAL_BYTES = 512ULL * 1024;
+    // np4 在 [2MB, 16MB) 区间对称路径无收益，回落非对称
+    static constexpr u64 AIV_ALLREDUCE_SYM_SKIP_MIN_BYTES = 2ULL * 1024 * 1024;
+    static constexpr u64 AIV_ALLREDUCE_SYM_SKIP_MAX_BYTES = 16ULL * 1024 * 1024;
     switch (param.opType) {
-        case HcclCMDType::HCCL_CMD_ALLREDUCE:
-            return alg == "AivAllReduceSoleMeshTwoShot";
+        case HcclCMDType::HCCL_CMD_ALLREDUCE: {
+            const bool skipSymSize = (rankSize == 4U) && (param.inputSize >= AIV_ALLREDUCE_SYM_SKIP_MIN_BYTES)
+                                     && (param.inputSize < AIV_ALLREDUCE_SYM_SKIP_MAX_BYTES);
+            return (alg == "AivAllReduceSoleMeshTwoShot") && !skipSymSize;
+        }
         case HcclCMDType::HCCL_CMD_REDUCE_SCATTER:
             return alg == "AivReduceScatterSoleMesh";
         case HcclCMDType::HCCL_CMD_ALLGATHER:
             return alg == "AivAllGatherSoleMesh";
         case HcclCMDType::HCCL_CMD_ALLTOALL:
-            return alg == "AivAllToAllSoleMesh";
+            return (alg == "AivAllToAllSoleMesh") && (param.inputSize > AIV_ALLTOALL_SYM_MIN_TOTAL_BYTES);
         case HcclCMDType::HCCL_CMD_ALLTOALLVC:
             return false;
         default:
@@ -5717,7 +5727,8 @@ HcclResult RefreshSymmetricMemory(OpParam& param, const TopoInfoWithNetLayerDeta
     // UBX 上必须按「引擎 + 最终算法」白名单重判：回退会把 algName 换成新算法，入口的判定已过期
     const bool ubxAicpuTsAlgOk
         = (param.engine == CommEngine::COMM_ENGINE_AICPU_TS) && IsUbxAicpuTsSymAlg(param, topoInfo);
-    const bool ubxAivAlgOk = (param.engine == CommEngine::COMM_ENGINE_AIV) && IsUbxAivSymAlg(param);
+    const bool ubxAivAlgOk
+        = (param.engine == CommEngine::COMM_ENGINE_AIV) && IsUbxAivSymAlg(param, topoInfo->userRankSize);
     bool symMemAllowedUBX = isUBX && (ubxAicpuTsAlgOk || ubxAivAlgOk);
     bool symMemAllowedServer = topoInfo->level0Topo == Level0Shape::MESH_1D
                                && param.engine == CommEngine::COMM_ENGINE_AICPU_TS && !topoInfo->level0PcieMix;

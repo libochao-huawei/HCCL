@@ -12,15 +12,14 @@
 
 using namespace AscendC;
 
-// 对称路径 UB 预算：只有 inOutQue(194560B) 在 UB 内真实可用 —— base Init 的 localFlagBuf(2560)
-// 加 inOutQue 与 3*48640 已超出 256KB 池，inQueueY 仅前 16384B 有效，超写报 507035（MTE2 write UB out of bounds）。
+// 对称路径 UB 预算：只有 inOutQue(194560B) 在 UB 内真实可用，其它队列不在 UB 池内，越界写会踩到它们。
 constexpr uint64_t RS_SYM_UB_BYTES = 194560ULL;
 // 单 tile 目标粒度（UB 预算只是硬上限）：tile 过大时 tile 内 (1+peers) 路 DMA 排队、跨 tile 读写重叠变少
 constexpr uint64_t RS_SYM_TILE_TARGET = 13312ULL;
-// peers<=1（np2）只有本端 + 1 路对端，无 tile 内排队，不做粒度收敛、用大 tile 摊薄同步开销
+// peers<=2（np3 及以下）只有本端 + 至多 2 路对端，无 tile 内排队，不做粒度收敛、用大 tile 摊薄同步开销
 constexpr uint32_t RS_SYM_TILE_MIN_PEERS = 3U;
 // 流水形态分档
-constexpr uint32_t RS_SYM_DEEP3_MAX_PEERS = 3U; // np4 及更小：3 笔全下发 + 双缓冲 acc
+constexpr uint32_t RS_SYM_DEEP3_MAX_PEERS = 3U; // np4 及以下：最多 3 笔全下发 + 单 acc
 constexpr uint32_t RS_SYM_ALLPF_PEERS = 7U;     // np8：7 笔全下发、单 acc
 constexpr uint32_t RS_SYM_DEEP3_STAGES = 3U;
 constexpr uint32_t RS_SYM_WIDE_STAGES = 8U; // np16 及更多：8 笔常驻 + 轮转补位
@@ -46,7 +45,7 @@ template <typename T>
 class AivReduceScatterMesh1DBigData : public AivCommBase {
     constexpr static uint64_t stageNum = 2; // 生产者 消费者
     constexpr static uint64_t TAG_FLAG_SIZE = 8;
-    uint64_t symLoopOffset_ = 0; // 对称路径：input_ 相对本 rank 对称窗口基址的偏移（host 分循环后需自己补）
+    uint64_t symLoopOffset_ = 0; // 对称路径：input_ 相对本 rank 对称窗口基址的偏移（含算子级 offset 与分循环偏移）
     uint32_t symPeers_ = 0; // 对称路径：对端数 = rankSize_ - 1
 
 public:
@@ -186,7 +185,8 @@ public:
     }
 
     // 对称内存「全核零同步」：user in -> user out，不经 cclBuffer、不用 rank 间 ready flag（仅核内 MTE 事件
-    // 流水 + 收尾一次 BarrierAll）。全部 numBlocks_ 核按输出连续区间切分，UB 内向量累加，不用 GM 原子加。
+    // 流水；出口 BarrierAll 收口，入口在首轮且非首算子时补一次）。全部 numBlocks_ 核按输出连续区间切分，
+    // UB 内向量累加，不用 GM 原子加。
     // 语义：本 rank 输出 = 各 rank input 中属于本 rank 的那一片之和；输出片只由归属 rank 计算（单点型），
     // 累加序固定（先本端，再按环序自 rank_+1 回绕），确定性成立。
     __aicore__ inline void ConsumerSym(uint64_t len, uint64_t inputStride)
@@ -223,7 +223,7 @@ public:
     }
 
     // 本核负责的输出区间 [myOff, myOff+myCnt)，按 32B 对齐切分：myOff/myCnt 都是 alignElem 的整数倍，
-    // 使本端读、对端读、结果写全部命中 SymDataCopy* 的 DataCopy 快路径（DataCopyPad 每笔固定开销明显更大）。
+    // 使本端读、对端读、结果写全部命中 CopySym* 的 DataCopy 快路径（DataCopyPad 每笔固定开销明显更大）。
     __aicore__ inline void SplitCoreRange(uint64_t len, uint32_t cores, uint64_t& myOff, uint64_t& myCnt) const
     {
         const uint64_t alignElem = UB_ALIGN_SIZE / sizeof(T);
@@ -246,7 +246,8 @@ public:
     }
 
     // 按对端数选流水形态（只是参数不同，共用一套循环）：
-    //   peers<=3（np4 及更小）：acc×2 + stg×3，3 笔读一次全下发；
+    //   peers<=3（np4 及以下）：acc×1 + stg×3，至多 3 笔读同组下发；
+    //   peers 4~6（np5~np7）：acc×1 + stg×8，槽位未满、无补位；
     //   peers==7（np8）：acc×1 + stg×7，7 笔全下发、无需补位；
     //   peers>=8（np16 及更多）：acc×1 + stg×8，8 笔常驻 + k+8 轮转补位。
     static __aicore__ inline SymPipe MakeSymPipe(uint32_t peers)
@@ -255,7 +256,7 @@ public:
         const bool deep3 = (peers <= RS_SYM_DEEP3_MAX_PEERS);
         pp.stageSlots
             = deep3 ? RS_SYM_DEEP3_STAGES : ((peers == RS_SYM_ALLPF_PEERS) ? RS_SYM_ALLPF_PEERS : RS_SYM_WIDE_STAGES);
-        pp.accSlots = deep3 ? 2U : 1U; // np8/np16 用单 acc，腾出的块给 stage
+        pp.accSlots = 1U;
         pp.readGroup = (pp.stageSlots + RS_SYM_MAX_READ_EVENTS - 1U) / RS_SYM_MAX_READ_EVENTS;
         if (pp.readGroup == 0U) {
             pp.readGroup = 1U;
@@ -264,7 +265,7 @@ public:
         uint64_t maxChunk = RS_SYM_UB_BYTES / blocks / UB_ALIGN_SIZE * UB_ALIGN_SIZE / sizeof(T);
         // 单 tile 目标粒度：一个 tile 内每核会一次下发 (1+peers) 路 DMA，路数多时 tile 过大会导致
         // ① 这组 DMA 在 tile 内互相排队串行化；② tile 数变少 → 跨 tile 的「本 tile 写回 / 下一 tile 读入」
-        // 重叠变少。peers<=1（np2：只有本端 + 1 路对端，无 tile 内排队）保持大 tile 摊薄同步开销。
+        // 重叠变少。peers<=2（np3 及以下：本端 + 至多 2 路对端，无 tile 内排队）保持大 tile 摊薄同步开销。
         if (peers >= RS_SYM_TILE_MIN_PEERS) {
             const uint64_t alignElem = UB_ALIGN_SIZE / sizeof(T);
             const uint64_t target = RS_SYM_TILE_TARGET / sizeof(T) / alignElem * alignElem;
@@ -447,12 +448,10 @@ __aicore__ inline void AivReduceScatterV2Mesh1DBigData(KERNEL_ARGS_DEF)
         op.BarrierForFirstOP();
     }
     const bool symPath = op.UseSymPath(len);
-    // sliceId 是模板对象内每次 launch 自增的序号，每个算子从 1 开始，故 1 即本算子首轮：
-    // 首轮已确认全 rank 输入就绪，后续轮次读同一份输入的其他区段，由上一轮出口 BarrierAll 收口即可。
-    const bool needEntrySync = symPath && (sliceId == 1);
+    const bool needEntrySync = symPath && (sliceId == 1) && (op.tag_ != 1);
     if (needEntrySync) {
-        op.BarrierAll(0); // 直读对端 input 前确认各 rank 本轮输入已提交
-        SyncAll<true>();  // BarrierAll 只确认本核负责的 rank 子集，须补核间同步
+        op.BarrierAll(0);
+        SyncAll<true>();
     }
     op.Process(sliceId, len, inputSliceStride);
     op.BarrierAll(needEntrySync ? 1U : 0U);

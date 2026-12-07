@@ -284,13 +284,12 @@ namespace {
         EXPECT_EQ(trace.syncBeforeTail, 1u); // 所有 block 参与本地会合
     }
 
-    TEST(AlltoAllAivCoreTest, ReadStagingStaggersGmPhasesAndKeepsMatchingSlices)
+    TEST(AlltoAllAivCoreTest, ReadPathChunksStagingAndKeepsMatchingSlices)
     {
         constexpr uint32_t RANKS = 4;
         constexpr uint32_t CORES_PER_PEER = 14;
         constexpr uint32_t SENDER = 2;
         constexpr uint32_t RECEIVER = 1;
-        constexpr uint64_t PHASE_BYTES = 256;
 
         for (uint64_t count : {1317120ULL, 1317127ULL}) {
             SCOPED_TRACE(count);
@@ -307,32 +306,52 @@ namespace {
                 return trace;
             };
 
-            std::array<uint32_t, PHASE_BYTES / UB_ALIGN_SIZE> bucketCounts{};
             uint64_t offset = 0;
             for (uint32_t core = 0; core < CORES_PER_PEER; ++core) {
                 const auto sender = runCore(SENDER, RECEIVER, core);
                 const auto receiver = runCore(RECEIVER, SENDER, core);
-                ASSERT_EQ(sender.events.size(), 4u);
-                ASSERT_EQ(receiver.events.size(), 4u);
-                const auto& preCopy = sender.events[0];
-                const auto& record = sender.events[1];
-                const auto& wait = receiver.events[2];
-                const auto& readRemote = receiver.events[3];
-                EXPECT_EQ(preCopy.kind, EventKind::COPY);
-                EXPECT_EQ(preCopy.source, Address(INPUT_BASE, SENDER) + RECEIVER * stride + offset);
-                EXPECT_EQ(preCopy.destination, Address(CCL_BASE, SENDER) + RECEIVER * bytes + offset);
-                ASSERT_GT(preCopy.bytes, 0u);
-                EXPECT_EQ(record.kind, EventKind::RECORD);
-                EXPECT_EQ(wait.kind, EventKind::WAIT);
-                EXPECT_EQ(record.target, wait.target);
-                EXPECT_EQ(record.slot, wait.slot);
-                EXPECT_EQ(record.tag, wait.tag);
-                EXPECT_EQ(readRemote.kind, EventKind::COPY);
-                EXPECT_EQ(readRemote.source, preCopy.destination);
-                EXPECT_EQ(readRemote.destination, Address(OUTPUT_BASE, RECEIVER) + SENDER * stride + offset);
-                EXPECT_EQ(readRemote.bytes, preCopy.bytes);
-                EXPECT_LE(++bucketCounts[(preCopy.destination % PHASE_BYTES) / UB_ALIGN_SIZE], 2u);
-                offset += preCopy.bytes;
+                // 软件流水把整片拆成多块：发送侧逐块打flag，接收侧逐块等待并回读，按块一一配对校验
+                const uint64_t cclBegin = Address(CCL_BASE, SENDER) + RECEIVER * bytes;
+                const uint64_t cclEnd = cclBegin + bytes;
+                std::vector<Event> staging;
+                std::vector<Event> remoteReads;
+                std::vector<Event> records;
+                std::vector<Event> waits;
+                for (const auto& event : sender.events) {
+                    if (event.kind == EventKind::COPY && event.destination >= cclBegin && event.destination < cclEnd) {
+                        staging.push_back(event);
+                    } else if (event.kind == EventKind::RECORD) {
+                        records.push_back(event);
+                    }
+                }
+                for (const auto& event : receiver.events) {
+                    if (event.kind == EventKind::COPY && event.source >= cclBegin && event.source < cclEnd) {
+                        remoteReads.push_back(event);
+                    } else if (event.kind == EventKind::WAIT) {
+                        waits.push_back(event);
+                    }
+                }
+                ASSERT_GT(staging.size(), 1u); // 大切片必须走多块流水
+                ASSERT_EQ(records.size(), staging.size());
+                ASSERT_EQ(waits.size(), staging.size());
+                ASSERT_EQ(remoteReads.size(), staging.size());
+                for (size_t chunk = 0; chunk < staging.size(); ++chunk) {
+                    EXPECT_EQ(staging[chunk].kind, EventKind::COPY);
+                    EXPECT_EQ(staging[chunk].source, Address(INPUT_BASE, SENDER) + RECEIVER * stride + offset);
+                    EXPECT_EQ(staging[chunk].destination, Address(CCL_BASE, SENDER) + RECEIVER * bytes + offset);
+                    ASSERT_GT(staging[chunk].bytes, 0u);
+                    EXPECT_EQ(records[chunk].kind, EventKind::RECORD);
+                    EXPECT_EQ(waits[chunk].kind, EventKind::WAIT);
+                    EXPECT_EQ(records[chunk].target, waits[chunk].target);
+                    EXPECT_EQ(records[chunk].slot, waits[chunk].slot);
+                    EXPECT_EQ(records[chunk].tag, waits[chunk].tag);
+                    EXPECT_EQ(remoteReads[chunk].kind, EventKind::COPY);
+                    EXPECT_EQ(remoteReads[chunk].source, staging[chunk].destination);
+                    EXPECT_EQ(
+                        remoteReads[chunk].destination, Address(OUTPUT_BASE, RECEIVER) + SENDER * stride + offset);
+                    EXPECT_EQ(remoteReads[chunk].bytes, staging[chunk].bytes);
+                    offset += staging[chunk].bytes;
+                }
             }
             EXPECT_EQ(offset, bytes);
         }

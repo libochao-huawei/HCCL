@@ -247,12 +247,14 @@ public:
             gmOutBase_ = outBase;
             gmOutOffset_ = tag_ % 2 == 0 ? FLAG1_OFFSET : FLAG2_OFFSET;
         }
-        // 表项是 host 按「本次 launch 的 buffer」下发的用户 VA，调用方用 (output_/input_ - 表项)
-        // 求分循环偏移。除表项非 0 外还要求表项不大于本次起点，否则无符号减法会回绕成巨值导致对端越界写。
+        // 表项是 host 下发的该侧窗口基址，调用方用 (output_/input_ - 表项) 求本次窗口内偏移。
+        // 除表项非 0 外还要求表项不大于本次起点，否则无符号减法会回绕成巨值导致对端越界写。
         gmSymOutBase_ = base + AIV_SYM_PEER_OUT_ADDR_OFFSET / sizeof(uint64_t);
-        symOutEnable_ = (gmSymOutBase_[rank_] != 0 && output_ >= gmSymOutBase_[rank_]) ? 1 : 0;
+        symOutBaseVa_ = gmSymOutBase_[rank_];
+        symOutEnable_ = (symOutBaseVa_ != 0 && output_ >= symOutBaseVa_) ? 1 : 0;
         gmSymInBase_ = base + AIV_SYM_PEER_IN_ADDR_OFFSET / sizeof(uint64_t);
-        symInEnable_ = (gmSymInBase_[rank_] != 0 && input_ >= gmSymInBase_[rank_]) ? 1 : 0;
+        symInBaseVa_ = gmSymInBase_[rank_];
+        symInEnable_ = (symInBaseVa_ != 0 && input_ >= symInBaseVa_) ? 1 : 0;
         myGmIn_ = GetGmIn(rank_);
         myGmOut_ = GetGmOut(rank_);
         pipe_barrier(PIPE_ALL);
@@ -262,9 +264,11 @@ public:
 
     __aicore__ inline GM_ADDR GetGmOut(uint32_t rank) { return (GM_ADDR)gmOutBase_[rank] + gmOutOffset_; }
 
-    // 对端rank的output对称内存VA（仅A5/950对称内存路径有效）：host 按窗口布局算好后下发。
-    // 本rank条目存host下发的用户VA：调用方用 (output_ - GetGmSymOut(rank_)) 求本次launch的分循环偏移，
-    // 该偏移相对算子入口的 buffer 起始地址，不能用已随分循环前移的 output_ 代替。
+    // 对端rank的output对称内存VA（仅A5/950对称内存路径有效）：host 按窗口下发。
+    // 表项是「对端窗口基址」，不含算子内 buffer 偏移；调用方用 (output_ - GetGmSymOut(rank_)) 求本次launch
+    // 的窗口内偏移（含算子级 offset 与分循环偏移），加到对端基址上得到对端本次地址。
+    // 本rank条目同样是窗口基址（host 用用户 buffer 地址 - 窗口偏移反推），两者差值只在用户 VA 空间有意义，
+    // 不能用已随分循环前移的 output_ 代替本rank锚点。
     __aicore__ inline GM_ADDR GetGmSymOut(uint32_t rank) { return (GM_ADDR)gmSymOutBase_[rank]; }
 
     // 对端rank的input对称内存VA（AG/AR/RS 直接读对端 user input 用），取址规则同上。
@@ -325,6 +329,9 @@ public:
 
     template <typename T>
     __aicore__ inline void CpGM2GM(__gm__ T* outputGM, __gm__ T* inputGM, uint64_t count);
+    // 带L2存储策略的拷贝
+    template <typename T>
+    __aicore__ inline void CpGM2GMHint(__gm__ T* outputGM, __gm__ T* inputGM, uint64_t count, uint8_t l2Mode);
 
     template <typename T>
     __aicore__ inline void Reduce64(__gm__ T* outputGM, __gm__ T* inputGM, uint64_t count, uint32_t reduceOp);
@@ -424,8 +431,10 @@ public:
     uint64_t symOutEnable_ = 0;               // 对称直写使能，0=走原有两跳路径
     __gm__ uint64_t* gmSymInBase_ = nullptr;  // 对端input对称VA数组（AG/AR/RS）
     uint64_t symInEnable_ = 0;                // 对端input对称VA可用标志
-    GM_ADDR myGmIn_ = nullptr;                // 本rank的GetGmIn(rank_)缓存，InitBuffArray后设置
-    GM_ADDR myGmOut_ = nullptr;               // 本rank的myGmOut_缓存
+    uint64_t symOutBaseVa_ = 0;
+    uint64_t symInBaseVa_ = 0;
+    GM_ADDR myGmIn_ = nullptr;  // 本rank的GetGmIn(rank_)缓存，InitBuffArray后设置
+    GM_ADDR myGmOut_ = nullptr; // 本rank的myGmOut_缓存
     uint32_t rank_;
     uint32_t sendRecvRemoteRank_;
     uint32_t root_;
@@ -778,6 +787,31 @@ __aicore__ inline void AivCommBase::CpGM2GM(__gm__ T* outputGM, __gm__ T* inputG
         SetAtomicNone();
         return;
     }
+}
+
+template <typename T>
+__aicore__ inline void AivCommBase::CpGM2GMHint(__gm__ T* outputGM, __gm__ T* inputGM, uint64_t count, uint8_t l2Mode)
+{
+    GlobalTensor<T> inputGT;
+    inputGT.SetGlobalBuffer(inputGM, count);
+    GlobalTensor<T> outputGT;
+    outputGT.SetGlobalBuffer(outputGM, count);
+    uint64_t maxCountPerLoop = UB_MAX_DATA_SIZE / sizeof(T);
+    uint64_t curOffset = 0;
+    while (count > 0) {
+        uint64_t curCount = count > maxCountPerLoop ? maxCountPerLoop : count;
+
+        LocalTensor<T> localIn = inOutQue.AllocTensor<T>();
+        DataCopyGM2UB(localIn, inputGT[curOffset], curCount);
+        inOutQue.EnQue(localIn);
+        LocalTensor<T> localOut = inOutQue.DeQue<T>();
+        DataCopyUB2GMHint(outputGT[curOffset], localOut, curCount, l2Mode);
+        inOutQue.FreeTensor(localOut);
+
+        count -= curCount;
+        curOffset += curCount;
+    }
+    return;
 }
 
 template <typename T>

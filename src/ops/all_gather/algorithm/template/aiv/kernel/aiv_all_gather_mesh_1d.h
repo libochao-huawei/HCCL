@@ -12,16 +12,18 @@
 
 using namespace AscendC;
 
-// 对称内存路径的 UB 缓冲：inOutQue 共 194560B，均分 AG_SYM_BUF_NUM 块、单块 48640B，
-// 即 4 笔 DMA 同时在飞的流水深度。
-constexpr uint32_t AG_SYM_BUF_NUM = 4;
-// 扁平档有效核数上限
-constexpr uint32_t AG_SYM_CORE_CAP = 16U;
-constexpr uint32_t AG_SYM_TILE_BYTES = 48640U;
+// 对称内存路径的 UB 缓冲：inOutQue 共 194560B。
+// 小档每核片长最多 512KB，块少笔长可摊薄固定开销（4 × 48640B）；
+// 大档需要多笔 DMA 在飞填满 MTE 队列（8 × 24320B）。
+constexpr uint32_t AG_SYM_SMALL_BUF_NUM = 4;
+constexpr uint32_t AG_SYM_SMALL_TILE_BYTES = 48640U;
+constexpr uint32_t AG_SYM_LARGE_BUF_NUM = 8;
+constexpr uint32_t AG_SYM_LARGE_TILE_BYTES = 24320U;
 // 分层直读的组大小：4 卡一组，组内 UB 直连，组间只有 UB_SW4。
 constexpr uint32_t AG_SYM_GROUP_SIZE = 4U;
 // 启用分层直读的最小 rankSize，且要求是 4 的倍数（组间只有 UB_SW4 一条瓶颈链路）
 constexpr uint32_t AG_SYM_HIER_RANK_SIZE = 16U;
+constexpr uint32_t AG_SYM_CORE_CAP = 16U;
 
 template <typename T>
 class AivAllGatherMesh1D : public AivCommBase {
@@ -150,9 +152,9 @@ public:
         return (nb > cap) ? cap : nb;
     }
 
-    // 对称直读：把各 rank 的 input 搬到本端 output 的对应槽位。
     //   小档（pingpong，无出口 BarrierAll）跨 rank 只靠握手，按 rank 分段、一核可负责多片；
-    //   大档无 flag 依赖，由入口/出口 BarrierAll 收口，按 rankSize*count 扁平均分。两者都不限制核数。
+    //   大档无 flag 依赖，由入口/出口 BarrierAll 收口，按 rankSize*count 扁平均分。
+    //   小档用全部核；大档按 SymCoreCount 收敛到不超过 AG_SYM_CORE_CAP。
     __aicore__ inline void ProcessSymPull(uint64_t count, uint64_t stride)
     {
         if (count == 0) {
@@ -203,7 +205,7 @@ public:
         for (uint32_t r = startRank; r < startRank + curCoreRankNum; ++r) {
             const uint64_t srcBase
                 = (r == myRank) ? input_ : reinterpret_cast<uint64_t>(GetGmSymIn(r)) + symLoopInOffset_;
-            PullRange(srcBase, output_ + static_cast<uint64_t>(r) * stride, count);
+            PullRangeSmall(srcBase, output_ + static_cast<uint64_t>(r) * stride, count);
         }
         // 4) 广播「对端 input 已读完」
         for (uint32_t r = startRank; r < startRank + curCoreRankNum; ++r) {
@@ -246,19 +248,18 @@ public:
             }
             const uint64_t srcBase
                 = (r == rank_) ? input_ : reinterpret_cast<uint64_t>(GetGmSymIn(r)) + symLoopInOffset_;
-            PullRange(
+            PullRangeLarge(
                 srcBase + from * sizeof(T), output_ + static_cast<uint64_t>(r) * stride + from * sizeof(T), to - from);
         }
     }
 
-    __aicore__ inline uint32_t SymTileElems() const { return static_cast<uint32_t>(AG_SYM_TILE_BYTES / sizeof(T)); }
-
-    // 发起一笔读：从 srcAddr 起第 off 个元素开始、最多 tileElem 个，落 ubBuf[slot]，完成后置 MTE2->MTE3 事件；
+    // 发起一笔读：从 srcAddr 起第 off 个元素开始、最多 TileBytes 个，落 ubBuf[slot]，完成后置 MTE2->MTE3 事件；
     // 返回本笔实际搬运的元素数。
+    template <uint32_t TileBytes>
     __aicore__ inline uint64_t
     IssueReadTile(const LocalTensor<T>& ubBuf, uint64_t srcAddr, uint64_t off, uint64_t left, uint32_t slot)
     {
-        const uint32_t tileElem = SymTileElems();
+        const uint32_t tileElem = static_cast<uint32_t>(TileBytes / sizeof(T));
         const uint64_t n = (left > tileElem) ? tileElem : left;
         const uint64_t addr = srcAddr + off * sizeof(T);
         GlobalTensor<T> gSrc;
@@ -270,49 +271,64 @@ public:
 
     // 发起一笔写：把 ubBuf[slot] 写到 dstAddr 起第 off 个元素，并置 MTE3->MTE2 事件供该缓冲复用。
     // 返回本笔实际搬运的元素数。
+    template <uint32_t TileBytes>
     __aicore__ inline uint64_t
     IssueWriteTile(const LocalTensor<T>& ubBuf, uint64_t dstAddr, uint64_t off, uint64_t left, uint32_t slot)
     {
-        const uint32_t tileElem = SymTileElems();
+        const uint32_t tileElem = static_cast<uint32_t>(TileBytes / sizeof(T));
         const uint64_t n = (left > tileElem) ? tileElem : left;
         const uint64_t addr = dstAddr + off * sizeof(T);
         GlobalTensor<T> gDst;
         gDst.SetGlobalBuffer((__gm__ T*)addr, static_cast<uint32_t>(n));
         DataCopyUB2GMByAddr(gDst, ubBuf[tileElem * slot], static_cast<uint32_t>(n), addr);
-        AscendC::SetFlag<HardEvent::MTE3_MTE2>(EVENT_ID4 + slot);
+        AscendC::SetFlag<HardEvent::MTE3_MTE2>(EVENT_ID0 + slot);
         return n;
     }
 
-    // 单核把 [srcAddr, srcAddr + count*sizeof(T)) 拉到 dstAddr，AG_SYM_BUF_NUM 块深流水
+    // 单核把 [srcAddr, srcAddr + count*sizeof(T)) 拉到 dstAddr，BufNum 块深流水。
+    // 事件 ID 预算：MTE2_MTE3 / MTE3_MTE2 各 8 个 ID，跨 pipe pair 复用同一 ID 安全，故 BufNum <= 8。
+    template <uint32_t BufNum, uint32_t TileBytes>
     __aicore__ inline void PullRange(uint64_t srcAddr, uint64_t dstAddr, uint64_t count)
     {
+        static_assert(BufNum > 0U && BufNum <= 8U, "PullRange: event id budget is EVENT_ID0..7");
+        static_assert(BufNum * TileBytes <= 194560U, "PullRange: inOutQue budget is 194560B");
         if (count == 0) {
             return;
         }
         LocalTensor<T> ubBuf = inOutQue.AllocTensor<T>();
         uint64_t pDone = 0;
-        for (uint32_t issued = 0; (issued < AG_SYM_BUF_NUM) && (pDone < count); ++issued) {
-            pDone += IssueReadTile(ubBuf, srcAddr, pDone, count - pDone, issued);
+        for (uint32_t issued = 0; (issued < BufNum) && (pDone < count); ++issued) {
+            pDone += IssueReadTile<TileBytes>(ubBuf, srcAddr, pDone, count - pDone, issued);
         }
         uint64_t cDone = 0;
         uint32_t usedMask = 0;
         for (uint32_t idx = 0; cDone < count; ++idx) {
-            const uint32_t slot = idx % AG_SYM_BUF_NUM;
+            const uint32_t slot = idx % BufNum;
             AscendC::WaitFlag<HardEvent::MTE2_MTE3>(EVENT_ID0 + slot);
-            cDone += IssueWriteTile(ubBuf, dstAddr, cDone, count - cDone, slot);
+            cDone += IssueWriteTile<TileBytes>(ubBuf, dstAddr, cDone, count - cDone, slot);
             usedMask |= (1U << slot);
             if (pDone < count) { // 回填：该缓冲的本地写完成后才能复用
-                AscendC::WaitFlag<HardEvent::MTE3_MTE2>(EVENT_ID4 + slot);
+                AscendC::WaitFlag<HardEvent::MTE3_MTE2>(EVENT_ID0 + slot);
                 usedMask &= ~(1U << slot);
-                pDone += IssueReadTile(ubBuf, srcAddr, pDone, count - pDone, slot);
+                pDone += IssueReadTile<TileBytes>(ubBuf, srcAddr, pDone, count - pDone, slot);
             }
         }
-        for (uint32_t slot = 0; slot < AG_SYM_BUF_NUM; ++slot) {
+        for (uint32_t slot = 0; slot < BufNum; ++slot) {
             if ((usedMask & (1U << slot)) != 0U) {
-                AscendC::WaitFlag<HardEvent::MTE3_MTE2>(EVENT_ID4 + slot);
+                AscendC::WaitFlag<HardEvent::MTE3_MTE2>(EVENT_ID0 + slot);
             }
         }
         inOutQue.FreeTensor(ubBuf);
+    }
+
+    __aicore__ inline void PullRangeSmall(uint64_t srcAddr, uint64_t dstAddr, uint64_t count)
+    {
+        PullRange<AG_SYM_SMALL_BUF_NUM, AG_SYM_SMALL_TILE_BYTES>(srcAddr, dstAddr, count);
+    }
+
+    __aicore__ inline void PullRangeLarge(uint64_t srcAddr, uint64_t dstAddr, uint64_t count)
+    {
+        PullRange<AG_SYM_LARGE_BUF_NUM, AG_SYM_LARGE_TILE_BYTES>(srcAddr, dstAddr, count);
     }
 
     // 分层直读（rankSize = 4G，G >= 4）：rank 分成 G 个 4 卡组（组内 UB 直连，组间只有 UB_SW4）。
@@ -354,7 +370,7 @@ public:
         const uint64_t src = (peer == static_cast<uint32_t>(rank_)) ?
                                  input_ :
                                  reinterpret_cast<uint64_t>(GetGmSymIn(peer)) + symLoopInOffset_;
-        PullRange(src, output_ + static_cast<uint64_t>(peer) * stride, count);
+        PullRangeLarge(src, output_ + static_cast<uint64_t>(peer) * stride, count);
     }
 
     // 外组一片：每个外组只由「组内同序号」的卡拉回来（switch 流量 1/4），落盘后给组内另外 3 卡打 flag
@@ -364,7 +380,7 @@ public:
         const uint32_t myJ = static_cast<uint32_t>(rank_ % AG_SYM_GROUP_SIZE);
         const uint32_t fg = (myGroup + 1U + gi) % groupNum; // 轮转外组，避免所有组同时压同一个外组
         const uint32_t peer = fg * AG_SYM_GROUP_SIZE + myJ;
-        PullRange(
+        PullRangeLarge(
             reinterpret_cast<uint64_t>(GetGmSymIn(peer)) + symLoopInOffset_,
             output_ + static_cast<uint64_t>(peer) * stride, count);
         for (uint32_t pj = 1U; pj < AG_SYM_GROUP_SIZE; ++pj) {
@@ -385,7 +401,7 @@ public:
         const uint32_t fg = (myGroup + 1U + gi) % groupNum;
         const uint32_t slot = fg * AG_SYM_GROUP_SIZE + pj;
         WaitFlag(rank_, HierFlagIdx(peer, gi, groupNum), curTag_); // 等对端 switch 核把该外组片写入其 output
-        PullRange(
+        PullRangeLarge(
             reinterpret_cast<uint64_t>(GetGmSymOut(peer)) + symLoopOutOffset_ + static_cast<uint64_t>(slot) * stride,
             output_ + static_cast<uint64_t>(slot) * stride, count);
     }
@@ -394,7 +410,7 @@ public:
     {
         uint32_t rankMultiple = 2;
         curTag_ = (static_cast<uint32_t>(tag_) << AIV_TAG_MOVE_RIGHT_BITS) | (sliceId & LOW_16_BITS);
-        // 两侧对称窗口都可用时直接读对端 user input（免 staging、免 flag 中转），大档/小档均不限制核数。
+        // 免 staging、免 flag 中转；小档不限核数，大档按 SymCoreCount 受 AG_SYM_CORE_CAP 约束。
         const bool smallData = (count * sizeof(T) <= DATA_LIMIT);
         if (symInEnable_ == 1 && symOutEnable_ == 1) {
             // rankSize >= 16 且为组大小整数倍、一槽一核（核数 >= rankSize）才分层，否则退扁平直读
@@ -426,7 +442,7 @@ public:
                 Run(count, stride);
             }
         } else {
-            // 核数小于ranksize
+            // 小数据量或核数不足 2*rankSize：一核多 rank 回退
             RunCtrlCore(count, stride);
         }
     }
@@ -434,7 +450,7 @@ public:
     __aicore__ inline void RunCtrlCore(uint64_t count, uint64_t stride)
     {
         int32_t curNumBlocks = numBlocks_;
-        // 核数小于ranksize
+        // 核数超过 rankSize 时收敛，多余核只参与 SyncAll
         if (curNumBlocks > rankSize_) {
             curNumBlocks = rankSize_;
         }
@@ -501,15 +517,14 @@ __aicore__ inline void AivAllGatherV2Mesh1D(KERNEL_ARGS_DEF)
         op.BarrierForFirstOP();
     }
     const bool symEntrySync = op.NeedSymEntrySync(len);
-    // sliceId 是本算子内的轮次序号，1 即首轮：首轮已确认全 rank 输入就绪，
-    // 后续轮次读同一份输入的其他区段，由上一轮出口 BarrierAll 收口即可。
-    const bool needEntrySync = symEntrySync && (sliceId == 1);
+    const bool needEntrySync = symEntrySync && (sliceId == 1) && (op.tag_ != 1);
     if (needEntrySync) {
-        op.BarrierAll(0); // 直读对端 input 前确认各 rank 本轮输入已提交
-        SyncAll<true>();  // BarrierAll 只确认本核负责的 rank 子集，须补核间同步
+        op.BarrierAll(0);
+        SyncAll<true>();
     }
+    const bool symPath = (op.symInEnable_ == 1) && (op.symOutEnable_ == 1);
     op.Process(len, sliceId, outputSliceStride);
-    if (!pingpong) {
+    if (symEntrySync || (!symPath && !pingpong)) {
         op.BarrierAll(needEntrySync ? 1U : 0U);
     } else {
         op.SyncBeforeTail();

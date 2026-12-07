@@ -261,18 +261,14 @@ struct AivOpCacheArgs {
     }
 };
 
-// 对称内存签名：窗口句柄与算子内 buffer 偏移，决定对端 VA 数组的内容
+// 对称内存签名：只含两侧窗口句柄。设备表存的是「对端窗口基址」，内容只由窗口决定；
+// 算子内 buffer 偏移由 kernel 用 (本次 buffer 地址 - 本 rank 表项) 自补，故同一窗口下换切片/offset
+// 无需重填设备表（重填是一次固定开销的同步 H2D）。
 struct AivSymSign {
     u64 inWin = 0;
     u64 outWin = 0;
-    u64 inOffset = 0;
-    u64 outOffset = 0;
 
-    bool operator==(const AivSymSign& other) const
-    {
-        return inWin == other.inWin && outWin == other.outWin && inOffset == other.inOffset
-               && outOffset == other.outOffset;
-    }
+    bool operator==(const AivSymSign& other) const { return inWin == other.inWin && outWin == other.outWin; }
 };
 
 struct AivCacheCtxHeader {

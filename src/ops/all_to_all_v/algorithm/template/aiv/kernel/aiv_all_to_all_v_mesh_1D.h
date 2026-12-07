@@ -14,6 +14,12 @@ using namespace AscendC;
 
 template <typename T, typename ExtraArgsT>
 class AivAlltoAllVMesh1D : public AivCommBase {
+    static constexpr uint64_t A2AV_PIPE_CHUNK_BYTES = 128 * 1024;
+    static constexpr uint64_t A2AV_PIPE_CHUNK_ELEMS = A2AV_PIPE_CHUNK_BYTES / sizeof(T);
+    // 每个 ping/pong 半区 4MB，chunk flag 从半区 +1MB 起，可用 3MB；k*coreCount_ 不得超过该槽位数，
+    // 否则会踩到 BASE_FLAG 起 BarrierAll 的标记区
+    static constexpr uint64_t A2AV_CHUNK_FLAG_SLOTS = (FLAG2_OFFSET - 2 * FLAG1_OFFSET) / FLAG_SIZE;
+
 public:
     __aicore__ inline AivAlltoAllVMesh1D() {}
 
@@ -62,38 +68,55 @@ public:
         recvOutputOffset_ = output_ + (recvDisplThisLoop + innerDispls) * sizeof(T);
     }
 
-    __aicore__ inline void Producer(uint64_t loop)
+    __aicore__ inline uint64_t ChunkSlot(uint64_t k, uint64_t gridIdx)
     {
-        if (sendCurCount_ == 0) {
-            return;
-        }
-        uint64_t flag_offset = blockIdx_;
-        uint32_t tagTemp = loop;
-        if (loop == 0) {
-            tagTemp = curTag_;
-        }
-        WaitFlag(rank_, flag_offset, tagTemp);
-
-        CpGM2GM((__gm__ T*)sendOutputOffset_, (__gm__ T*)sendInputOffset_, sendCurCount_);
-        PipeBarrier<PIPE_ALL>();
-
-        flag_offset = rank_ * coreNumPerRank_ + coreIndex_ + coreCount_;
-        Record(targetRank_, flag_offset, loop);
+        return (FLAG1_OFFSET / FLAG_SIZE) + k * coreCount_ + gridIdx;
     }
 
-    __aicore__ inline void Consumer(uint64_t loop)
+    // chunk 数据就绪标记值：loop 0 用本 op 唯一的 curTag_，之后逐轮在 curTag_ 与 0 之间交替。
+    // 标记写入后不复位，交替可保证同一位置上一轮残留值与本轮必不相同，避免本轮误判上一轮标记。
+    __aicore__ inline int32_t ChunkTag(uint64_t loop) const
     {
-        if (recvCurCount_ == 0) {
+        return (loop % 2 == 0) ? static_cast<int32_t>(curTag_) : 0;
+    }
+
+    __aicore__ inline void ProduceChunk(uint64_t loop, uint64_t k, uint64_t kMaxSend, uint64_t chunkElems)
+    {
+        if (sendCurCount_ == 0 || k >= kMaxSend) {
             return;
         }
-        uint64_t flag_offset = blockIdx_ + coreCount_;
-        WaitFlag(rank_, flag_offset, loop);
+        uint64_t off = k * chunkElems;
+        uint64_t cnt = (sendCurCount_ - off > chunkElems) ? chunkElems : (sendCurCount_ - off);
+        AIV_CP_GM2GM_HINT(
+            (__gm__ T*)(sendOutputOffset_ + off * sizeof(T)), (__gm__ T*)(sendInputOffset_ + off * sizeof(T)), cnt,
+            AIV_STAGE_STORE_L2_HINT);
+        PipeBarrier<PIPE_ALL>();
+        Record(targetRank_, ChunkSlot(k, rank_ * coreNumPerRank_ + coreIndex_), ChunkTag(loop));
+    }
 
-        CpGM2GM((__gm__ T*)recvOutputOffset_, (__gm__ T*)recvInputOffset_, recvCurCount_);
-        PipeBarrier<PIPE_ALL>(); // 核内自己的同步
+    __aicore__ inline void ConsumeChunk(uint64_t loop, uint64_t k, uint64_t kMaxRecv, uint64_t chunkElems)
+    {
+        if (recvCurCount_ == 0 || k >= kMaxRecv) {
+            return;
+        }
+        // 数据就绪标记落本 rank 的 flag 区（由对端 Record 写入），下标按「源 rank*cpr + 本核序号」编排
+        WaitFlag(rank_, ChunkSlot(k, blockIdx_), ChunkTag(loop));
+        uint64_t off = k * chunkElems;
+        uint64_t cnt = (recvCurCount_ - off > chunkElems) ? chunkElems : (recvCurCount_ - off);
+        AIV_CP_GM2GM_HINT(
+            (__gm__ T*)(recvOutputOffset_ + off * sizeof(T)), (__gm__ T*)(recvInputOffset_ + off * sizeof(T)), cnt,
+            AIV_OUT_STORE_L2_HINT);
+        PipeBarrier<PIPE_ALL>();
+    }
 
-        flag_offset = rank_ * coreNumPerRank_ + coreIndex_;
-        Record(targetRank_, flag_offset, loop + 1);
+    __aicore__ inline void WaitLoopAck(uint64_t loop)
+    {
+        WaitFlag(rank_, blockIdx_, (loop == 0) ? static_cast<uint32_t>(curTag_) : static_cast<uint32_t>(loop));
+    }
+
+    __aicore__ inline void RecordLoopAck(uint64_t loop)
+    {
+        Record(targetRank_, rank_ * coreNumPerRank_ + coreIndex_, loop + 1);
     }
 
     // 控核初始化：一核多 rank 映射 + per-rank 初始握手（参考多核 :117-125 的 2 Record + 1 Wait）
@@ -153,7 +176,8 @@ public:
             uint64_t sendDisplThisLoop = extraArgs.sendDispls[dstRank] + processedDataCount;
             sendInputOffset_ = input_ + sendDisplThisLoop * sizeof(T);
             sendOutputOffset_ = reinterpret_cast<uint64_t>(myGmIn_) + dstRank * cclBufferCountPerRank_ * sizeof(T);
-            CpGM2GM((__gm__ T*)sendOutputOffset_, (__gm__ T*)sendInputOffset_, sendCurCount_);
+            AIV_CP_GM2GM_HINT(
+                (__gm__ T*)sendOutputOffset_, (__gm__ T*)sendInputOffset_, sendCurCount_, AIV_STAGE_STORE_L2_HINT);
             PipeBarrier<PIPE_ALL>();
             Record(dstRank, rank_ + rankSize_, loop); // C 区 [dstRank][rank_+rankSize] = data-ready
         }
@@ -175,7 +199,8 @@ public:
             recvInputOffset_
                 = reinterpret_cast<uint64_t>(GetGmIn(dstRank)) + rank_ * cclBufferCountPerRank_ * sizeof(T);
             recvOutputOffset_ = output_ + recvDisplThisLoop * sizeof(T);
-            CpGM2GM((__gm__ T*)recvOutputOffset_, (__gm__ T*)recvInputOffset_, recvCurCount_);
+            AIV_CP_GM2GM_HINT(
+                (__gm__ T*)recvOutputOffset_, (__gm__ T*)recvInputOffset_, recvCurCount_, AIV_OUT_STORE_L2_HINT);
             PipeBarrier<PIPE_ALL>();
             Record(dstRank, rank_, loop + 1); // P 区 [dstRank][rank_] = ack
         }
@@ -237,17 +262,8 @@ public:
             innerDisplsForCcl_ = coreIndex_ * dataPerCore + remainder;
         }
 
-        // 前面 coreCount_ 个位置给 Producer，后面 coreCount_ 个位置给 Consumer
-        // 初始化的时候，先给对端一个flag
-        uint64_t flag_offset = rank_ * coreNumPerRank_ + coreIndex_ + coreCount_;
-        Record(targetRank_, flag_offset, curTag_);
-
-        // 然后wait到Consumer位置的flag之后，写个flag 到对端Producer的位置，后续正常循环
-        flag_offset = blockIdx_ + coreCount_;
-        WaitFlag(rank_, flag_offset, curTag_);
-
-        flag_offset = rank_ * coreNumPerRank_ + coreIndex_;
-        Record(targetRank_, flag_offset, curTag_);
+        // loop ack区的初始化
+        Record(targetRank_, rank_ * coreNumPerRank_ + coreIndex_, curTag_);
 
         uint64_t maxSendOrRecvDataCount = 0;
         uint64_t loopTimes = 0;
@@ -258,9 +274,31 @@ public:
             uint64_t currDataCount
                 = (loop == loopTimes - 1) ? maxSendOrRecvDataCount - processedDataCount : cclBufferCountPerRank_;
             InitCoreInfo(extraArgs, processedDataCount, currDataCount);
-            Producer(loop); // 写数据
-            Consumer(loop); // 读数据
-            SyncAll<true>();
+            // chunk flag 按 k*coreCount_ 编址，槽位数受 ping/pong 半区容量限制；数据量大时放大 chunk，
+            // 保证 kMax ≤ A2AV_CHUNK_FLAG_SLOTS/coreCount_。pair 两侧的 send/recv 计数相同，chunk 必然一致
+            uint64_t chunkElems = A2AV_PIPE_CHUNK_ELEMS;
+            const uint64_t maxChunks = A2AV_CHUNK_FLAG_SLOTS / coreCount_;
+            const uint64_t maxCurCount = (sendCurCount_ > recvCurCount_) ? sendCurCount_ : recvCurCount_;
+            if (maxCurCount > maxChunks * chunkElems) {
+                chunkElems = (maxCurCount + maxChunks - 1) / maxChunks;
+            }
+            uint64_t kMaxSend = (sendCurCount_ + chunkElems - 1) / chunkElems;
+            uint64_t kMaxRecv = (recvCurCount_ + chunkElems - 1) / chunkElems;
+            uint64_t kMax = (kMaxSend > kMaxRecv) ? kMaxSend : kMaxRecv;
+            // 各 rank 的 loopTimes 由本 rank counts 的 max 决定，可能不一致；空闲 pair 若仍无条件收发 ack，
+            // 会永远等不到对端在其更少轮次里不存在的 ack。pair 本轮无数据时两侧判定一致（我的 send ↔ 对端 recv、
+            // 我的 recv ↔ 对端 send），且 counts 单调不增，跳过不会破坏后续轮次的 ack 顺序
+            const bool pairActive = (sendCurCount_ > 0 || recvCurCount_ > 0);
+            if (pairActive) {
+                WaitLoopAck(loop);
+            }
+            for (uint64_t k = 0; k < kMax; ++k) {
+                ProduceChunk(loop, k, kMaxSend, chunkElems);
+                ConsumeChunk(loop, k, kMaxRecv, chunkElems);
+            }
+            if (pairActive) {
+                RecordLoopAck(loop);
+            }
             processedDataCount += currDataCount;
         }
     }

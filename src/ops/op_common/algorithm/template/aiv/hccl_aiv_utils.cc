@@ -1171,6 +1171,7 @@ HcclResult EvictAivCacheIfNeeded(HcclComm comm, AivCacheIndexCtx* indexCtx)
 }
 
 // 设备侧对端 VA 数组只在写表时变化，按 commInfo 记录最近一次写入的签名。
+// 表内容只由窗口决定（存窗口基址，偏移由 kernel 自补），故签名只需窗口句柄，同一窗口下换切片/offset 不重填。
 // 记录缺失（如超限清理）只会多写一次表，因此无需随通信域销毁回收；指针复用后由资源申请时的强制填表刷新。
 static constexpr size_t AIV_SYM_PEER_TABLE_MAX_ENTRY = 1024;
 static std::mutex g_aivSymPeerTableMutex;

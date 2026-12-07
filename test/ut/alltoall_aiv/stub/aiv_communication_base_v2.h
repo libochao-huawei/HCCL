@@ -85,6 +85,25 @@ public:
             {EventKind::COPY, reinterpret_cast<uint64_t>(destination), reinterpret_cast<uint64_t>(source),
              count * sizeof(T)});
     }
+    // 带 L2 写策略的拷贝：策略只影响 cache 行为，UT 按普通拷贝记录
+    template <typename T>
+    void CpGM2GMHint(T* destination, T* source, uint64_t count, uint8_t)
+    {
+        using namespace alltoall_aiv_test;
+        currentTrace->events.push_back(
+            {EventKind::COPY, reinterpret_cast<uint64_t>(destination), reinterpret_cast<uint64_t>(source),
+             count * sizeof(T)});
+    }
+    struct InOutQue {
+        template <typename T>
+        AscendC::LocalTensor<T> AllocTensor()
+        {
+            return AscendC::LocalTensor<T>();
+        }
+        template <typename T>
+        void FreeTensor(AscendC::LocalTensor<T>&)
+        {}
+    };
     void Record(uint32_t target, uint64_t slot, int32_t tag)
     {
         alltoall_aiv_test::currentTrace->events.push_back(
@@ -98,7 +117,7 @@ public:
     bool IsFirstOP(uint32_t) { return true; }
     bool IsIdleCore() const { return blockIdx_ >= numBlocks_; }
     void BarrierForFirstOP() { ++alltoall_aiv_test::currentTrace->firstBarriers; }
-    void BarrierAll() { ++alltoall_aiv_test::currentTrace->endBarriers; }
+    void BarrierAll(uint32_t = 0) { ++alltoall_aiv_test::currentTrace->endBarriers; }
     void HeadCounter()
     {
         if (stuckEnabled_ && blockIdx_ == 0) {
@@ -131,6 +150,7 @@ public:
     uint32_t tag_ = 1;
     uint32_t curTag_ = 0;
     GM_ADDR myGmIn_ = nullptr;
+    InOutQue inOutQue;
     uint32_t symInEnable_ = 0;
     uint32_t symOutEnable_ = 0;
 };
