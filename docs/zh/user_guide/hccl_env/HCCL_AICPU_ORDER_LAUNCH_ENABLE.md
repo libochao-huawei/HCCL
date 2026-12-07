@@ -28,6 +28,7 @@ export HCCL_AICPU_ORDER_LAUNCH_ENABLE=0
 - 进程级环境变量，在通信域初始化时解析并缓存，进程内所有通信域共享同一取值，修改后需重启进程生效。
 - 开关由HCOMM通信域管理侧解析，HCCL侧经HcclConfigGetInfo查询项`HCCL_CONFIG_TYPE_AICPU_ORDER_LAUNCH_ENABLE`（uint32_t，1=开启/0=关闭）消费，详见HCOMM的[HcclConfigGetInfo](https://gitcode.com/cann/hcomm/blob/master/docs/zh/api_ref/comm_mgr_c/HcclConfigGetInfo.md)接口说明。
 - 图模式（Ascend IR）Prepare阶段的展开线程覆盖不受该开关影响（属任务下发载体，非保序同步链）。
+- AI CPU控核（按预留核数限制集合通信算子并发占核，超限算子排队等待）依赖按序下发的保序链路。关闭本开关后控核不生效，图模式（Ascend IR）或图捕获（aclgraph）场景下若并发图数量超过AI CPU上限，仍可能因AI CPU核被占满导致通信阻塞，参见[HCCL_OP_EXPANSION_MODE](HCCL_OP_EXPANSION_MODE.md)的相关说明。此外，控核查询接口不可用或取值异常时控核会自动降级为不控核（行为同关闭），降级时会打印一次性WARNING日志，可通过日志关键字`core control symbols are nullptr`或`invalid cpu cnt`排查。
 
 ## 产品支持情况
 

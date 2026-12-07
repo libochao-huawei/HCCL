@@ -14,7 +14,7 @@
     **注意**：
 
     - "AI_CPU"配置将在后续版本废弃，使用“AICPU_TS”代替。当前版本中，“AICPU_TS”配置的功能与“AI_CPU”完全一致。
-    - 图模式（Ascend IR）或者图捕获（aclgraph）场景，当通信算法采用AI CPU模式时，单卡上的并发图数量不能超过系统为集合通信预留的AI CPU上限（该上限默认为6，但实际可用量可能因其他业务占用而减少），否则可能会因AI CPU核被占满而导致通信阻塞。
+    - 图模式（Ascend IR）或者图捕获（aclgraph）场景，当通信算法采用AI CPU模式时，若单卡上的并发图数量超过系统为集合通信预留的AI CPU上限（该上限默认为6，但实际可用量可能因其他业务占用而减少）：在AI CPU按序下发（[HCCL_AICPU_ORDER_LAUNCH_ENABLE](HCCL_AICPU_ORDER_LAUNCH_ENABLE.md)默认开启）且控核查询接口可用、取值合法时，后触发的图会排队等待前序通信算子执行完成，表现为通信性能下降；关闭按序下发，或控核因接口不可用/取值异常而自动降级时，仍可能因AI CPU核被占满导致通信阻塞。此外，若AI CPU核被其他非HCCL业务（如Tiling算子）长期占用导致HCCL可获取的核数不足，同样可能出现通信长时间等待。降级发生时会打印一次性WARNING日志（关键字`core control symbols are nullptr`或`invalid cpu cnt`），可用于排查控核是否生效。
 
   - **AICPU_TS（默认值）**：代表通信算子在AI CPU展开，使用STARS调度器调度运行。
 
@@ -22,7 +22,7 @@
 
     **注意**：
 
-    图模式（Ascend IR）或者图捕获（aclgraph）场景，当通信算法采用AI CPU模式时，单卡上的并发图数量不能超过系统为集合通信预留的AI CPU上限（该上限默认为6，但实际可用量可能因其他业务占用而减少），否则可能会因AI CPU核被占满而导致通信阻塞。
+    图模式（Ascend IR）或者图捕获（aclgraph）场景，当通信算法采用AI CPU模式时，若单卡上的并发图数量超过系统为集合通信预留的AI CPU上限（该上限默认为6，但实际可用量可能因其他业务占用而减少）：在AI CPU按序下发（[HCCL_AICPU_ORDER_LAUNCH_ENABLE](HCCL_AICPU_ORDER_LAUNCH_ENABLE.md)默认开启）且控核查询接口可用、取值合法时，后触发的图会排队等待前序通信算子执行完成，表现为通信性能下降；关闭按序下发，或控核因接口不可用/取值异常而自动降级时，仍可能因AI CPU核被占满导致通信阻塞。此外，若AI CPU核被其他非HCCL业务（如Tiling算子）长期占用导致HCCL可获取的核数不足，同样可能出现通信长时间等待。降级发生时会打印一次性WARNING日志（关键字`core control symbols are nullptr`或`invalid cpu cnt`），可用于排查控核是否生效。
 
   - **AICPU_CacheDisable**：关闭HCCL算子的AI CPU cache特性。
 
