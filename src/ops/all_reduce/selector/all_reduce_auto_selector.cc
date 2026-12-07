@@ -759,19 +759,27 @@ SelectorStatus AllReduceAutoSelector::SelectNdaAlgo(
 {
     (void)configAlgMap;
     u64 dataSize = opParam.DataDes.count * DATATYPE_SIZE_TABLE[opParam.DataDes.dataType];
+    // dataSize 为单 rank 数据量, 除以 rankSize 后与固定门槛比较, 等价于 pipeline 切换门槛随 rankSize 线性放大
+    u64 scaledDataSize;
+    if (topoInfo->userRankSize == 0) {
+        HCCL_WARNING("[AllReduceAutoSelector] the selector userRankSize not set");
+        scaledDataSize = dataSize;
+    } else {
+        scaledDataSize = dataSize / topoInfo->userRankSize;
+    }
 
     HCCL_INFO(
         "[AllReduceAutoSelector] SelectNdaAlgo topoLevelNums[%u], deviceNumPerModule[%u], level0Topo[%u], "
-        "level0PcieMix[%d], dataSize[%llu], pipelineMinDataSize[%llu]",
+        "level0PcieMix[%d], dataSize[%llu], userRankSize[%u], scaledDataSize[%llu], pipelineMinDataSize[%llu]",
         topoInfo->topoLevelNums, topoInfo->deviceNumPerModule, static_cast<u32>(topoInfo->level0Topo),
-        topoInfo->level0PcieMix, dataSize, AR_NDA_PIPELINE_MIN_DATA_SIZE);
+        topoInfo->level0PcieMix, dataSize, topoInfo->userRankSize, scaledDataSize, AR_NDA_PIPELINE_MIN_DATA_SIZE);
     if (topoInfo->topoLevelNums > 1) {
         if ((topoInfo->deviceNumPerModule == 1) || (topoInfo->level0Topo == Level0Shape::MESH_1D)) {
             selectAlgName = "DpuAllReduceSequenceMeshNHRNDA";
             HCCL_INFO("[AllReduceAutoSelector] Using algo DpuAllReduceSequenceMeshNHRNDA, branch[1dev-or-mesh1d]");
             return SelectorStatus::MATCH;
         } else if (topoInfo->level0Topo == Level0Shape::MESH_1D_CLOS) {
-            if (!topoInfo->level0PcieMix && dataSize > AR_NDA_PIPELINE_MIN_DATA_SIZE
+            if (!topoInfo->level0PcieMix && scaledDataSize > AR_NDA_PIPELINE_MIN_DATA_SIZE
                 && !IsDataTypeOrReduceTypeSpecial(opParam)) {
                 selectAlgName = "DpuAllReducePipeLineMeshNHRNHRNDA";
                 HCCL_INFO(

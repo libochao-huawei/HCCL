@@ -557,7 +557,15 @@ SelectorStatus ReduceAutoSelector::SelectNdaAlgo(
         "[ReduceNda] hccl algo op config: config opType:%d, level0:%u, level1:%u, level2:%u, level3:%u", opParam.opType,
         algos[0], algos[1], algos[2], algos[3]);
     const u64 dataSize = opParam.DataDes.count * DATATYPE_SIZE_TABLE[opParam.DataDes.dataType];
-    // 判断条件与SelectDPUAlgo保持一致(仅去除数据量切换), 选择的算法替换为NDA对应版本:
+    // dataSize 为单 rank 数据量, 除以 rankSize 后与固定门槛比较, 等价于 pipeline 切换门槛随 rankSize 线性放大
+    u64 scaledDataSize;
+    if (topoInfo->userRankSize == 0) {
+        // userRankSize 未设置时无法缩放, 退化为 dataSize 直接与门槛比较, 即固定 4MB
+        HCCL_WARNING("[ReduceAutoSelector] the selector userRankSize not set");
+        scaledDataSize = dataSize;
+    } else {
+        scaledDataSize = dataSize / topoInfo->userRankSize;
+    }
     // DpuReduceSequenceMeshNHR -> DpuReduceSequenceMeshNHRNDA(Intra/Inter四级流水),
     // DpuReducePipeLineMeshNHRNHR -> DpuReducePipeLineMeshNHRNHRNDA(三级流水)
     // pipeline 不支持 64bit 数据类型与 PROD 归约, 与 SelectDPUAlgo 一致回退到 NDA 序列算法。
@@ -567,10 +575,12 @@ SelectorStatus ReduceAutoSelector::SelectNdaAlgo(
             HCCL_INFO("[ReduceNda] selectAlgName is DpuReduceSequenceMeshNHRNDA");
             return SelectorStatus::MATCH;
         } else if (topoInfo->level0Topo == Level0Shape::MESH_1D_CLOS) {
-            if (!topoInfo->level0PcieMix && dataSize > REDUCE_NDA_PIPELINE_MIN_DATA_SIZE
+            if (!topoInfo->level0PcieMix && scaledDataSize > REDUCE_NDA_PIPELINE_MIN_DATA_SIZE
                 && !IsDataTypeOrReduceTypeSpecial(opParam)) {
                 selectAlgName = "DpuReducePipeLineMeshNHRNHRNDA";
-                HCCL_INFO("[ReduceNda] selectAlgName is %s, dataSize[%llu]", selectAlgName.c_str(), dataSize);
+                HCCL_INFO(
+                    "[ReduceNda] selectAlgName is %s, dataSize[%llu], userRankSize[%u], scaledDataSize[%llu]",
+                    selectAlgName.c_str(), dataSize, topoInfo->userRankSize, scaledDataSize);
                 return SelectorStatus::MATCH;
             } else {
                 selectAlgName = "DpuReduceSequenceMeshNHRNDA";

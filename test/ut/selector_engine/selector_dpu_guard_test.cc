@@ -154,7 +154,7 @@ TEST(AllReduceNdaPipelineGuardTest, SpecialInputsFallBackToSequenceAlgo)
     EXPECT_EQ(prodAlg, "DpuAllReduceSequenceMeshNHRNDA");
 }
 
-TEST(AllReduceNdaPipelineGuardTest, NonSpecialInputSelectsPipelineAlgo)
+TEST(AllReduceNdaPipelineGuardTest, ScaledDataSizeBelowThresholdSelectsSequenceAlgo)
 {
     // given
     TopoInfoWithNetLayerDetails topo = MakeTwoLevelMeshClosNoPcieTopo();
@@ -168,7 +168,63 @@ TEST(AllReduceNdaPipelineGuardTest, NonSpecialInputSelectsPipelineAlgo)
 
     // then
     EXPECT_EQ(ret, SelectorStatus::MATCH);
+    EXPECT_EQ(algName, "DpuAllReduceSequenceMeshNHRNDA");
+}
+
+TEST(AllReduceNdaPipelineGuardTest, NonSpecialInputSelectsPipelineAlgo)
+{
+    // given
+    TopoInfoWithNetLayerDetails topo = MakeTwoLevelMeshClosNoPcieTopo();
+    OpParam param = MakeNormalInputParam(HcclCMDType::HCCL_CMD_ALLREDUCE);
+    param.DataDes.count = 64 * 1024 * 1024; // FP16 单 rank 128MB, 16 rank 下 8MB, 超过 4MB 门槛
+    AllReduceAutoSelector selector;
+    AutoSelectorBase& selectorBase = selector;
+
+    // when
+    std::string algName;
+    SelectorStatus ret = selectorBase.SelectNdaAlgo(&topo, param, {}, algName);
+
+    // then
+    EXPECT_EQ(ret, SelectorStatus::MATCH);
     EXPECT_EQ(algName, "DpuAllReducePipeLineMeshNHRNHRNDA");
+}
+
+// userRankSize 为 0 时不做缩放, dataSize 直接与固定 4MB 门槛比较
+TEST(AllReduceNdaPipelineGuardTest, RankSizeZeroAboveThresholdSelectsPipelineAlgo)
+{
+    // given: 同一份 8MB 数据在 16 rank 下回退序列算法, rankSize 为 0 时应直接超过 4MB 门槛
+    TopoInfoWithNetLayerDetails topo = MakeTwoLevelMeshClosNoPcieTopo();
+    topo.userRankSize = 0;
+    OpParam param = MakeNormalInputParam(HcclCMDType::HCCL_CMD_ALLREDUCE);
+    AllReduceAutoSelector selector;
+    AutoSelectorBase& selectorBase = selector;
+
+    // when
+    std::string algName;
+    SelectorStatus ret = selectorBase.SelectNdaAlgo(&topo, param, {}, algName);
+
+    // then
+    EXPECT_EQ(ret, SelectorStatus::MATCH);
+    EXPECT_EQ(algName, "DpuAllReducePipeLineMeshNHRNHRNDA");
+}
+
+TEST(AllReduceNdaPipelineGuardTest, RankSizeZeroAtThresholdSelectsSequenceAlgo)
+{
+    // given: FP16 恰好 4MB, 等于门槛, 判断为严格大于, 不触发 pipeline
+    TopoInfoWithNetLayerDetails topo = MakeTwoLevelMeshClosNoPcieTopo();
+    topo.userRankSize = 0;
+    OpParam param = MakeNormalInputParam(HcclCMDType::HCCL_CMD_ALLREDUCE);
+    param.DataDes.count = 2 * 1024 * 1024;
+    AllReduceAutoSelector selector;
+    AutoSelectorBase& selectorBase = selector;
+
+    // when
+    std::string algName;
+    SelectorStatus ret = selectorBase.SelectNdaAlgo(&topo, param, {}, algName);
+
+    // then
+    EXPECT_EQ(ret, SelectorStatus::MATCH);
+    EXPECT_EQ(algName, "DpuAllReduceSequenceMeshNHRNDA");
 }
 
 // ---------- 守护点 3: Reduce SelectDPUAlgo ----------
@@ -488,7 +544,9 @@ TEST(ReduceNdaPipelineGuardTest, SpecialInputsFallBackToSequenceAlgo)
     EXPECT_EQ(prodAlg, "DpuReduceSequenceMeshNHRNDA");
 }
 
-TEST(ReduceNdaPipelineGuardTest, NonSpecialInputSelectsPipelineAlgo)
+// Reduce NDA pipeline 门槛随 rankSize 自适应(单 rank 数据量 / rankSize 后比较 4MB 门槛):
+// 单 rank 8MB 超过固定 4MB, 但 16 rank 下 512KB 未超过门槛(等价于单 rank 64MB), 回退序列算法
+TEST(ReduceNdaPipelineGuardTest, ScaledDataSizeBelowThresholdSelectsSequenceAlgo)
 {
     // given
     TopoInfoWithNetLayerDetails topo = MakeTwoLevelMeshClosNoPcieTopo();
@@ -502,7 +560,63 @@ TEST(ReduceNdaPipelineGuardTest, NonSpecialInputSelectsPipelineAlgo)
 
     // then
     EXPECT_EQ(ret, SelectorStatus::MATCH);
+    EXPECT_EQ(algName, "DpuReduceSequenceMeshNHRNDA");
+}
+
+TEST(ReduceNdaPipelineGuardTest, NonSpecialInputSelectsPipelineAlgo)
+{
+    // given
+    TopoInfoWithNetLayerDetails topo = MakeTwoLevelMeshClosNoPcieTopo();
+    OpParam param = MakeNormalInputParam(HcclCMDType::HCCL_CMD_REDUCE);
+    param.DataDes.count = 64 * 1024 * 1024; // FP16 单 rank 128MB, 16 rank 下 8MB, 超过 4MB 门槛
+    ReduceAutoSelector selector;
+    AutoSelectorBase& selectorBase = selector;
+
+    // when
+    std::string algName;
+    SelectorStatus ret = selectorBase.SelectNdaAlgo(&topo, param, {}, algName);
+
+    // then
+    EXPECT_EQ(ret, SelectorStatus::MATCH);
     EXPECT_EQ(algName, "DpuReducePipeLineMeshNHRNHRNDA");
+}
+
+// userRankSize 为 0 时不做缩放, dataSize 直接与固定 4MB 门槛比较
+TEST(ReduceNdaPipelineGuardTest, RankSizeZeroAboveThresholdSelectsPipelineAlgo)
+{
+    // given: 同一份 8MB 数据在 16 rank 下回退序列算法, rankSize 为 0 时应直接超过 4MB 门槛
+    TopoInfoWithNetLayerDetails topo = MakeTwoLevelMeshClosNoPcieTopo();
+    topo.userRankSize = 0;
+    OpParam param = MakeNormalInputParam(HcclCMDType::HCCL_CMD_REDUCE);
+    ReduceAutoSelector selector;
+    AutoSelectorBase& selectorBase = selector;
+
+    // when
+    std::string algName;
+    SelectorStatus ret = selectorBase.SelectNdaAlgo(&topo, param, {}, algName);
+
+    // then
+    EXPECT_EQ(ret, SelectorStatus::MATCH);
+    EXPECT_EQ(algName, "DpuReducePipeLineMeshNHRNHRNDA");
+}
+
+TEST(ReduceNdaPipelineGuardTest, RankSizeZeroAtThresholdSelectsSequenceAlgo)
+{
+    // given: FP16 恰好 4MB, 等于门槛, 判断为严格大于, 不触发 pipeline
+    TopoInfoWithNetLayerDetails topo = MakeTwoLevelMeshClosNoPcieTopo();
+    topo.userRankSize = 0;
+    OpParam param = MakeNormalInputParam(HcclCMDType::HCCL_CMD_REDUCE);
+    param.DataDes.count = 2 * 1024 * 1024;
+    ReduceAutoSelector selector;
+    AutoSelectorBase& selectorBase = selector;
+
+    // when
+    std::string algName;
+    SelectorStatus ret = selectorBase.SelectNdaAlgo(&topo, param, {}, algName);
+
+    // then
+    EXPECT_EQ(ret, SelectorStatus::MATCH);
+    EXPECT_EQ(algName, "DpuReduceSequenceMeshNHRNDA");
 }
 
 // ---------- hostDPUOnly 路径: 选路结果直接生效, 不经 costTable 属性过滤 ----------
