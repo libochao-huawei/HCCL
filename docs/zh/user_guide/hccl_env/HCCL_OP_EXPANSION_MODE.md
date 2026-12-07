@@ -26,15 +26,15 @@
 
   - **AICPU_CacheDisable**：关闭HCCL算子的AI CPU cache特性。
 
-    **警告**：`AICPU_CacheDisable`配置项在CANN 9.3.0版本标记为废弃，将在2028年3月30日之后发布的版本中删除。请改用`HCOMM_AICPU_TASK_CACHE_ENABLE=0`关闭cache。
+    **警告**：`AICPU_CacheDisable`配置项在CANN 9.3.0版本标记为废弃，将在2028年3月30日之后发布的版本中删除。仅在设备支持独立缓存开关，且HCOMM为9.3.0正式版及以上并支持该配置项时，才可改用`HCCL_OP_EXPANSION_MODE=AICPU_TS`和`HCCL_AICPU_TASK_CACHE_ENABLE=0`保持AI CPU展开并关闭cache。
 
     AI CPU cache是指当同一个通信算子第二次执行时，HCCL会复用该算子首次执行的结果，从而节省展开开销。开启AI CPU cache特性会有一定的显存开销，因此，在通信数据量频繁变化的服务场景中，建议配置关闭cache机制，以减小显存开销。
 
-    **`AICPU_CacheDisable`与`HCOMM_AICPU_TASK_CACHE_ENABLE`的差异及优先级**：`AICPU_CacheDisable`是本环境变量的配置项，用于选择AI CPU展开并关闭cache；独立环境变量[HCOMM_AICPU_TASK_CACHE_ENABLE](HCOMM_AICPU_TASK_CACHE_ENABLE.md)仅控制cache开关，不改变算子的展开模式。
+    **`AICPU_CacheDisable`与`HCCL_AICPU_TASK_CACHE_ENABLE`的差异及优先级**：`AICPU_CacheDisable`是本环境变量的配置项，用于选择AI CPU展开并关闭cache；独立环境变量[HCCL_AICPU_TASK_CACHE_ENABLE](HCCL_AICPU_TASK_CACHE_ENABLE.md)仅控制cache开关，不改变算子的展开模式。
 
-    显式配置`HCOMM_AICPU_TASK_CACHE_ENABLE`的有效值时，其值优先于本环境变量得出的cache开关结果；未配置时，沿用本环境变量的结果。下表中，`1`也可写为`true`，`0`也可写为`false`：
+    显式配置`HCCL_AICPU_TASK_CACHE_ENABLE`的有效值时，其值优先于本环境变量得出的cache开关结果；未配置时，沿用本环境变量的结果。下表中，`1`也可写为`true`，`0`也可写为`false`：
 
-    | `HCCL_OP_EXPANSION_MODE` | `HCOMM_AICPU_TASK_CACHE_ENABLE` | cache开关 |
+    | `HCCL_OP_EXPANSION_MODE` | `HCCL_AICPU_TASK_CACHE_ENABLE` | cache开关 |
     | --- | --- | --- |
     | `AICPU_TS` | 未配置 | 开启 |
     | `AICPU_TS` | `1` | 开启 |

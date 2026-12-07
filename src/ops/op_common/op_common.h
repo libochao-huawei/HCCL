@@ -210,6 +210,8 @@ HcclResult DecideHcclOpExpansionMode(HcclComm comm, HcclOpExpansionMode& finalMo
 
 HcclResult GetUbMultiChannelNum(HcclComm comm, u32& multiChannelNum);
 
+HcclResult GetAicpuTaskCacheEnable(HcclComm comm, HcclDevType deviceType, bool& enabled);
+
 HcclResult ApplyOpExpansionMode(OpParam& param, HcclOpExpansionMode finalMode);
 
 HcclResult

@@ -9,7 +9,6 @@
  */
 
 #include "alg_env_config.h"
-#include <atomic>
 #include <mutex>
 #include <sstream>
 #include <string>
@@ -238,9 +237,6 @@ HcclResult InitEnvConfig()
             "HCCL_OP_EXPANSION_MODE failed. errNo[%d]",
             HCCL_ERROR_CODE(ret), ret),
         ret);
-
-    // 新开关优先于展开模式中的旧缓存配置，每次初始化均重新解析。
-    CHK_RET(ParseAicpuTaskCacheEnable());
 
     if (g_algEnvConfig.initialized) {
         return HCCL_SUCCESS;
@@ -871,60 +867,10 @@ HcclResult ParseEntryLogEnable()
     return HCCL_SUCCESS;
 }
 
-HcclResult ParseAicpuTaskCacheEnable()
-{
-    // 本解析在InitEnvConfig的initialized检查之前（每次算子调用均重新解析以支持运行中改配），
-    // RUN通道不随日志级别关闭，按值去重打印防止训练循环按算子刷屏；值变化时打印一次。
-    // -2 表示未设置，-1 为初值，二者不等以触发首次打印；切换到已设置值时亦会再次打印。
-    static std::atomic<int32_t> lastLoggedValue{-1};
-
-    auto logNotSet = []() {
-        if (lastLoggedValue.exchange(-2) != -2) {
-            HCCL_RUN_INFO("[HCCL_ENV][ParseAicpuTaskCacheEnable] HCOMM_AICPU_TASK_CACHE_ENABLE is not set");
-        }
-    };
-
-    std::string value = GetEnv("HCOMM_AICPU_TASK_CACHE_ENABLE");
-    if (value == "EmptyString") {
-        logNotSet();
-        return HCCL_SUCCESS; // 未设置或为空时沿用旧开关的解析结果。
-    }
-
-    const auto first = value.find_first_not_of(" \t\n\r\f\v");
-    if (first == std::string::npos) {
-        logNotSet();
-        return HCCL_SUCCESS;
-    }
-    const auto last = value.find_last_not_of(" \t\n\r\f\v");
-    value = value.substr(first, last - first + 1);
-    std::transform(value.begin(), value.end(), value.begin(), [](unsigned char ch) {
-        return static_cast<char>(std::tolower(ch));
-    });
-    if (value == "true" || value == "1") {
-        g_algEnvConfig.aicpuCacheEnable = 1;
-    } else if (value == "false" || value == "0") {
-        g_algEnvConfig.aicpuCacheEnable = 0;
-    } else {
-        HCCL_ERROR(
-            "[HCCL_ENV][ParseAicpuTaskCacheEnable] HCOMM_AICPU_TASK_CACHE_ENABLE [%s] is invalid, expected true, "
-            "false, 1 or 0.",
-            value.c_str());
-        return HCCL_E_PARA;
-    }
-
-    int32_t curValue = static_cast<int32_t>(g_algEnvConfig.aicpuCacheEnable);
-    if (lastLoggedValue.exchange(curValue) != curValue) {
-        HCCL_RUN_INFO(
-            "[HCCL_ENV][ParseAicpuTaskCacheEnable] HCOMM_AICPU_TASK_CACHE_ENABLE set by environment to [%u]",
-            g_algEnvConfig.aicpuCacheEnable);
-    }
-    return HCCL_SUCCESS;
-}
-
 HcclResult ParseOpExpansion()
 {
     // 每次解析前恢复默认开启，避免重复初始化时沿用上次的缓存开关值。
-    // 随后按旧展开模式设置；若配置了 HCOMM_AICPU_TASK_CACHE_ENABLE，则由新开关覆盖。
+    // 随后按旧展开模式设置；独立cache开关由HCOMM解析，并在执行时通过通信域配置查询。
     g_algEnvConfig.aicpuCacheEnable = 1;
     const std::string& opExpansionModeEnv = GetEnv("HCCL_OP_EXPANSION_MODE");
     g_algEnvConfig.aicpuUnfold = false;
@@ -984,7 +930,8 @@ HcclResult ParseOpExpansion()
     } else if (opExpansionModeEnv == "AICPU_CacheDisable") {
         HCCL_WARNING("HCCL_OP_EXPANSION_MODE=AICPU_CacheDisable is deprecated: Deprecated since CANN 9.3.0. "
                      "Will be removed in versions released after 2028/3/30. "
-                     "Use HCCL_OP_EXPANSION_MODE=AICPU_TS and HCOMM_AICPU_TASK_CACHE_ENABLE=0 instead.");
+                     "Only on supported devices with HCOMM 9.3.0 or later supporting the task cache config, "
+                     "use HCCL_OP_EXPANSION_MODE=AICPU_TS and HCCL_AICPU_TASK_CACHE_ENABLE=0 instead.");
         if (deviceType == HcclDevType::DEV_TYPE_910) {
             HCCL_WARNING("910 does not support AICPU unfolding.");
         } else {

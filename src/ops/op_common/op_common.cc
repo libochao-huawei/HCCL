@@ -1206,6 +1206,7 @@ namespace {
         // 预热按字节录制；V类cache key不区分数据类型，正式回放按真实类型换算字节长度和偏移。
         constexpr HcclDataType sendType = HCCL_DATA_TYPE_UINT8;
         std::string commName(param.commName);
+
         bool needWarm = false;
         {
             std::lock_guard<std::mutex> lk(g_warmMutex);
@@ -1315,7 +1316,7 @@ HcclResult HcclExecOp(
     HcclComm comm, OpParam& param, std::unique_ptr<TopoInfoWithNetLayerDetails>& topoInfo, std::string& algName,
     const ResPackGraphMode& resPack)
 {
-    param.aicpuCacheEnable = GetExternalInputHcclAicpuCacheEnable();
+    CHK_RET(GetAicpuTaskCacheEnable(comm, param.deviceType, param.aicpuCacheEnable));
     CHK_RET(LaunchWarmupVOperator(comm, param, algName));
     uint64_t beginTime = HcommGetProfilingSysCycleTime();
     HCCL_INFO("[HcclExecOp]Start to execute HcclExecOp. HcommGetProfilingSysCycleTime[%llu us]", beginTime);
@@ -4916,6 +4917,66 @@ HcclResult GetUbMultiChannelNum(HcclComm comm, u32& multiChannelNum)
         return HCCL_SUCCESS;
     }
     multiChannelNum = cfgNum;
+    return HCCL_SUCCESS;
+}
+
+// AI CPU task cache开关：新开关由HCOMM解析，经通信域配置查询；-1表示未配置，沿用HCCL_OP_EXPANSION_MODE的结果。
+HcclResult GetAicpuTaskCacheEnable(HcclComm comm, HcclDevType deviceType, bool& enabled)
+{
+    enabled = GetExternalInputHcclAicpuCacheEnable();
+    if (!EqualToOrGreaterThan950(deviceType)) {
+        return HCCL_SUCCESS;
+    }
+    int32_t hcommVersion = 0;
+    if (GetHcommVersion(&hcommVersion) != HCCL_SUCCESS) {
+        static std::once_flag versionFailureLog;
+        std::call_once(versionFailureLog, []() {
+            HCCL_WARNING("[GetAicpuTaskCacheEnable] HCOMM version query failed, use legacy task cache setting.");
+        });
+        return HCCL_SUCCESS;
+    }
+    if (hcommVersion < CANN_VERSION(9, 3, 0)) {
+        return HCCL_SUCCESS;
+    }
+    auto& hcommFunction = DlHcommFunction::GetInstance();
+    if (!hcommFunction.dlHcclConfigGetInfo) {
+        static std::once_flag missingSymbolLog;
+        std::call_once(missingSymbolLog, []() {
+            HCCL_INFO("[GetAicpuTaskCacheEnable] HcclConfigGetInfo is not supported, use legacy task cache setting.");
+        });
+        return HCCL_SUCCESS;
+    }
+    int32_t value = -1;
+    HcclResult ret = hcommFunction.dlHcclConfigGetInfo(
+        comm, static_cast<HcclConfigType>(HCCL_CONFIG_TYPE_AICPU_TASK_CACHE_ENABLE), sizeof(value), &value);
+    // Task cache is optional: a failed query must not interrupt the communication operation.
+    if (ret != HCCL_SUCCESS) {
+        static std::once_flag queryFailureLog;
+        std::call_once(queryFailureLog, [ret, enabled]() {
+            HCCL_WARNING(
+                "[GetAicpuTaskCacheEnable] task cache config query failed, ret[%d], "
+                "use legacy task cache setting[%d].",
+                ret, enabled);
+        });
+        return HCCL_SUCCESS;
+    }
+    if (value < -1 || value > 1) {
+        static std::once_flag invalidValueLog;
+        std::call_once(invalidValueLog, [value, enabled]() {
+            HCCL_WARNING(
+                "[GetAicpuTaskCacheEnable] invalid task cache config[%d], use legacy task cache setting[%d].", value,
+                enabled);
+        });
+        return HCCL_SUCCESS;
+    }
+    if (value != -1) {
+        enabled = value != 0;
+        static std::once_flag overrideLog[2]; // One RUN log per explicit value across communicators.
+        std::call_once(overrideLog[value], [comm, value]() {
+            HCCL_RUN_INFO(
+                "[HCCL_ENV] HCCL_AICPU_TASK_CACHE_ENABLE from HCOMM applied: comm[%p], effective[%d].", comm, value);
+        });
+    }
     return HCCL_SUCCESS;
 }
 
