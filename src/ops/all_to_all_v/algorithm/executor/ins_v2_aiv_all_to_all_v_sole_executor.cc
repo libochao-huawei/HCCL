@@ -344,7 +344,7 @@ REGISTER_EXEC_V2(
     AivTempAlltoAllVMesh1D);
 REGISTER_ALG_ATTRS(AivUrmaAllToAllVSoleMesh, topo.maxSupportRankSize = AIV_ALLTOALLV_MAX_RANK_SIZE;
                    topo.supportLevel0Topos = LEVEL0_TOPO_ANY; topo.isSupportLevel0PcieMix = true;
-                   topo.supportDevTypes = {HcclDevType::DEV_TYPE_950};);
+                   topo.supportDevTypes = {HcclDevType::DEV_TYPE_950}; op.isSupportInplace = false;);
 #endif
 #endif
 } // namespace ops_hccl

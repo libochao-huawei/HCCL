@@ -37,13 +37,22 @@ HcclResult AivTempAlltoAllVMesh1D::CalcRes(
     if (topoInfo->level0Topo == Level0Shape::MESH_1D_CLOS && !topoInfo->level0PcieMix) {
         std::vector<HcclChannelDesc> myChannelDescs;
         CHK_RET(CalcChannelRequestMeshClosMultiJetty(comm, param, topoInfo, subCommRanks_, myChannelDescs, true));
-        // AIV直驱URMA建链须为UB_CTP协议(WriteWithNotifyNbi/WriteValueNbi仅UB_CTP支持)
-        CommProtocol expectedProtocol
-            = (param.opExecuteConfig == OpExecuteConfig::AIV_URMA) ? COMM_PROTOCOL_UB_CTP : COMM_PROTOCOL_UB_MEM;
-        for (auto channel : myChannelDescs) {
-            if (channel.channelProtocol == expectedProtocol) {
-                level0Channels.push_back(channel);
-            }
+        if (param.opExecuteConfig == OpExecuteConfig::AIV_URMA) {
+            // URMA 支持 UB_CTP / UBOE / UB_RTP 协议通道，与 GetProtocolByEngine 口径一致
+            AppendChannelsByProtocol(myChannelDescs, COMM_PROTOCOL_UB_CTP, level0Channels);
+            AppendChannelsByProtocol(myChannelDescs, COMM_PROTOCOL_UBOE, level0Channels);
+#if CANN_VERSION_NUM >= CANN_VERSION(9, 2, 0)
+            AppendChannelsByProtocol(myChannelDescs, COMM_PROTOCOL_UB_RTP, level0Channels);
+#endif
+            CHK_PRT_RET(
+                level0Channels.empty(),
+                HCCL_ERROR(
+                    "[AivTempAlltoAllVMesh1D::CalcRes] AIV_URMA got empty level0Channels after protocol "
+                    "filter, total channels[%zu], none match UB_CTP/UBOE/UB_RTP",
+                    myChannelDescs.size()),
+                HCCL_E_NOT_SUPPORT);
+        } else {
+            AppendChannelsByProtocol(myChannelDescs, COMM_PROTOCOL_UB_MEM, level0Channels);
         }
         HCCL_DEBUG("[AivTempAlltoAllVMesh1D::CalcRes] Get Channel Success!");
     } else {
