@@ -360,7 +360,7 @@ HcclResult InsV2AllGatherConcurrentExecutor<AlgTopoMatch, InsAlgTemplate0, InsAl
     dataTypeSize_ = DATATYPE_SIZE_TABLE[param.DataDes.dataType];
     dataSize_ = dataCount_ * dataTypeSize_;
     supportSymmetricMemory_
-        = param.supportSymmetricMemory && std::string(param.algName) == "AicpuAllGatherConcurMeshNHR";
+        = param.supportSymmetricMemory && std::string(param.algName) == "AicpuAllGatherConcurMeshMesh";
     if (supportSymmetricMemory_) {
         inputOffset_ = param.inputOffset;
         outputOffset_ = param.outputOffset;
@@ -645,10 +645,10 @@ HcclResult InsV2AllGatherConcurrentExecutor<AlgTopoMatch, InsAlgTemplate0, InsAl
 
 // 算法注册
 REGISTER_EXECUTOR_BY_TWO_TEMPS(
-    HcclCMDType::HCCL_CMD_ALLGATHER, AicpuAllGatherConcurMeshNHR, InsV2AllGatherConcurrentExecutor,
+    HcclCMDType::HCCL_CMD_ALLGATHER, AicpuAllGatherConcurMeshMesh, InsV2AllGatherConcurrentExecutor,
     TopoMatchConcurrentV2, InsTempAllGatherMesh1D, InsTempAllGatherMesh1D);
 REGISTER_ALG_ATTRS(
-    AicpuAllGatherConcurMeshNHR, topo.maxTopoLevelNum = 1; topo.supportLevel0Topos = LEVEL0_TOPO_MESH_1D_CLOS;
+    AicpuAllGatherConcurMeshMesh, topo.maxTopoLevelNum = 1; topo.supportLevel0Topos = LEVEL0_TOPO_MESH_1D_CLOS;
     // 将两条物理轴的算法属性均设为Mesh。
     a.algoTypes = {AlgoType::MESH, AlgoType::MESH};
     // 禁止输入与输出重叠，保护peer读取期间的input数据。

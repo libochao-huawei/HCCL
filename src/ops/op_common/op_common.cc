@@ -5647,7 +5647,7 @@ static bool IsUbxAicpuTsSymAlg(const OpParam& param, const TopoInfoWithNetLayerD
             // 单级拓扑要求的原因：单个 MESH_1D_CLOS 网络层在 Omni executor 内展开为 Mesh+NHR 两层，
             // 额外网络层会继续展开出 DPU 第三层，不能进入对称内存路径。
             const bool twoLevelMeshNhrOmni = (alg == "AicpuAllGatherPipeLineMeshNHR" && singleLevel);
-            const bool concurrent = (alg == "AicpuAllGatherConcurMeshNHR");
+            const bool concurrent = (alg == "AicpuAllGatherConcurMeshMesh");
             if (!twoLevelMeshNhrOmni && !concurrent) {
                 return false;
             }
