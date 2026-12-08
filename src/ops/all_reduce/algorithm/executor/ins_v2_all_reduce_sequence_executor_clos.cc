@@ -12,11 +12,13 @@
 #include "executor_common_ops.h"
 #include "alg_env_config.h"
 #include "ins_temp_reduce_scatter_nhr.h"
+#include "ins_temp_reduce_scatter_nhr_dpu.h"
 #include "ins_temp_reduce_scatter_mesh_1D_dpu_inter.h"
 #include "ins_temp_all_gather_nhr.h"
 #include "ins_temp_all_gather_nhr_dpu_inter.h"
 #include "alg_attrs_registry.h"
 #include "auto_selector_base.h"
+#include "dpu_inline_reduce_selector.h"
 
 namespace ops_hccl {
 
@@ -440,6 +442,12 @@ InsV2AllReduceSequenceExecutorClos<AlgTopoMatch, InsAlgTemplate0, InsAlgTemplate
             tempAlgParamsStepTwo.buffInfo.inBuffBaseOff = resCtx.cclMem.size / 2;
             tempAlgParamsStepTwo.buffInfo.outBuffBaseOff = resCtx.cclMem.size / 2;
             tempAlgParamsStepTwo.buffInfo.hcclBuffBaseOff = 0;
+            if constexpr (std::is_same_v<InsAlgTemplate1, InsTempReduceScatterNhrDpu>) {
+                // 原地规约：工作区取整块 CCL，CCL-OUT 半区由 hcclBuffBaseOff 承载，
+                // 使本地与对端 remoteCclMem 使用同一基准偏移落点
+                tempAlgParamsStepTwo.buffInfo.hcclBuff = resCtx.cclMem;
+                tempAlgParamsStepTwo.buffInfo.hcclBuffBaseOff = resCtx.cclMem.size / 2;
+            }
             tempAlgParamsStepTwo.sliceSize = 0;
             tempAlgParamsStepTwo.tailSize = 0;
             CHK_RET(SplitData(tempAlgParamsStepTwo.count, rankSizeLevel1_, tempAlgParamsStepTwo));
@@ -460,10 +468,17 @@ InsV2AllReduceSequenceExecutorClos<AlgTopoMatch, InsAlgTemplate0, InsAlgTemplate
 
         // ----------- Step3: AGL2 框间 AllGather (NHR DPU Inter) -----------
         tempAlgParamsStepThree.count = tempAlgParamsStepOne.allRankProcessedDataCount.at(rankIdxLevel0_);
-        if (tempAlgParamsStepTwo.count != 0) {
+        if (tempAlgParamsStepThree.count != 0) {
             tempAlgParamsStepThree.buffInfo.inBuffBaseOff = resCtx.cclMem.size / 2;
             tempAlgParamsStepThree.buffInfo.outBuffBaseOff = resCtx.cclMem.size / 2;
             tempAlgParamsStepThree.buffInfo.hcclBuffBaseOff = 0;
+            if constexpr (std::is_same_v<InsAlgTemplate1, InsTempReduceScatterNhrDpu>) {
+                // 仅 NHRNHR 变体：框间 NhrDpu RS 将结果留在 CCL-OUT，
+                // 框间 AG 需跳过 PRE 相位，直接在 CCL-OUT 上做 NHR 传输
+                tempAlgParamsStepThree.buffInfo.hcclBuff = resCtx.cclMem;
+                tempAlgParamsStepThree.buffInfo.hcclBuffBaseOff = resCtx.cclMem.size / 2;
+                tempAlgParamsStepThree.skipPrePhase = true;
+            }
             tempAlgParamsStepThree.allRankDispls = tempAlgParamsStepTwo.allRankDispls;
             tempAlgParamsStepThree.allRankSliceSize = tempAlgParamsStepTwo.allRankSliceSize;
             tempAlgParamsStepThree.allRankProcessedDataCount = tempAlgParamsStepTwo.allRankProcessedDataCount;
@@ -575,8 +590,35 @@ REGISTER_EXECUTOR_BY_FOUR_TEMPS(
     InsTempReduceScatterMesh1dDpuInter, // T1=RSL2: 框间 Mesh DPU Inter ReduceScatter
     InsTempAllGatherNhrDpuInter,        // T2=AGL2: 框间 NHR DPU Inter AllGather
     InsTempAllGatherNHR);               // T3=AGL0: 框内 Clos NHR AllGather
-REGISTER_ALG_ATTRS(DpuAllReduceSequenceNHRMesh, topo.supportLevel0Topos = LEVEL0_TOPO_CLOS;
-                   topo.minTopoLevelNum = TOPO_LEVEL_NUM_2; topo.maxTopoLevelNum = TOPO_LEVEL_NUM_3;
-                   topo.isHostDpuOnly = true;);
+REGISTER_ALG_ATTRS(
+    DpuAllReduceSequenceNHRMesh, topo.supportLevel0Topos = LEVEL0_TOPO_CLOS; topo.minTopoLevelNum = TOPO_LEVEL_NUM_3;
+    topo.maxTopoLevelNum = TOPO_LEVEL_NUM_3; topo.isHostDpuOnly = true; topo.isSupportLevel1Nhr = true;
+    topo.topoCustomCheck = [](const TopoInfoWithNetLayerDetails* topo) -> bool {
+        return true;
+    };
+    op.opCustomCheck = [](const OpParam& opParam, const TopoInfoWithNetLayerDetails* topo) -> bool {
+        return !CanUseDpuInlineReduce(opParam, topo);
+    };);
+
+REGISTER_EXECUTOR_BY_FOUR_TEMPS(
+    HcclCMDType::HCCL_CMD_ALLREDUCE, DpuAllReduceSequenceNHRNHR, InsV2AllReduceSequenceExecutorClos, TopoMatchTwoLevel,
+    InsTempReduceScatterNHR,     // T0=RSL0: 框内 Clos NHR ReduceScatter
+    InsTempReduceScatterNhrDpu,  // T1=RSL2: 框间 Mesh DPU Inter ReduceScatter
+    InsTempAllGatherNhrDpuInter, // T2=AGL2: 框间 NHR DPU Inter AllGather
+    InsTempAllGatherNHR);        // T3=AGL0: 框内 Clos NHR AllGather
+REGISTER_ALG_ATTRS(
+    DpuAllReduceSequenceNHRNHR, topo.supportLevel0Topos = LEVEL0_TOPO_CLOS; topo.minTopoLevelNum = TOPO_LEVEL_NUM_3;
+    topo.maxTopoLevelNum = TOPO_LEVEL_NUM_3; topo.isHostDpuOnly = true; topo.isSupportLevel1Nhr = true;
+    topo.supportDevTypes = {HcclDevType::DEV_TYPE_950, HcclDevType::DEV_TYPE_960};
+    topo.topoPrecondCheck = [](const TopoInfoWithNetLayerDetails* topo) -> bool {
+        if (!CheckDpuInlineReduceTopo(topo)) {
+            return false;
+        }
+        if (topo->level0Topo != Level0Shape::MESH_1D_CLOS || topo->deviceNumPerModule == 1 || topo->level0PcieMix) {
+            return true;
+        }
+        return topo->Level1Nhr;
+    };
+    op.isSupportProd = false; op.unsupportedDataTypes = UNSUPPORTED_64BIT;);
 
 } // namespace ops_hccl

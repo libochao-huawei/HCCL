@@ -518,7 +518,7 @@ SelectorStatus AllGatherAutoSelector::SelectDPUAlgo(
                 return SelectorStatus::MATCH;
             }
         } else if (topoInfo->level0Topo == Level0Shape::CLOS) {
-            if (topoInfo->userRankSize >= AG_DPU_CLOS_SMALL_RANK_SIZE) {
+            if (topoInfo->topoLevelNums >= TOPO_LEVEL_NUM_3 && topoInfo->userRankSize >= AG_DPU_CLOS_SMALL_RANK_SIZE) {
                 // L0走NHR模式
                 selectAlgName = "DpuAllGatherSequenceNHRNHR";
             } else {

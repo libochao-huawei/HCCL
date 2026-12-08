@@ -90,7 +90,9 @@ HcclResult InsTempAllGatherNhrDpuInter::KernelRun(
         return HCCL_E_INTERNAL;
     }
 
-    CHK_RET(LocalDataCopy(tempAlgParams, templateResource));
+    if (!tempAlgParams.skipPrePhase) {
+        CHK_RET(LocalDataCopy(tempAlgParams, templateResource));
+    }
 
     if (templateResource.isDpuThreadEnabled) {
         // 新路径：主流通知DPU线程开工，再由主流把搬运任务下发到DPU线程队列，最后等其完工通知

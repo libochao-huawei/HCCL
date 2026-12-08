@@ -9,9 +9,12 @@
  */
 
 #include "testcase_common.h"
+#include "selected_algo_log_stub.h"
+#include "hostdpu_inline_reduce_st_common.h"
 
 using namespace HcclSim;
 using namespace ops_hccl;
+using namespace hostdpu_st;
 
 // CLOS拓扑AllReduce ST用例常量
 constexpr u64 CLOS_SMALL_DATA_COUNT = 256;
@@ -25,6 +28,7 @@ protected:
     void SetUp() override
     {
         ResetAlgEnvConfigInitState();
+        ResetSelectedAlgoLog();
         // CLOS 3层物理拓扑: L0=server内CLOS(UB_CTP), L1=pod内CLOS(UBC_CTP), L2=超节点间RoCE DPU
         setenv("ENABLE_CLOS_L0_L2", "1", 1);
         // L0/L1报DEVICE端点, L2报HOST端点
@@ -39,6 +43,7 @@ protected:
         unsetenv("HCCL_ALGO");
         unsetenv("ENABLE_CLOS_L0_L2");
         unsetenv("ENABLE_HOSTDPU_L2_ONLY");
+        unsetenv("HCCL_DPU_SEQUENCE_ALGO");
     }
     static void SetUpTestCase() {}
     static void TearDownTestCase() {}
@@ -48,7 +53,7 @@ void RunAllReduceClosCase(
     const TopoMeta& topoMeta, const u64 dataCount, const HcclDataType dataType, const HcclReduceOp reduceOp)
 {
     u32 rankSize = CalRankSize(topoMeta);
-    const u32 dataTypeSize = DATATYPE_SIZE_TABLE[dataType];
+    const u32 dataTypeSize = ::DATATYPE_SIZE_TABLE[dataType];
     RunDpuTest(
         topoMeta, rankSize, dataCount, dataType, dataCount * dataTypeSize, dataCount * dataTypeSize, HcclAllReduce,
         CheckAllReduce, reduceOp);
@@ -169,20 +174,54 @@ TEST_F(ST_ALL_REDUCE_CLOS_TEST, st_all_reduce_clos_4x1x4_fp32_sum_1m)
         topoMeta, CLOS_LARGE_DATA_COUNT, HcclDataType::HCCL_DATA_TYPE_FP32, HcclReduceOp::HCCL_REDUCE_SUM);
 }
 
-// ========== NHR路径覆盖测试 (dataSize >= 32MB, 触发 DpuAllReduceSequenceNHRMesh) ==========
+// ========== NHR路径覆盖测试 (dataSize >= 32MB, 触发 DpuAllReduceSequenceNHRMesh/NHRNHR) ==========
 
-// 2超节点 × 2server × 4rank = 16 total (CLOS), 8M FP32 (32MB), SUM — 覆盖大数据 NHR+Mesh 路径
-TEST_F(ST_ALL_REDUCE_CLOS_TEST, st_all_reduce_clos_2x2x4_fp32_sum_8m)
+// 2超节点 × 2server × 4rank = 16 total (CLOS), 8M FP32 (32MB), SUM — 标准ST: CanUseDpuInlineReduce=false → NHRMesh
+TEST_F(ST_ALL_REDUCE_CLOS_TEST, st_all_reduce_clos_2x2x4_fp32_sum_8m_nhrmesh)
 {
     TopoMeta topoMeta{{{0, 1, 2, 3}, {0, 1, 2, 3}}, {{0, 1, 2, 3}, {0, 1, 2, 3}}};
     RunAllReduceClosCase(
         topoMeta, CLOS_NHR_DATA_COUNT, HcclDataType::HCCL_DATA_TYPE_FP32, HcclReduceOp::HCCL_REDUCE_SUM);
+    ExpectAlgoHit("NHRMesh");
 }
 
-// 4超节点 × 1server × 4rank = 16 total (CLOS), 8M FP32 (32MB), SUM — 覆盖大数据 NHR+Mesh 路径
-TEST_F(ST_ALL_REDUCE_CLOS_TEST, st_all_reduce_clos_4x1x4_fp32_sum_8m)
+// 4超节点 × 1server × 4rank = 16 total (CLOS), 8M FP32 (32MB), SUM — 标准ST: CanUseDpuInlineReduce=false → NHRMesh
+TEST_F(ST_ALL_REDUCE_CLOS_TEST, st_all_reduce_clos_4x1x4_fp32_sum_8m_nhrmesh)
 {
     TopoMeta topoMeta{{{0, 1, 2, 3}}, {{0, 1, 2, 3}}, {{0, 1, 2, 3}}, {{0, 1, 2, 3}}};
     RunAllReduceClosCase(
         topoMeta, CLOS_NHR_DATA_COUNT, HcclDataType::HCCL_DATA_TYPE_FP32, HcclReduceOp::HCCL_REDUCE_SUM);
+    ExpectAlgoHit("NHRMesh");
+}
+
+// 2超节点 × 2server × 4rank = 16 total (CLOS), 8M FP32 (32MB), SUM — inline reduce使能: CanUseDpuInlineReduce=true →
+// NHRNHR
+TEST_F(ST_ALL_REDUCE_CLOS_TEST, st_all_reduce_clos_2x2x4_fp32_sum_8m_nhrnhr)
+{
+    FlowCase test;
+    test.topology = {{{0, 1, 2, 3}, {0, 1, 2, 3}}, {{0, 1, 2, 3}, {0, 1, 2, 3}}};
+    test.count = CLOS_NHR_DATA_COUNT;
+    test.dataType = HcclDataType::HCCL_DATA_TYPE_FP32;
+    test.reduceOp = HcclReduceOp::HCCL_REDUCE_SUM;
+    test.legacy = true;
+    test.capability = true;
+    ResetSelectedAlgoLog();
+    RunCollective(HcclCMDType::HCCL_CMD_ALLREDUCE, test);
+    ExpectAlgoHit("NHRNHR");
+}
+
+// 4超节点 × 1server × 4rank = 16 total (CLOS), 8M FP32 (32MB), SUM — inline reduce使能: CanUseDpuInlineReduce=true →
+// NHRNHR
+TEST_F(ST_ALL_REDUCE_CLOS_TEST, st_all_reduce_clos_4x1x4_fp32_sum_8m_nhrnhr)
+{
+    FlowCase test;
+    test.topology = {{{0, 1, 2, 3}}, {{0, 1, 2, 3}}, {{0, 1, 2, 3}}, {{0, 1, 2, 3}}};
+    test.count = CLOS_NHR_DATA_COUNT;
+    test.dataType = HcclDataType::HCCL_DATA_TYPE_FP32;
+    test.reduceOp = HcclReduceOp::HCCL_REDUCE_SUM;
+    test.legacy = true;
+    test.capability = true;
+    ResetSelectedAlgoLog();
+    RunCollective(HcclCMDType::HCCL_CMD_ALLREDUCE, test);
+    ExpectAlgoHit("NHRNHR");
 }

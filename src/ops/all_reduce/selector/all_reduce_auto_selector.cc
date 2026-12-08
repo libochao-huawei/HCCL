@@ -16,6 +16,8 @@
 #include "order_preserved_common.h"
 #include "op_common.h"
 
+#include <cstdlib>
+
 namespace ops_hccl {
 namespace {
 
@@ -718,7 +720,6 @@ SelectorStatus AllReduceAutoSelector::SelectDPUAlgo(
     std::vector<HcclAlgoType> algos = GetConfiguredAlgorithms(opParam.opType, configAlgMap);
     u64 perDataSize = DATATYPE_SIZE_TABLE[opParam.DataDes.dataType];
     u64 dataSize = opParam.DataDes.count * perDataSize;
-
     HCCL_INFO(
         "[AllReduceAutoSelector] hccl algo op config: config opType:%d, level0:%u, level1:%u, level2:%u, level3:%u",
         opParam.opType, algos[0], algos[1], algos[2], algos[3]);
@@ -736,8 +737,10 @@ SelectorStatus AllReduceAutoSelector::SelectDPUAlgo(
                 return SelectorStatus::MATCH;
             }
         } else if (topoInfo->level0Topo == Level0Shape::CLOS) {
-            if (topoInfo->userRankSize >= AR_DPU_CLOS_SMALL_RANK_SIZE || dataSize >= AR_DPU_CLOS_SMALL_DATA_SIZE) {
-                selectAlgName = "DpuAllReduceSequenceNHRMesh";
+            if ((topoInfo->userRankSize >= AR_DPU_CLOS_SMALL_RANK_SIZE || dataSize >= AR_DPU_CLOS_SMALL_DATA_SIZE)
+                && !IsDataTypeOrReduceTypeSpecial(opParam) && topoInfo->topoLevelNums >= TOPO_LEVEL_NUM_3) {
+                selectAlgName = CanUseDpuInlineReduce(opParam, topoInfo) ? "DpuAllReduceSequenceNHRNHR" :
+                                                                           "DpuAllReduceSequenceNHRMesh";
                 HCCL_INFO("[AllReduceAutoSelector] Using algo %s", selectAlgName.c_str());
                 return SelectorStatus::MATCH;
             }

@@ -23,6 +23,7 @@
 #include "alg_attrs_registry.h"
 #include "auto_selector_base.h"
 #include "dpu_inline_reduce_selector.h"
+#include "ins_temp_reduce_scatter_nhr.h"
 namespace ops_hccl {
 
 // 序列执行器需要的层级数
@@ -496,4 +497,20 @@ REGISTER_ALG_ATTRS(
     op.opCustomCheck = [](const OpParam& opParam, const TopoInfoWithNetLayerDetails* topoInfo) -> bool {
         return !CanUseDpuInlineReduce(opParam, topoInfo);
     };);
+
+// 两层串行(L0 Clos NHR + L1 hostdpu NHR DPU) 的原地规约路径
+REGISTER_EXECUTOR_BY_TWO_TEMPS(
+    HcclCMDType::HCCL_CMD_REDUCE_SCATTER, DpuReduceScatterSequenceNHRNHR, InsV2ReduceScatterSequenceExecutor,
+    TopoMatchTwoLevel, InsTempReduceScatterNHR, InsTempReduceScatterNhrDpu);
+REGISTER_ALG_ATTRS(
+    DpuReduceScatterSequenceNHRNHR, topo.supportLevel0Topos = LEVEL0_TOPO_CLOS; topo.minTopoLevelNum = TOPO_LEVEL_NUM_2;
+    topo.maxTopoLevelNum = TOPO_LEVEL_NUM_3; topo.isHostDpuOnly = true; topo.isSupportLevel1Nhr = true;
+    topo.supportDevTypes = {HcclDevType::DEV_TYPE_950, HcclDevType::DEV_TYPE_960};
+    topo.topoPrecondCheck = [](const TopoInfoWithNetLayerDetails* topo) -> bool {
+        if (!CheckDpuInlineReduceTopo(topo)) {
+            return false;
+        }
+        return true;
+    };
+    op.isSupportProd = false; op.unsupportedDataTypes = UNSUPPORTED_64BIT;);
 } // namespace ops_hccl

@@ -148,6 +148,31 @@ namespace {
         }
     }
 
+    TEST_F(LegacySelectorTest, ReduceScatterThreeLevelClosInlineSelectsNhrNhr)
+    {
+        // 3 层 CLOS + inline 可用 + rank>=16：走新增的 NHRNHR 分支
+        auto topo = MakeTopo(Level0Shape::CLOS);
+        topo.userRankSize = 16;
+        topo.topoLevelNums = 3;
+        topo.netLayerDetails.localNetInsSizeOfLayer = {4, 2, 2};
+        std::string name;
+        ASSERT_EQ(SelectLegacy(MakeParam(HcclCMDType::HCCL_CMD_REDUCE_SCATTER), topo, name), SelectorStatus::MATCH);
+        EXPECT_EQ(name, "DpuReduceScatterSequenceNHRNHR");
+    }
+
+    TEST_F(LegacySelectorTest, ReduceScatterThreeLevelClosPcieMixInlineFallsBackToMeshNhr)
+    {
+        // 同样满足 3 层与 rank 门槛，但 pcieMix 不进入 NHR 分支，回退 MeshNHR
+        auto topo = MakeTopo(Level0Shape::CLOS);
+        topo.userRankSize = 16;
+        topo.topoLevelNums = 3;
+        topo.netLayerDetails.localNetInsSizeOfLayer = {4, 2, 2};
+        topo.level0PcieMix = true;
+        std::string name;
+        ASSERT_EQ(SelectLegacy(MakeParam(HcclCMDType::HCCL_CMD_REDUCE_SCATTER), topo, name), SelectorStatus::MATCH);
+        EXPECT_EQ(name, "DpuReduceScatterSequenceMeshNHR");
+    }
+
     TEST_F(LegacySelectorTest, ReportsOrderedDecisionReasons)
     {
         const std::array<DpuInlineReduceDecisionReason, 7> reasons
