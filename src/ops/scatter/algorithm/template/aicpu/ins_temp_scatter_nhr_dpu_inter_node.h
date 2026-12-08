@@ -22,6 +22,8 @@ namespace ops_hccl {
 
 class InsTempScatterNHRDPUInterNode : public InsAlgTemplateBase {
 public:
+    static constexpr TemplateProp props = {.algoType = AlgoType::NHR};
+
     explicit InsTempScatterNHRDPUInterNode(
         const OpParam& param, const u32 rankId, // 传通信域的rankId，userRank
         const std::vector<std::vector<u32>>& subCommRanks);

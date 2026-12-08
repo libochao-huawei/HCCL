@@ -293,3 +293,66 @@ TEST_F(ST_SCATTER_RHD_DPU_TEST, st_scatter_rhd_aicpu_2level_4x1_fallback_int32_s
         << "aicpu 2level RHD should be rejected by GCD=1 precond and fall back, actual: [" << GetSelectedAlgoLog()
         << "]";
 }
+
+// ===== Scatter NHR 三级（DPU，preferred-only：HCCL_ALGO 显式配置选路）=====
+// host-DPU 形态三级topo形态选中 DpuScatterSequenceMeshConcurNHRNHR。
+// NHR 配置：hcomm>=9.3.0 时走 DPU 线程新流程（IsHostDpuThreadNewFlowEnabled），
+// ST 版本桩默认 9.0.0 低于门控，须打到 9.3.0 才能覆盖（notifyIdx 错槽位会等待挂死，用例超时可见）。
+// 参照 dpu_thread_arrangement_testcase 的 ST_HCOMM_VERSION_9_3_0 模式。
+constexpr const char* ST_HCOMM_VERSION_9_3_0 = "90300000";
+
+class ST_SCATTER_NHR_DPU_TEST : public ::testing::Test {
+protected:
+    void SetUp() override
+    {
+        ResetAlgEnvConfigInitState();
+        // 清空选路命中记录
+        ResetSelectedAlgoLog();
+        setenv("HCCL_OP_EXPANSION_MODE", "AI_CPU", 1);
+        setenv("ENABLE_HOSTDPU_FOR_LLT", "1", 1);
+        setenv("HCCL_INDEPENDENT_OP", "1", 1);
+        setenv("ST_HCOMM_VERSION", ST_HCOMM_VERSION_9_3_0, 1);
+    }
+    void TearDown() override
+    {
+        unsetenv("HCCL_ALGO");
+        unsetenv("HCCL_OP_EXPANSION_MODE");
+        unsetenv("ENABLE_HOSTDPU_FOR_LLT");
+        unsetenv("HCCL_INDEPENDENT_OP");
+        unsetenv("HCCL_ENABLE_OPEN_AICPU");
+        unsetenv("ST_HCOMM_VERSION");
+    }
+    static void SetUpTestCase() {}
+    static void TearDownTestCase() {}
+};
+
+// DPU 三级 d0=1：2x2x1（每 server 单卡）root1 fp32——L0 绕路退化
+// 全量经 L1 host NHR（仅 root 所在 pod）+ L2 DpuNHR 跨 pod
+TEST_F(ST_SCATTER_NHR_DPU_TEST, st_scatter_nhr_dpu_3level_2x2x1_root1_fp32_small_data)
+{
+    TopoMeta topoMeta;
+    GenTopoMeta(topoMeta, 2, 2, 1);
+    setenv("HCCL_ALGO", "scatter:sequence{level0=meshconcur,level1=nhr,level2=nhr}", 1);
+    RunScatterTest(1, topoMeta, 100, HcclDataType::HCCL_DATA_TYPE_FP32);
+    ExpectAlgoHit("DpuScatterSequenceMeshConcurNHRNHR");
+}
+
+// DPU 三级 d0=1 ：4x2x1 root5 fp16——8 rank，podSize=2，root5
+TEST_F(ST_SCATTER_NHR_DPU_TEST, st_scatter_nhr_dpu_3level_4x2x1_root5_fp16_small_data)
+{
+    TopoMeta topoMeta;
+    GenTopoMeta(topoMeta, 4, 2, 1);
+    setenv("HCCL_ALGO", "scatter:sequence{level0=meshconcur,level1=nhr,level2=nhr}", 1);
+    RunScatterTest(5, topoMeta, 100, HcclDataType::HCCL_DATA_TYPE_FP16);
+    ExpectAlgoHit("DpuScatterSequenceMeshConcurNHRNHR");
+}
+
+// DPU 三级常规：2x2x2 root0 int32——非退化拓扑同链路（L0 框内绕路 + L1/L2 NHR）
+TEST_F(ST_SCATTER_NHR_DPU_TEST, st_scatter_nhr_dpu_3level_2x2x2_root0_int32_small_data)
+{
+    TopoMeta topoMeta;
+    GenTopoMeta(topoMeta, 2, 2, 2);
+    setenv("HCCL_ALGO", "scatter:sequence{level0=meshconcur,level1=nhr,level2=nhr}", 1);
+    RunScatterTest(0, topoMeta, 100, HcclDataType::HCCL_DATA_TYPE_INT32);
+    ExpectAlgoHit("DpuScatterSequenceMeshConcurNHRNHR");
+}

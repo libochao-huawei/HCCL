@@ -11,6 +11,8 @@
 #include "ins_v2_scatter_sequence_executor_3level_dpu.h"
 #include "cost_model.h"
 #include "aicpu_temp_scatter_mesh_1D_Z_axis_detour.h"
+#include "ins_temp_scatter_nhr.h"
+#include "ins_temp_scatter_nhr_dpu_inter_node.h"
 #include "ins_temp_scatter_rhd.h"
 #include "ins_temp_scatter_rhd_dpu_inter_node.h"
 #include "alg_attrs_registry.h"
@@ -284,6 +286,10 @@ InsV2ScatterSequenceExecutor3LevelDpu<AlgTopoMatch, InsAlgTemplate0, InsAlgTempl
     // 仅 L2 DPU 模板消费，L0/L1 设备模板不读该字段，无害
     tempResource.npu2DpuShmemPtr = resCtx.npu2DpuShmemPtr;
     tempResource.dpu2NpuShmemPtr = resCtx.dpu2NpuShmemPtr;
+    tempResource.isDpuThreadEnabled = resCtx.isDpuThreadEnabled;
+    tempResource.dpuThread = resCtx.dpuThread;
+    tempResource.dpuThreadNotifyIdxOnMain = resCtx.notifyNumOnMainThread + 1;
+    tempResource.isHcommChannelDrainSupported = resCtx.isHcommChannelDrainSupported;
     return HCCL_SUCCESS;
 }
 
@@ -444,7 +450,7 @@ InsV2ScatterSequenceExecutor3LevelDpu<AlgTopoMatch, InsAlgTemplate0, InsAlgTempl
     meta.dataRatios = {static_cast<float>(rankSizeLevel1 * rankSizeLevel2), static_cast<float>(rankSizeLevel2), 1.0f};
     meta.rankSizes = {rankSizeLevel0, rankSizeLevel1, rankSizeLevel2};
     // 显式逐段 algoTypes（照 RS 三级 DPU 先例：该函数正确性影响 util 查表口径，须显式设置）
-    meta.algoTypes = {AlgoType::MESH_CONCUR, AlgoType::RHD, AlgoType::RHD};
+    meta.algoTypes = {AlgoType::MESH_CONCUR, InsAlgTemplate1::props.algoType, InsAlgTemplate2::props.algoType};
     return meta;
 }
 
@@ -457,6 +463,19 @@ REGISTER_EXEC_V2_MULTI(
 REGISTER_ALG_ATTRS(
     DpuScatterSequenceMeshConcurRHDRHD, topo.isHostDpuOnly = true; topo.supportLevel0Topos = LEVEL0_TOPO_MESH_1D;
     topo.topoPrecondCheck = IsLevel0Symmetric; topo.topoCustomCheck = [](const TopoInfoWithNetLayerDetails*) -> bool {
+        return false;
+    };);
+
+// Scatter DPU 三级 NHR（preferred-only）：L0 绕路（框内，root 所在框）→ L1 dev NHR（仅 root 所在
+// pod 执行）→ L2 DpuNHR（全员）。d0=1（Level0 GCD=1 → topo.Level1Nhr=true）放行：
+// L0 绕路退化 root 本机 staging（PreCopy）
+REGISTER_EXEC_V2_MULTI(
+    HcclCMDType::HCCL_CMD_SCATTER, DpuScatterSequenceMeshConcurNHRNHR, InsV2ScatterSequenceExecutor3LevelDpu,
+    TopoMatchThreeLevel, AicpuTempScatterMesh1DZAxisDetour, InsTempScatterNHR, InsTempScatterNHRDPUInterNode);
+REGISTER_ALG_ATTRS(
+    DpuScatterSequenceMeshConcurNHRNHR, topo.isHostDpuOnly = true; topo.supportLevel0Topos = LEVEL0_TOPO_MESH_1D;
+    topo.isSupportLevel1Nhr = true; topo.topoPrecondCheck = IsLevel0Symmetric; topo.maxTopoLevelNum = TOPO_LEVEL_NUM_3;
+    topo.minTopoLevelNum = TOPO_LEVEL_NUM_3; topo.topoCustomCheck = [](const TopoInfoWithNetLayerDetails*) -> bool {
         return false;
     };);
 

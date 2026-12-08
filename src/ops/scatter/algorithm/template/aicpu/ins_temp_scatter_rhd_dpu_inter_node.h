@@ -30,6 +30,8 @@ namespace ops_hccl {
 // template_utils（RhdSegToBytesAllRank / RhdBuildUnitSizes / RhdUnitStartOfRank）。
 class InsTempScatterRhdDpuInterNode : public InsAlgTemplateBase {
 public:
+    static constexpr TemplateProp props = {.algoType = AlgoType::RHD};
+
     explicit InsTempScatterRhdDpuInterNode(
         const OpParam& param, const u32 rankId, // 传通信域的rankId，userRank
         const std::vector<std::vector<u32>>& subCommRanks);
