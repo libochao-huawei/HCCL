@@ -56,7 +56,7 @@
 
     此模式下，当CCU与多个远端通信时，使用CcuBuffer作为中转，用于节省内存读写带宽，CcuBuffer的特点是大小较小，但速度较快。
 
-    此模式不支持inplace场景。
+    此模式下，仅Broadcast、Reduce、AllReduce算子支持inplace场景。
 
     HCCL算子在CCU资源不足时，会先尝试从CCU_MS模式回退到CCU_SCHED模式下发；若CCU_SCHED模式仍无法满足运行条件，再回退到AI CPU展开模式下发。
 
@@ -69,7 +69,7 @@
 
     调度模式指使用CCU作为调度器，向UB引擎调度UB WQE任务。调度模式下不使用CcuBuffer，直接在两个rank间进行片上内存到片上内存的数据传输。
 
-    此模式不支持inplace场景。
+    此模式下，仅Broadcast、Reduce、AllReduce算子支持inplace场景。
 
     该配置项支持Broadcast、AllGather、ReduceScatter、AllReduce、Reduce、Scatter、AlltoAll、AlltoAllV、AlltoAllVC、AllGatherV、ReduceScatterV算子。针对AllReduce、ReduceScatter、Reduce算子，数据类型仅支持int16、int32、float16、float32、bfp16；通信算法为NHR时，额外支持int8，非NHR场景下使用int8数据类型可能回退到AI CPU模式。针对ReduceScatterV算子，数据类型仅支持int16、int32、float16、float32、bfp16。其他通信算子支持的数据类型可参见对应的集合通信接口参考。
 
