@@ -8,8 +8,8 @@
  * See LICENSE in the root of the software repository for the full text of the License.
  */
 
-#ifndef INS_TEMP_ALL_GATHER_MESH_1D_H
-#define INS_TEMP_ALL_GATHER_MESH_1D_H
+#ifndef INS_TEMP_ALL_GATHER_V_MESH_1D_H
+#define INS_TEMP_ALL_GATHER_V_MESH_1D_H
 
 #include "alg_v2_template_base.h"
 #include "executor_base.h"
@@ -46,7 +46,8 @@ public:
 
 private:
     HcclResult RunAllGatherVMesh(
-        const std::vector<ThreadHandle>& threads, const std::map<u32, std::vector<ChannelInfo>>& channels);
+        const std::vector<ThreadHandle>& threads, const std::map<u32, std::vector<ChannelInfo>>& channels,
+        u32 queuesPerPeer, const std::vector<u32>* group = nullptr);
     HcclResult LocalDataCopy(const std::vector<ThreadHandle>& threads);
     HcclResult PostLocalCopy(const std::vector<ThreadHandle>& threads);
     TemplateDataParams tempAlgParams_;
@@ -62,4 +63,4 @@ private:
 
 } // namespace ops_hccl
 
-#endif // INS_TEMP_ALL_GATHER_MESH_1D_H
+#endif // INS_TEMP_ALL_GATHER_V_MESH_1D_H

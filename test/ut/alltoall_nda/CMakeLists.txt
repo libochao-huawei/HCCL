@@ -15,9 +15,11 @@
 set(_repo_root ${CMAKE_CURRENT_SOURCE_DIR}/../../..)
 
 add_executable(alltoall_nda_test
+    aicpu_v_grouped_mesh_test.cc
     alltoall_grouped_mesh_test.cc
     alltoall_nda_test.cc
     alltoall_nda_executor_test.cc
+    dpu_v_grouped_mesh_test.cc
     nda_test_stubs.cc
     log_stub.cc
     ${_repo_root}/src/ops/op_common/exec_timeout_manager.cc
@@ -27,6 +29,15 @@ add_executable(alltoall_nda_test
     ${_repo_root}/src/ops/op_common/algorithm/template/alg_v2_template_base.cc
     ${_repo_root}/src/ops/all_to_all_v/algorithm/template/aicpu/ins_temp_dpu_alltoall_mesh_nda.cc
     ${_repo_root}/src/ops/all_to_all_v/algorithm/template/aicpu/ins_temp_dpu_alltoall_mesh.cc
+    ${_repo_root}/src/ops/all_gather_v/algorithm/template/aicpu/ins_temp_all_gather_v_mesh_1D.cc
+    ${_repo_root}/src/ops/all_gather_v/algorithm/template/aicpu/ins_temp_dpu_all_gather_v_mesh.cc
+    ${_repo_root}/src/ops/all_gather/algorithm/template/aicpu/ins_temp_all_gather_mesh_1D.cc
+    ${_repo_root}/src/ops/all_reduce/algorithm/template/aicpu/ins_temp_all_gather_mesh_1D_intra.cc
+    ${_repo_root}/src/ops/all_reduce/algorithm/template/aicpu/ins_temp_reduce_scatter_mesh_1D_intra.cc
+    ${_repo_root}/src/ops/reduce/algorithm/template/aicpu/ins_temp_gather_mesh_1D_intra.cc
+    ${_repo_root}/src/ops/reduce_scatter/algorithm/template/aicpu/ins_temp_reduce_scatter_mesh_1D.cc
+    ${_repo_root}/src/ops/reduce_scatter_v/algorithm/template/aicpu/ins_temp_reduce_scatter_v_mesh_1D.cc
+    ${_repo_root}/src/ops/reduce_scatter_v/algorithm/template/aicpu/ins_temp_dpu_reduce_scatter_v_mesh.cc
 )
 
 target_compile_options(alltoall_nda_test PRIVATE
@@ -50,6 +61,12 @@ target_include_directories(alltoall_nda_test PRIVATE
     ${_repo_root}/src/ops/op_common/algorithm/topo_match
     ${_repo_root}/src/ops/all_to_all_v/algorithm/template/aicpu
     ${_repo_root}/src/ops/all_to_all_v/algorithm/executor
+    ${_repo_root}/src/ops/all_gather/algorithm/template/aicpu
+    ${_repo_root}/src/ops/all_gather_v/algorithm/template/aicpu
+    ${_repo_root}/src/ops/all_reduce/algorithm/template/aicpu
+    ${_repo_root}/src/ops/reduce/algorithm/template/aicpu
+    ${_repo_root}/src/ops/reduce_scatter/algorithm/template
+    ${_repo_root}/src/ops/reduce_scatter_v/algorithm/template
     ${_repo_root}/src/common
     ${_repo_root}/src/common/hcomm_dlsym
     ${_repo_root}/src/common/hcomm_dlsym/ccu

@@ -10,12 +10,19 @@
 
 #include "ins_temp_all_gather_mesh_1D_intra.h"
 #include "alg_data_trans_wrapper.h"
+#include "aicpu_mesh_group.h"
 #include "template_utils.h"
 
+#include <string_view>
+
 namespace ops_hccl {
+// DPU AllReduce 的 MeshMesh 和 MeshNHR 算法在 AICPU AllGather 阶段对超过 16 个对端分轮复用线程。
 InsTempAllGatherMesh1dIntra::InsTempAllGatherMesh1dIntra(
     const OpParam& param, const u32 rankId, const std::vector<std::vector<u32>>& subCommRanks)
-    : InsAlgTemplateBase(param, rankId, subCommRanks)
+    : InsAlgTemplateBase(param, rankId, subCommRanks),
+      groupAicpuMesh_(
+          std::string_view(param.algName) == "DpuAllReduceSequenceMeshMesh"
+          || std::string_view(param.algName) == "DpuAllReduceSequenceMeshNHR")
 {}
 InsTempAllGatherMesh1dIntra::~InsTempAllGatherMesh1dIntra() {}
 
@@ -65,15 +72,18 @@ HcclResult InsTempAllGatherMesh1dIntra::CalcRes(
 
 HcclResult InsTempAllGatherMesh1dIntra::GetRes(AlgResourceRequest& resourceRequest) const
 {
-    u32 level0RankSize = templateRankSize_;
-    u32 threadNum = level0RankSize > 1 ? level0RankSize - 1 : 1;
+    const u32 threadNum = static_cast<u32>(GetThreadNum());
     resourceRequest.slaveThreadNum = threadNum - 1; // 主thread可以通过接口传入的stream来做转换
     resourceRequest.notifyNumPerThread.assign(resourceRequest.slaveThreadNum, 1);
     resourceRequest.notifyNumOnMainThread = threadNum - 1;
     return HCCL_SUCCESS;
 }
 
-u64 InsTempAllGatherMesh1dIntra::GetThreadNum() const { return templateRankSize_ > 1 ? templateRankSize_ - 1 : 1; }
+u64 InsTempAllGatherMesh1dIntra::GetThreadNum() const
+{
+    const u32 threadNum = templateRankSize_ > 1 ? templateRankSize_ - 1 : 1;
+    return groupAicpuMesh_ ? std::min(threadNum, AICPU_MESH_MAX_PEERS_PER_ROUND) : threadNum;
+}
 
 u64 InsTempAllGatherMesh1dIntra::CalcScratchMultiple(BufferType inBuffType, BufferType outBuffType)
 {
@@ -100,18 +110,25 @@ HcclResult InsTempAllGatherMesh1dIntra::KernelRun(
     if (templateRankSize_ == 1) {
         return HcclResult::HCCL_SUCCESS;
     }
-    if (threadNum_ > 1) {
-        std::vector<ThreadHandle> subThreads(templateResource.threads.begin() + 1, templateResource.threads.end());
-        GetNotifyIdxMainToSub(notifyIdxMainToSub_);
-        CHK_RET(PreSyncInterThreads(templateResource.threads[0], subThreads, notifyIdxMainToSub_));
-    }
+    if (groupAicpuMesh_ && subCommRanks_[0].size() > AICPU_MESH_MAX_PEERS_PER_ROUND + 1) {
+        CHK_RET(RunAicpuMeshRounds(
+            subCommRanks_[0], templateResource.threads, GetThreadNum(), [&](const std::vector<u32>& peers, bool) {
+                return RunAllGatherMesh(templateResource.threads, templateResource.channels, &peers);
+            }));
+    } else {
+        if (threadNum_ > 1) {
+            std::vector<ThreadHandle> subThreads(templateResource.threads.begin() + 1, templateResource.threads.end());
+            GetNotifyIdxMainToSub(notifyIdxMainToSub_);
+            CHK_RET(PreSyncInterThreads(templateResource.threads[0], subThreads, notifyIdxMainToSub_));
+        }
 
-    CHK_RET(RunAllGatherMesh(templateResource.threads, templateResource.channels));
+        CHK_RET(RunAllGatherMesh(templateResource.threads, templateResource.channels));
 
-    if (threadNum_ > 1) {
-        std::vector<ThreadHandle> subThreads(templateResource.threads.begin() + 1, templateResource.threads.end());
-        GetNotifyIdxSubToMain(notifyIdxSubToMain_);
-        CHK_RET(PostSyncInterThreads(templateResource.threads[0], subThreads, notifyIdxSubToMain_));
+        if (threadNum_ > 1) {
+            std::vector<ThreadHandle> subThreads(templateResource.threads.begin() + 1, templateResource.threads.end());
+            GetNotifyIdxSubToMain(notifyIdxSubToMain_);
+            CHK_RET(PostSyncInterThreads(templateResource.threads[0], subThreads, notifyIdxSubToMain_));
+        }
     }
     CHK_RET(PostLocalCopy(templateResource.threads));
     HCCL_INFO("[InsTempAllGatherMesh1dIntra] Run End");
@@ -119,7 +136,8 @@ HcclResult InsTempAllGatherMesh1dIntra::KernelRun(
 }
 
 HcclResult InsTempAllGatherMesh1dIntra::RunAllGatherMesh(
-    const std::vector<ThreadHandle>& threads, const std::map<u32, std::vector<ChannelInfo>>& channels)
+    const std::vector<ThreadHandle>& threads, const std::map<u32, std::vector<ChannelInfo>>& channels,
+    const std::vector<u32>* peers)
 {
     HCCL_INFO("[InsTempAllGatherMesh1dIntra] RunAllGatherMesh RankIDs[%d].", myRank_);
 
@@ -131,8 +149,11 @@ HcclResult InsTempAllGatherMesh1dIntra::RunAllGatherMesh(
     u64 myAlgCount = tempAlgParams_.allRankProcessedDataCount.at(myAlgRank);
     u64 myAlgOffset = tempAlgParams_.allRankDispls.at(myAlgRank);
 
-    for (u32 threadIdx = 0; threadIdx < subCommRanks_[0].size() - 1; threadIdx++) {
-        u32 connectedRank = subCommRanks_[0][(myAlgRank + 1 + threadIdx) % subCommRanks_[0].size()];
+    const size_t peerNum = peers == nullptr ? subCommRanks_[0].size() - 1 : peers->size();
+    for (u32 threadIdx = 0; threadIdx < peerNum; threadIdx++) {
+        const u32 connectedRank = peers == nullptr ?
+                                      subCommRanks_[0][(myAlgRank + 1 + threadIdx) % subCommRanks_[0].size()] :
+                                      (*peers)[threadIdx];
 
         u32 connectedAlgRank = 0;
         CHK_RET(GetAlgRank(connectedRank, subCommRanks_[0], connectedAlgRank));

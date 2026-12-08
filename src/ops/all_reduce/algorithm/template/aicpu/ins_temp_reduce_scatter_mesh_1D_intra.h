@@ -53,9 +53,10 @@ public:
 private:
     HcclResult RunReduceScatter(
         const std::map<u32, std::vector<ChannelInfo>>& channels, const std::vector<ThreadHandle>& threads,
-        const TemplateDataParams& tempAlgParam);
+        const TemplateDataParams& tempAlgParam, const std::vector<u32>* peers = nullptr, bool copyLocal = true);
     u64 count_{0};
     u32 dataTypeSize_{0};
+    bool groupAicpuMesh_ = false;
 };
 
 } // namespace ops_hccl

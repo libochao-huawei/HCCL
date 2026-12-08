@@ -37,6 +37,7 @@ public:
     HcclResult CalcRes(
         HcclComm comm, const OpParam& param, const TopoInfoWithNetLayerDetails* topoInfo,
         AlgResourceRequest& resourceRequest) override;
+    u64 GetThreadNum() const override;
     u64 CalcScratchMultiple(BufferType inBuffType, BufferType outBuffType) override;
 
     static std::vector<CostModelParam> CalcCostCoeff(CalcCostCoeffParam param);
@@ -50,7 +51,7 @@ public:
 private:
     HcclResult RunReduceScatterV(
         const std::map<u32, std::vector<ChannelInfo>>& channels, const std::vector<ThreadHandle>& threads,
-        const TemplateDataParams& tempAlgParam);
+        const TemplateDataParams& tempAlgParam, u32 queuesPerPeer, const std::vector<u32>* group = nullptr);
     u64 count_{0};
     std::vector<u64> allRankCounts_;
     std::vector<u64> allRankProcessSize_;

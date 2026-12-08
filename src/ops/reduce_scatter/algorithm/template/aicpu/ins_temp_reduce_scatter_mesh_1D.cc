@@ -9,11 +9,13 @@
  */
 
 #include "aicpu/ins_temp_reduce_scatter_mesh_1D.h"
+#include "aicpu_mesh_group.h"
 #include "template_utils.h"
 
 #include <algorithm>
 #include <cstring>
 #include <limits>
+#include <string_view>
 
 namespace ops_hccl {
 
@@ -72,7 +74,10 @@ std::vector<CostModelParam> InsTempReduceScatterMesh1D::CalcCostCoeff(CalcCostCo
 InsTempReduceScatterMesh1D::InsTempReduceScatterMesh1D(
     const OpParam& param, const u32 rankId, // 传通信域的rankId，userRank
     const std::vector<std::vector<u32>>& subCommRanks)
-    : InsAlgTemplateBase(param, rankId, subCommRanks)
+    : InsAlgTemplateBase(param, rankId, subCommRanks),
+      groupAicpuMesh_(
+          std::string_view(param.algName) == "DpuReduceScatterSequenceMeshMesh"
+          || std::string_view(param.algName) == "DpuReduceScatterSequenceMeshNHR")
 {}
 
 InsTempReduceScatterMesh1D::~InsTempReduceScatterMesh1D() {}
@@ -192,18 +197,25 @@ HcclResult InsTempReduceScatterMesh1D::KernelRun(
             "[InsTempReduceScatterMesh1D] thread pool size[%zu] less than threadNum_[%u].",
             templateResource.threads.size(), threadNum_),
         HcclResult::HCCL_E_INTERNAL);
-    if (threadNum_ > 1) {
-        std::vector<ThreadHandle> subThreads(
-            templateResource.threads.begin() + 1, templateResource.threads.begin() + threadNum_);
-        GetNotifyIdxMainToSub(notifyIdxMainToSub_);
-        CHK_RET(PreSyncInterThreads(templateResource.threads[0], subThreads, notifyIdxMainToSub_));
-    }
-    CHK_RET(RunReduceScatter(templateResource.channels, templateResource.threads, tempAlgParams));
-    if (threadNum_ > 1) {
-        std::vector<ThreadHandle> subThreads(
-            templateResource.threads.begin() + 1, templateResource.threads.begin() + threadNum_);
-        GetNotifyIdxSubToMain(notifyIdxSubToMain_);
-        CHK_RET(PostSyncInterThreads(templateResource.threads[0], subThreads, notifyIdxSubToMain_));
+    if (groupAicpuMesh_ && subCommRanks_[0].size() > AICPU_MESH_MAX_PEERS_PER_ROUND + 1) {
+        CHK_RET(RunAicpuMeshRounds(
+            subCommRanks_[0], templateResource.threads, GetThreadNum(), [&](const std::vector<u32>& peers, bool) {
+                return RunReduceScatter(templateResource.channels, templateResource.threads, tempAlgParams, &peers);
+            }));
+    } else {
+        if (threadNum_ > 1) {
+            std::vector<ThreadHandle> subThreads(
+                templateResource.threads.begin() + 1, templateResource.threads.begin() + threadNum_);
+            GetNotifyIdxMainToSub(notifyIdxMainToSub_);
+            CHK_RET(PreSyncInterThreads(templateResource.threads[0], subThreads, notifyIdxMainToSub_));
+        }
+        CHK_RET(RunReduceScatter(templateResource.channels, templateResource.threads, tempAlgParams));
+        if (threadNum_ > 1) {
+            std::vector<ThreadHandle> subThreads(
+                templateResource.threads.begin() + 1, templateResource.threads.begin() + threadNum_);
+            GetNotifyIdxSubToMain(notifyIdxSubToMain_);
+            CHK_RET(PostSyncInterThreads(templateResource.threads[0], subThreads, notifyIdxSubToMain_));
+        }
     }
     if (dataType_ == HCCL_DATA_TYPE_INT64 || dataType_ == HCCL_DATA_TYPE_UINT64 || dataType_ == HCCL_DATA_TYPE_FP64
         || reduceOp_ == HcclReduceOp::HCCL_REDUCE_PROD) {
@@ -331,13 +343,17 @@ HcclResult InsTempReduceScatterMesh1D::LocalDataCopy(
 
 HcclResult InsTempReduceScatterMesh1D::RunReduceScatter(
     const std::map<u32, std::vector<ChannelInfo>>& channels, const std::vector<ThreadHandle>& threads,
-    const TemplateDataParams& tempAlgParam)
+    const TemplateDataParams& tempAlgParam, const std::vector<u32>* peers)
 {
     u32 myAlgRank = 0;
     CHK_RET(GetAlgRank(myRank_, subCommRanks_[0], myAlgRank));
     u32 queIdx = 1;
-    for (u32 rankIdx = 1; rankIdx < templateRankSize_; rankIdx++) {
-        u32 nextRank = (myAlgRank + rankIdx) % templateRankSize_; // 这里取的虚拟rankId
+    const size_t peerEnd = peers == nullptr ? templateRankSize_ : peers->size() + 1;
+    for (u32 rankIdx = 1; rankIdx < peerEnd; rankIdx++) {
+        u32 nextRank = (myAlgRank + rankIdx) % templateRankSize_;
+        if (peers != nullptr) {
+            CHK_RET(GetAlgRank((*peers)[rankIdx - 1], subCommRanks_[0], nextRank));
+        }
         u64 sliceSize = processSize_;
         u64 sliceCount = count_;
         u64 outputSliceStride = tempAlgParam.sliceSize;
@@ -431,7 +447,11 @@ u64 InsTempReduceScatterMesh1D::GetThreadNum() const
 {
     // 主线程 + 每个对端 rank 的每条通道各占一条从流；channelsPerRank_ 由
     // CalcRes（按通道请求）与 SetchannelsPerRank（执行期按通道映射）刷新。
-    u32 threadNum = templateRankSize_ > 1 ? ((templateRankSize_ - 1) * channelsPerRank_ + 1) : 1;
+    u32 peerNum = templateRankSize_ > 1 ? templateRankSize_ - 1 : 0;
+    if (groupAicpuMesh_) {
+        peerNum = std::min(peerNum, AICPU_MESH_MAX_PEERS_PER_ROUND);
+    }
+    u32 threadNum = peerNum * channelsPerRank_ + 1;
     HCCL_DEBUG(
         "[InsTempReduceScatterMesh1D][GetThreadNum] templateRankSize_[%u], channelsPerRank_[%u], threadNum[%u]",
         templateRankSize_, channelsPerRank_, threadNum);

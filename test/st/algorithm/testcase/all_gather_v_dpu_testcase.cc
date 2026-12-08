@@ -139,5 +139,5 @@ TEST_F(ST_ALL_GATHER_V_DPU_TEST, host_dpu_all_gather_v_2srv_8rank_int8_uneven_ze
     RunAllGatherVDpu(topoMeta, vDataDes);
 }
 
-// 注: InsTempDpuAllGatherVMesh::CalcRes 的 MESH_1D_CLOS(UBX)分支 LLT不可达, 原因同
-// reduce_scatter_v_dpu_testcase.cc 文件尾注释; 线程数计算与通道申请正确性留作 UBX 环境联调项
+// 现有 ST 拓扑无法覆盖 CalcRes 的 MESH_1D_CLOS 分支，原因见 reduce_scatter_v_dpu_testcase.cc 文件末尾。
+// UBX 联调时核对选中的通道，以及按 DEVICE 对端去重后计算的总线程数（含主线程，限制在 1 到 16）。

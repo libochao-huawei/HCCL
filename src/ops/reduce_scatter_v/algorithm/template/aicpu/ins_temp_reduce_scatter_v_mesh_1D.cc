@@ -9,6 +9,7 @@
  */
 
 #include "aicpu/ins_temp_reduce_scatter_v_mesh_1D.h"
+#include "aicpu_mesh_group.h"
 
 namespace ops_hccl {
 std::vector<CostModelParam> InsTempReduceScatterVMesh1D::CalcCostCoeff(CalcCostCoeffParam param)
@@ -59,8 +60,7 @@ HcclResult InsTempReduceScatterVMesh1D::CalcRes(
     resourceRequest.channels.push_back(level0Channels);
     // 多通道: 通道数即 die 拓扑的运行时体现, 线程按 (peer 数 × 通道数) 申请
     channelsPerRank_ = CalcChannelsPerRank(level0Channels);
-    u32 peers = templateRankSize_ > 1 ? templateRankSize_ - 1 : 1;
-    u32 threadNum = peers * channelsPerRank_;
+    const u32 threadNum = static_cast<u32>(GetThreadNum());
     resourceRequest.slaveThreadNum = threadNum - 1;
     for (u32 index = 0; index < threadNum - 1; index++) {
         resourceRequest.notifyNumPerThread.push_back(1);
@@ -70,6 +70,12 @@ HcclResult InsTempReduceScatterVMesh1D::CalcRes(
         "[InsTempReduceScatterVMesh1D][CalcRes] channelsPerRank[%u] level0Channels[%zu] slaveThreadNum[%u]",
         channelsPerRank_, level0Channels.size(), resourceRequest.slaveThreadNum);
     return HCCL_SUCCESS;
+}
+
+u64 InsTempReduceScatterVMesh1D::GetThreadNum() const
+{
+    const u32 peers = templateRankSize_ > 1 ? templateRankSize_ - 1 : 1;
+    return std::min(peers, AICPU_MESH_MAX_PEERS_PER_ROUND) * channelsPerRank_;
 }
 
 u64 InsTempReduceScatterVMesh1D::CalcScratchMultiple(BufferType inBuffType, BufferType outBuffType)
@@ -90,40 +96,54 @@ HcclResult InsTempReduceScatterVMesh1D::KernelRun(
     allRankCounts_.resize(templateRankSize_);
     for (u64 i = 0; i < allRankProcessSize_.size(); ++i) {
         allRankCounts_[i] = allRankProcessSize_[i] / dataTypeSize;
+        HCCL_INFO("Rank %llu has process size: %llu bytes", i, allRankProcessSize_[i]);
     }
     // 多通道: 运行期按实际批到的通道刷新, 队列不足时收缩通道用量防越界
     if (!templateResource.channels.empty()) {
         channelsPerRank_ = CalcChannelsPerRank(templateResource.channels);
     }
-    u32 peers = templateRankSize_ > 1 ? templateRankSize_ - 1 : 1;
-    if (threadNum_ < peers * channelsPerRank_) {
-        u32 shrunk = std::max(1U, threadNum_ / peers);
+    const u32 peers = templateRankSize_ > 1 ? templateRankSize_ - 1 : 1;
+    const u32 roundPeers = std::min(peers, AICPU_MESH_MAX_PEERS_PER_ROUND);
+    if (peers == roundPeers && threadNum_ < GetThreadNum()) {
+        u32 shrunk = std::max(1U, threadNum_ / roundPeers);
         HCCL_WARNING(
-            "[InsTempReduceScatterVMesh1D] threadNum_[%u] < peers[%u] * channelsPerRank_[%u], shrink channels to [%u]",
-            threadNum_, peers, channelsPerRank_, shrunk);
+            "[InsTempReduceScatterVMesh1D] threadNum_[%u] < roundPeers[%u] * channelsPerRank_[%u], shrink channels to "
+            "[%u]",
+            threadNum_, roundPeers, channelsPerRank_, shrunk);
         channelsPerRank_ = shrunk;
     }
+    // 分组路径在线程不足时让同一对端的多条通道复用队列，保留通道集合和数据切分。
+    // 单轮路径沿用上方的通道收缩逻辑。
+    const u32 queuesPerPeer = std::min(channelsPerRank_, threadNum_ / roundPeers);
     CHK_PRT_RET(
-        threadNum_ < peers * channelsPerRank_,
+        queuesPerPeer == 0,
         HCCL_ERROR(
-            "[InsTempReduceScatterVMesh1D] threadNum_[%u] < peers[%u] * channelsPerRank_[%u] after shrink, "
-            "queue count cannot cover per-peer channels",
-            threadNum_, peers, channelsPerRank_),
-        HcclResult::HCCL_E_INTERNAL);
+            "[InsTempReduceScatterVMesh1D] rank[%u] threads[%u] cannot cover roundPeers[%u]", myRank_, threadNum_,
+            roundPeers),
+        HCCL_E_INTERNAL);
     HCCL_INFO(
         "[InsTempReduceScatterVMesh1D] Run Start channelsPerRank_[%u] threadNum_[%u]", channelsPerRank_, threadNum_);
-    if (threadNum_ > 1) {
-        // 定义在alg_v2_template_base.h中的基类
-        std::vector<ThreadHandle> subThreads(templateResource.threads.begin() + 1, templateResource.threads.end());
-        GetNotifyIdxMainToSub(notifyIdxMainToSub_);
-        CHK_RET(PreSyncInterThreads(templateResource.threads[0], subThreads, notifyIdxMainToSub_));
-    }
-    CHK_RET(RunReduceScatterV(templateResource.channels, templateResource.threads, tempAlgParams));
-    if (threadNum_ > 1) {
-        // 定义在alg_v2_template_base.h中的基类
-        std::vector<ThreadHandle> subThreads(templateResource.threads.begin() + 1, templateResource.threads.end());
-        GetNotifyIdxSubToMain(notifyIdxSubToMain_);
-        CHK_RET(PostSyncInterThreads(templateResource.threads[0], subThreads, notifyIdxSubToMain_));
+    if (peers > roundPeers) {
+        CHK_RET(RunAicpuMeshRounds(
+            subCommRanks_[0], templateResource.threads, roundPeers * queuesPerPeer,
+            [&](const std::vector<u32>& group, bool) {
+                return RunReduceScatterV(
+                    templateResource.channels, templateResource.threads, tempAlgParams, queuesPerPeer, &group);
+            }));
+    } else {
+        if (threadNum_ > 1) {
+            // 定义在alg_v2_template_base.h中的基类
+            std::vector<ThreadHandle> subThreads(templateResource.threads.begin() + 1, templateResource.threads.end());
+            GetNotifyIdxMainToSub(notifyIdxMainToSub_);
+            CHK_RET(PreSyncInterThreads(templateResource.threads[0], subThreads, notifyIdxMainToSub_));
+        }
+        CHK_RET(RunReduceScatterV(templateResource.channels, templateResource.threads, tempAlgParams, queuesPerPeer));
+        if (threadNum_ > 1) {
+            // 定义在alg_v2_template_base.h中的基类
+            std::vector<ThreadHandle> subThreads(templateResource.threads.begin() + 1, templateResource.threads.end());
+            GetNotifyIdxSubToMain(notifyIdxSubToMain_);
+            CHK_RET(PostSyncInterThreads(templateResource.threads[0], subThreads, notifyIdxSubToMain_));
+        }
     }
     CHK_RET(PostCopy(param, tempAlgParams, templateResource.threads));
     HCCL_INFO("[InsTempReduceScatterVMesh1D] Run End");
@@ -187,7 +207,7 @@ HcclResult InsTempReduceScatterVMesh1D::PostCopy(
 
 HcclResult InsTempReduceScatterVMesh1D::RunReduceScatterV(
     const std::map<u32, std::vector<ChannelInfo>>& channels, const std::vector<ThreadHandle>& threads,
-    const TemplateDataParams& tempAlgParam)
+    const TemplateDataParams& tempAlgParam, u32 queuesPerPeer, const std::vector<u32>* group)
 {
     u32 myAlgRank = 0;
     auto iter = std::find(subCommRanks_[0].begin(), subCommRanks_[0].end(), myRank_);
@@ -197,13 +217,13 @@ HcclResult InsTempReduceScatterVMesh1D::RunReduceScatterV(
         HCCL_ERROR("[InsTempReduceScatterVMesh1D][RunReduceScatterV] subCommRanks_ or myRank_ is error.");
         return HCCL_E_INTERNAL;
     }
-    for (size_t i = 0; i < allRankProcessSize_.size(); ++i) {
-        HCCL_INFO("Rank %zu has process size: %llu bytes", i, allRankProcessSize_[i]);
-    }
     u64 dataTypeSize = DATATYPE_SIZE_TABLE[dataType_];
-    u32 peers = templateRankSize_ > 1 ? templateRankSize_ - 1 : 1;
+    const size_t peers = group == nullptr ? templateRankSize_ - 1 : group->size();
     for (u32 peerIdx = 0; peerIdx < peers; peerIdx++) {
-        u32 nextRank = (myAlgRank + 1 + peerIdx) % templateRankSize_; // 这里取的虚拟rankId
+        u32 nextRank = (myAlgRank + 1 + peerIdx) % templateRankSize_;
+        if (group != nullptr) {
+            CHK_RET(GetAlgRank((*group)[peerIdx], subCommRanks_[0], nextRank));
+        }
         u32 remoteRank = subCommRanks_[0][nextRank];
         HCCL_DEBUG(
             "[InsTempReduceScatterVMesh1D][RunReduceScatterV] myRank[%d], toRank[%d], fromRank[%d]", myRank_,
@@ -244,8 +264,7 @@ HcclResult InsTempReduceScatterVMesh1D::RunReduceScatterV(
             }
             SendRecvInfo sendRecvInfo{{linkSend, linkRecv}, {{txSrcSlices, txDstSlices}, {rxSrcSlices, rxDstSlices}}};
 
-            // 每个 (peer, channel) 工作项独占一条队列: peerIdx * channelsPerRank_ + channelIdx
-            u32 queIdx = peerIdx * channelsPerRank_ + channelIdx;
+            const u32 queIdx = peerIdx * queuesPerPeer + channelIdx % queuesPerPeer;
             CHK_PRT_RET(
                 SendRecvWrite(sendRecvInfo, threads[queIdx]),
                 HCCL_ERROR("[InsTempReduceScatterVMesh1D] RunReduceScatterV Send failed"), HcclResult::HCCL_E_INTERNAL);

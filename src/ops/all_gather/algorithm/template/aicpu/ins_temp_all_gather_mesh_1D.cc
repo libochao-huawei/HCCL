@@ -10,7 +10,9 @@
 
 #include "ins_temp_all_gather_mesh_1D.h"
 #include <algorithm>
+#include <string_view>
 #include "alg_data_trans_wrapper.h"
+#include "aicpu_mesh_group.h"
 #include "template_utils.h"
 #if CANN_VERSION_NUM >= CANN_VERSION(9, 0, 0)
 #include "hccl_sym_win.h"
@@ -59,7 +61,8 @@ std::vector<CostModelParam> InsTempAllGatherMesh1D::CalcCostCoeff(CalcCostCoeffP
 InsTempAllGatherMesh1D::InsTempAllGatherMesh1D(
     const OpParam& param, const u32 rankId, const std::vector<std::vector<u32>>& subCommRanks)
     : InsAlgTemplateBase(param, rankId, subCommRanks),
-      isConcurrent_(std::string(param.algName) == "AicpuAllGatherConcurMeshMesh")
+      isConcurrent_(std::string(param.algName) == "AicpuAllGatherConcurMeshMesh"),
+      groupAicpuMesh_(std::string_view(param.algName) == "DpuAllGatherSequenceMeshNHR")
 {}
 InsTempAllGatherMesh1D::~InsTempAllGatherMesh1D() {}
 
@@ -101,11 +104,15 @@ HcclResult InsTempAllGatherMesh1D::GetRes(AlgResourceRequest& resourceRequest) c
 
 u64 InsTempAllGatherMesh1D::GetThreadNum() const
 {
+    const u32 peerNum = templateRankSize_ > 1 ? templateRankSize_ - 1 : 0;
     if (isConcurrent_) {
         // 主流处理本卡拷贝，每个 peer/channel 使用独立从流。
-        return 1 + (templateRankSize_ > 1 ? templateRankSize_ - 1 : 0) * maxChannelsPerRank_;
+        return 1 + peerNum * maxChannelsPerRank_;
     }
-    return templateRankSize_ > 1 ? (templateRankSize_ - 1) * maxChannelsPerRank_ : 1;
+    if (groupAicpuMesh_ && peerNum > AICPU_MESH_MAX_PEERS_PER_ROUND) {
+        return AICPU_MESH_MAX_PEERS_PER_ROUND * maxChannelsPerRank_;
+    }
+    return peerNum > 0 ? peerNum * maxChannelsPerRank_ : 1;
 }
 
 HcclResult InsTempAllGatherMesh1D::SetchannelsPerRank(const std::map<u32, std::vector<ChannelInfo>>& channels)
@@ -152,9 +159,9 @@ HcclResult InsTempAllGatherMesh1D::KernelRun(
         myRank_, threadNum_, isConcurrent_, static_cast<int>(concurrentTopo_), enableRemoteMemAccess_,
         static_cast<int>(isDmaRead_));
     CHK_PRT_RET(
-        isConcurrent_ && templateResource.threads.size() < threadNum_,
+        (isConcurrent_ || groupAicpuMesh_) && templateResource.threads.size() < threadNum_,
         HCCL_ERROR(
-            "[InsTempAllGatherMesh1D][KernelRun] rank[%u] has insufficient Concurrent threads: "
+            "[InsTempAllGatherMesh1D][KernelRun] rank[%u] has insufficient threads: "
             "available[%zu], required[%u].",
             myRank_, templateResource.threads.size(), threadNum_),
         HCCL_E_INTERNAL);
@@ -164,6 +171,12 @@ HcclResult InsTempAllGatherMesh1D::KernelRun(
     }
     if (!isConcurrent_ && templateRankSize_ == 1) {
         return HcclResult::HCCL_SUCCESS;
+    }
+    if (groupAicpuMesh_ && subCommRanks_[0].size() > AICPU_MESH_MAX_PEERS_PER_ROUND + 1) {
+        return RunAicpuMeshRounds(
+            subCommRanks_[0], templateResource.threads, threadNum_, [&](const std::vector<u32>& peers, bool) {
+                return RunAllGatherMeshForPeers(templateResource.threads, templateResource.channels, &peers);
+            });
     }
     if (threadNum_ > 1) {
         std::vector<ThreadHandle> subThreads(templateResource.threads.begin() + 1, templateResource.threads.end());
@@ -258,6 +271,13 @@ HcclResult InsTempAllGatherMesh1D::RunAllGatherMeshOnChannel(
 HcclResult InsTempAllGatherMesh1D::RunAllGatherMesh(
     const std::vector<ThreadHandle>& threads, const std::map<u32, std::vector<ChannelInfo>>& channels)
 {
+    return RunAllGatherMeshForPeers(threads, channels, nullptr);
+}
+
+HcclResult InsTempAllGatherMesh1D::RunAllGatherMeshForPeers(
+    const std::vector<ThreadHandle>& threads, const std::map<u32, std::vector<ChannelInfo>>& channels,
+    const std::vector<u32>* peers)
+{
     HCCL_INFO("[InsTempAllGatherMesh1D] RunAllGatherMesh RankIDs[%d].", myRank_);
 
     u32 myAlgRank = 0;
@@ -265,9 +285,13 @@ HcclResult InsTempAllGatherMesh1D::RunAllGatherMesh(
     const u32 dataTypeSize = DATATYPE_SIZE_TABLE[dataType_];
     // Concurrent的0号线程执行本卡拷贝，peer读取从1号线程开始。
     u32 queIdx = isConcurrent_ ? 1 : 0;
-    for (u32 rankIdx = 1; rankIdx < templateRankSize_; rankIdx++) {
+    const u32 rankCount = peers == nullptr ? templateRankSize_ : static_cast<u32>(peers->size()) + 1;
+    for (u32 rankIdx = 1; rankIdx < rankCount; ++rankIdx) {
         u32 connectedAlgRank = (myAlgRank + rankIdx) % templateRankSize_;
-        u32 connectedRank = subCommRanks_[0][connectedAlgRank];
+        const u32 connectedRank = peers == nullptr ? subCommRanks_[0][connectedAlgRank] : (*peers)[rankIdx - 1];
+        if (peers != nullptr) {
+            CHK_RET(GetAlgRank(connectedRank, subCommRanks_[0], connectedAlgRank));
+        }
 
         HCCL_INFO(
             "[InsTempAllGatherMesh1D] RunAllGatherMesh RankIDs[%d], connectedRank[%d], connectedAlgRank[%d].", myRank_,

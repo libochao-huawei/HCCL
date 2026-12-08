@@ -64,7 +64,11 @@ protected:
     u32 maxChannelsPerRank_{1};
 
 private:
-    bool isConcurrent_{false};                  // 启用Concurrent的独立主流和分阶段拷贝。
+    HcclResult RunAllGatherMeshForPeers(
+        const std::vector<ThreadHandle>& threads, const std::map<u32, std::vector<ChannelInfo>>& channels,
+        const std::vector<u32>* peers);
+    bool isConcurrent_{false}; // 启用Concurrent的独立主流和分阶段拷贝。
+    bool groupAicpuMesh_{false};
     CommTopo concurrentTopo_{COMM_TOPO_1DMESH}; // 当前模板使用的物理通信轴。
     bool isDmaRead_{false};                     // PCIe 通道走普通 Read。
 };

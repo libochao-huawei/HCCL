@@ -9,8 +9,7 @@
  */
 
 #include "ins_temp_dpu_alltoall_mesh.h"
-#include "alltoall_mesh_group.h"
-#include "alltoall_dpu_topology.h"
+#include "aicpu_mesh_group.h"
 #include "exec_timeout_manager.h"
 
 #include <algorithm>
@@ -27,72 +26,33 @@ InsTempDpuAlltoAllMesh::InsTempDpuAlltoAllMesh(
 
 InsTempDpuAlltoAllMesh::~InsTempDpuAlltoAllMesh() {}
 
-HcclResult InsTempDpuAlltoAllMesh::SetLocalPodRanks(const TopoInfoWithNetLayerDetails& topoInfo)
-{
-    CHK_RET(GetAlltoAllLocalPodRanks(topoInfo, localPodRanks_));
-    return HCCL_SUCCESS;
-}
-
-u32 InsTempDpuAlltoAllMesh::GetIntraRankNumFromPhysicalLevels(const TopoInfoWithNetLayerDetails* topoInfo)
-{
-    u32 intraRankNum = 0;
-    s32 hostIdx = -1;
-    for (size_t i = 0; i < topoInfo->physicalLevels.size(); i++) {
-        if (topoInfo->physicalLevels[i].locType == EndpointLocType::ENDPOINT_LOC_TYPE_HOST) {
-            hostIdx = static_cast<s32>(i);
-            break;
-        }
-    }
-    if (hostIdx < 0) {
-        HCCL_ERROR("[InsTempDpuAlltoAllMesh] no HOST level found in physicalLevels.");
-        return 0;
-    }
-    s32 idx = hostIdx - 1;
-    while (idx >= 0 && !topoInfo->physicalLevels[idx].hasTopoInst) {
-        idx--;
-    }
-    if (idx < 0) {
-        HCCL_ERROR("[InsTempDpuAlltoAllMesh] no level with hasTopoInst=true below HOST level.");
-        return 0;
-    }
-    for (auto size : topoInfo->physicalLevels[idx].instSizeListByLayer) {
-        intraRankNum = std::max(intraRankNum, size);
-    }
-    return intraRankNum;
-}
-
 HcclResult InsTempDpuAlltoAllMesh::CalcRes(
     HcclComm comm, const OpParam& param, const TopoInfoWithNetLayerDetails* topoInfo,
     AlgResourceRequest& resourceRequest)
 {
-    u32 threadNum = 0;
     std::vector<HcclChannelDesc> level0Channels;
     if (topoInfo->level0Topo != Level0Shape::MESH_1D_CLOS || topoInfo->level0PcieMix
         || topoInfo->deviceNumPerModule == 1) {
         CHK_RET(CalcChannelRequestMesh1D(comm, param, topoInfo, subCommRanks_, level0Channels));
-
-        // DEVICE 对端使用 AICPU thread，HOST 对端由 DPU 处理。
-        std::set<u32> deviceRemoteRanks;
-        // 同一 remoteRank 可能有多条 channel，只按 rank 去重。
-        for (const auto& channel : level0Channels) {
-            if (channel.remoteRank == myRank_) {
-                continue;
-            }
-            if (channel.remoteEndpoint.loc.locType == EndpointLocType::ENDPOINT_LOC_TYPE_DEVICE) {
-                deviceRemoteRanks.insert(channel.remoteRank);
-            }
-        }
-        // 至少保留主 thread，threadNum 包含 threads[0]。
-        threadNum = std::max(1U, static_cast<u32>(deviceRemoteRanks.size()));
     } else {
-        u32 intraRankNum = GetIntraRankNumFromPhysicalLevels(topoInfo);
-        threadNum = (intraRankNum > 1) ? (intraRankNum - 1) : 1;
         CHK_RET(CalcChannelRequestMesh1DWithPriorityTopo(
             comm, param, topoInfo, subCommRanks_, level0Channels, CommTopo::COMM_TOPO_1DMESH));
     }
 
+    // DEVICE 对端使用 AICPU thread，HOST 对端由 DPU 处理。
+    std::set<u32> deviceRemoteRanks;
+    // 同一 remoteRank 可能有多条 channel，只按 rank 去重。
+    for (const auto& channel : level0Channels) {
+        if (channel.remoteRank == myRank_) {
+            continue;
+        }
+        if (channel.remoteEndpoint.loc.locType == EndpointLocType::ENDPOINT_LOC_TYPE_DEVICE) {
+            deviceRemoteRanks.insert(channel.remoteRank);
+        }
+    }
+    // 至少保留主 thread，threadNum 包含 threads[0]。
     // DEVICE transfers reuse at most 16 threads across symmetric peer groups.
-    threadNum = std::min(threadNum, ALLTOALLV_DIRECT_FULLMESH_CONCURRENT_SIZE);
+    const u32 threadNum = std::clamp(static_cast<u32>(deviceRemoteRanks.size()), 1U, AICPU_MESH_MAX_PEERS_PER_ROUND);
 
     // 计算从流以及Notify数量
     resourceRequest.slaveThreadNum = threadNum - 1;
@@ -139,9 +99,6 @@ HcclResult InsTempDpuAlltoAllMesh::KernelRun(
         subCommRanks_[0].empty(), HCCL_ERROR("[InsTempDpuAlltoAllMesh] [KernelRun] subCommRanks[0] is empty"),
         HCCL_E_PARA);
 
-    // Validate the selected channels before either engine submits work.
-    std::vector<u32> deviceRanks;
-    CHK_RET(CollectDevicePeers(subCommRanks_[0], templateResource, deviceRanks));
     CHK_RET(LocalCopyforMyRank(subCommRanks_[0], tempAlgParams, threads_));
 
     // 将待发送数据从sendBuf拷贝到CCL_IN上
@@ -167,46 +124,9 @@ HcclResult InsTempDpuAlltoAllMesh::KernelRun(
     // DEVICE groups own their thread synchronization. Wrapping them in another pair of
     // Pre/PostSync calls reuses the same notify IDs without a consume-before-record dependency.
     // SendRecvData also joins the HOST/DPU path before the main thread copies received data.
-    CHK_RET(SendRecvData(param, subCommRanks_[0], deviceRanks, tempAlgParams, templateResource, threads_));
+    CHK_RET(SendRecvData(param, subCommRanks_[0], tempAlgParams, templateResource, threads_));
     CHK_RET(PostCopyDataToRecvBuf(subCommRanks_[0], tempAlgParams, threads_));
 
-    return HCCL_SUCCESS;
-}
-
-HcclResult InsTempDpuAlltoAllMesh::CollectDevicePeers(
-    const std::vector<u32>& commRanks, const TemplateResource& templateResource, std::vector<u32>& deviceRanks) const
-{
-    CHK_PRT_RET(
-        localPodRanks_.empty(),
-        HCCL_ERROR(
-            "[InsTempDpuAlltoAllMesh] myRank[%u] local pod is not initialized, podSize[%zu]", myRank_,
-            localPodRanks_.size()),
-        HCCL_E_PARA);
-    CHK_PRT_RET(
-        !std::binary_search(localPodRanks_.begin(), localPodRanks_.end(), myRank_),
-        HCCL_ERROR(
-            "[InsTempDpuAlltoAllMesh] myRank[%u] is absent from local pod of size[%zu]", myRank_,
-            localPodRanks_.size()),
-        HCCL_E_PARA);
-    for (u32 peer : commRanks) {
-        if (peer == myRank_) {
-            continue;
-        }
-        const auto it = templateResource.channels.find(peer);
-        CHK_PRT_RET(
-            it == templateResource.channels.end() || it->second.empty(),
-            HCCL_ERROR("[InsTempDpuAlltoAllMesh] myRank[%u] is missing a channel for peer[%u]", myRank_, peer),
-            HCCL_E_PARA);
-        if (it->second[0].locationType == EndpointLocType::ENDPOINT_LOC_TYPE_DEVICE) {
-            CHK_PRT_RET(
-                !std::binary_search(localPodRanks_.begin(), localPodRanks_.end(), peer),
-                HCCL_ERROR(
-                    "[InsTempDpuAlltoAllMesh] myRank[%u] DEVICE peer[%u] is outside the local pod of size[%zu]",
-                    myRank_, peer, localPodRanks_.size()),
-                HCCL_E_NOT_SUPPORT);
-            deviceRanks.push_back(peer);
-        }
-    }
     return HCCL_SUCCESS;
 }
 
@@ -250,10 +170,16 @@ HcclResult InsTempDpuAlltoAllMesh::PreCopyDataToCclInBuf(
 }
 
 HcclResult InsTempDpuAlltoAllMesh::SendRecvData(
-    const OpParam& param, const std::vector<u32>& commRanks, const std::vector<u32>& deviceRanks,
-    const TemplateDataParams& tempAlgParams, const TemplateResource& templateResource,
-    std::vector<ThreadHandle>& threads)
+    const OpParam& param, const std::vector<u32>& commRanks, const TemplateDataParams& tempAlgParams,
+    const TemplateResource& templateResource, std::vector<ThreadHandle>& threads)
 {
+    // Pod 虚拟分段的 rank 列表可能只覆盖部分可达对端，按已申请的 DEVICE 通道筛选 AICPU 分组对端。
+    const auto runAicpu = [&]() {
+        return RunAicpuDeviceMeshRounds(
+            commRanks, threads, templateResource.channels, [&](const std::vector<u32>& peers, bool) {
+                return RunAicpuTransfer(peers, tempAlgParams, templateResource, threads);
+            });
+    };
     if (templateResource.isDpuThreadEnabled) {
         // 新路径：主流通知DPU线程开工，再由主流把搬运任务下发到DPU线程队列，最后等其完工通知
         CHK_RET(static_cast<HcclResult>(
@@ -265,7 +191,7 @@ HcclResult InsTempDpuAlltoAllMesh::SendRecvData(
         CHK_RET(RunDpuTransfer(
             templateResource.channels, tempAlgParams, commRanks, templateResource.dpuThread,
             templateResource.isHcommChannelDrainSupported));
-        CHK_RET(RunGroupedAicpuTransfer(deviceRanks, tempAlgParams, templateResource, threads));
+        CHK_RET(runAicpu());
         CHK_RET(static_cast<HcclResult>(HcommThreadNotifyRecordOnThread(
             templateResource.dpuThread, threads[0], templateResource.dpuThreadNotifyIdxOnMain)));
         CHK_RET(static_cast<HcclResult>(
@@ -290,7 +216,7 @@ HcclResult InsTempDpuAlltoAllMesh::SendRecvData(
         HCCL_ERROR("[InsTempDpuAlltoAllMesh] [SendRecvData] HcommSendRequest failed");
         return HCCL_E_INTERNAL;
     }
-    CHK_RET(RunGroupedAicpuTransfer(deviceRanks, tempAlgParams, templateResource, threads));
+    CHK_RET(runAicpu());
 
     // 等待dpu完成
     HCCL_INFO("[InsTempDpuAlltoAllMesh] [SendRecvData] HcommSendRequest run over, sendMsgId[%u]", sendMsgId);
@@ -311,35 +237,6 @@ HcclResult InsTempDpuAlltoAllMesh::SendRecvData(
         return HCCL_E_INTERNAL;
     }
     return HcclResult::HCCL_SUCCESS;
-}
-
-HcclResult InsTempDpuAlltoAllMesh::RunGroupedAicpuTransfer(
-    const std::vector<u32>& deviceRanks, const TemplateDataParams& tempAlgParams,
-    const TemplateResource& templateResource, std::vector<ThreadHandle>& threads)
-{
-    const auto local = std::lower_bound(localPodRanks_.begin(), localPodRanks_.end(), myRank_);
-    const u32 myIndex = static_cast<u32>(local - localPodRanks_.begin());
-    const std::vector<ThreadHandle> subThreads(threads.begin() + 1, threads.end());
-    GetNotifyIdxMainToSub(notifyIdxMainToSub_);
-    GetNotifyIdxSubToMain(notifyIdxSubToMain_);
-    // Pair left/right positions within this pod, using the same ordered membership on every local rank.
-    // HOST peers are excluded from DEVICE work and transferred once by RunDpuTransfer.
-    const size_t roundCount = (localPodRanks_.size() - 1 + ALLTOALLV_DIRECT_FULLMESH_CONCURRENT_SIZE - 1)
-                              / ALLTOALLV_DIRECT_FULLMESH_CONCURRENT_SIZE;
-    for (u32 roundIdx = 0; roundIdx < roundCount; ++roundIdx) {
-        const auto devicePeers = CalcAlltoAllMeshGroup(localPodRanks_, myIndex, roundIdx, &deviceRanks);
-        if (devicePeers.empty()) {
-            continue;
-        }
-        if (!subThreads.empty()) {
-            CHK_RET(PreSyncInterThreads(threads[0], subThreads, notifyIdxMainToSub_));
-        }
-        CHK_RET(RunAicpuTransfer(devicePeers, tempAlgParams, templateResource, threads));
-        if (!subThreads.empty()) {
-            CHK_RET(PostSyncInterThreads(threads[0], subThreads, notifyIdxSubToMain_));
-        }
-    }
-    return HCCL_SUCCESS;
 }
 
 HcclResult InsTempDpuAlltoAllMesh::RunAicpuTransfer(

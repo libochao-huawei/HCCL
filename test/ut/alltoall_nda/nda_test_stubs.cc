@@ -21,10 +21,15 @@ namespace {
 
 std::vector<nda_ut::LocalCopyCall> g_localCopyCalls;
 std::vector<nda_ut::WriteCall> g_writeCalls;
+std::vector<nda_ut::ReadCall> g_readCalls;
 std::vector<nda_ut::HandshakeCall> g_handshakeCalls;
 std::vector<nda_ut::BatchCall> g_batchCalls;
 std::vector<nda_ut::GroupSyncCall> g_groupSyncCalls;
+std::vector<nda_ut::ThreadNotifyCall> g_threadNotifyCalls;
+size_t g_localReduceCount = 0;
 std::vector<HcclChannelDesc> g_meshChannelDescs;
+std::vector<CommTopo> g_priorityMeshTopoRequests;
+std::vector<u32> g_dpuTransferPeers;
 
 HcclResult g_sendRecvWriteResult = HCCL_SUCCESS;
 HcclResult g_batchEndResult = HCCL_SUCCESS;
@@ -39,10 +44,14 @@ namespace nda_ut {
 
 std::vector<LocalCopyCall>& LocalCopyCalls() { return g_localCopyCalls; }
 std::vector<WriteCall>& WriteCalls() { return g_writeCalls; }
+const std::vector<ReadCall>& ReadCalls() { return g_readCalls; }
 std::vector<HandshakeCall>& HandshakeCalls() { return g_handshakeCalls; }
 std::vector<BatchCall>& BatchCalls() { return g_batchCalls; }
 std::vector<GroupSyncCall>& GroupSyncCalls() { return g_groupSyncCalls; }
+const std::vector<ThreadNotifyCall>& ThreadNotifyCalls() { return g_threadNotifyCalls; }
 std::vector<HcclChannelDesc>& MeshChannelDescs() { return g_meshChannelDescs; }
+const std::vector<CommTopo>& PriorityMeshTopoRequests() { return g_priorityMeshTopoRequests; }
+std::vector<u32>& DpuTransferPeers() { return g_dpuTransferPeers; }
 
 void SetSendRecvWriteResult(HcclResult result) { g_sendRecvWriteResult = result; }
 void SetBatchModeResult(HcclResult endResult, HcclResult startResult)
@@ -58,10 +67,15 @@ void ResetStubState()
 {
     g_localCopyCalls.clear();
     g_writeCalls.clear();
+    g_readCalls.clear();
     g_handshakeCalls.clear();
     g_batchCalls.clear();
     g_groupSyncCalls.clear();
+    g_threadNotifyCalls.clear();
+    g_localReduceCount = 0;
     g_meshChannelDescs.clear();
+    g_priorityMeshTopoRequests.clear();
+    g_dpuTransferPeers.clear();
     g_sendRecvWriteResult = HCCL_SUCCESS;
     g_batchEndResult = HCCL_SUCCESS;
     g_batchStartResult = HCCL_SUCCESS;
@@ -120,6 +134,31 @@ HcclResult SendRecvWrite(const SendRecvInfo& sendRecvInfo, const ThreadHandle& t
     return g_sendRecvWriteResult;
 }
 
+HcclResult SendRecvBatchWrite(const SendRecvInfo& sendRecvInfo, const ThreadHandle& thread)
+{
+    return SendRecvWrite(sendRecvInfo, thread);
+}
+
+HcclResult SendRecvRead(const SendRecvInfo& sendRecvInfo, const ThreadHandle& thread)
+{
+    const auto& slices = sendRecvInfo.sendRecvSlices_.rxSlicesList_;
+    g_readCalls.push_back({thread, slices.srcSlices_, slices.dstSlices_});
+    return HCCL_SUCCESS;
+}
+
+HcclResult SendRecvBatchRead(const SendRecvInfo& sendRecvInfo, const ThreadHandle& thread)
+{
+    return SendRecvRead(sendRecvInfo, thread);
+}
+
+HcclResult SendBatchWrite(const DataInfo& sendInfo, const ThreadHandle& thread) { return SendWrite(sendInfo, thread); }
+
+HcclResult LocalReduce(const ThreadHandle&, const DataSlice&, const DataSlice&, HcclDataType, HcclReduceOp)
+{
+    ++g_localReduceCount;
+    return HCCL_SUCCESS;
+}
+
 HcclResult SendWrite(const DataInfo& sendInfo, const ThreadHandle& thread)
 {
     RecordWrite(
@@ -141,7 +180,9 @@ HcclResult PreSyncInterThreads(
     const std::vector<u32>& notifyIdxMainToSub)
 {
     g_groupSyncCalls.push_back(
-        {true, g_writeCalls.size(), mainThread, subThreads, notifyIdxMainToSub, g_handshakeCalls.size()});
+        {true, g_writeCalls.size(), mainThread, subThreads, notifyIdxMainToSub, g_handshakeCalls.size(),
+         g_localCopyCalls.size(), g_localReduceCount, g_threadNotifyCalls.size(), g_dpuTransferPeers.size(),
+         g_readCalls.size()});
     return HCCL_SUCCESS;
 }
 
@@ -150,7 +191,9 @@ HcclResult PostSyncInterThreads(
     const std::vector<u32>& notifyIdxSubToMain)
 {
     g_groupSyncCalls.push_back(
-        {false, g_writeCalls.size(), mainThread, subThreads, notifyIdxSubToMain, g_handshakeCalls.size()});
+        {false, g_writeCalls.size(), mainThread, subThreads, notifyIdxSubToMain, g_handshakeCalls.size(),
+         g_localCopyCalls.size(), g_localReduceCount, g_threadNotifyCalls.size(), g_dpuTransferPeers.size(),
+         g_readCalls.size()});
     return HCCL_SUCCESS;
 }
 
@@ -174,15 +217,29 @@ HcclResult CalcChannelRequestMesh1DWithPriorityTopo(
     (void)param;
     (void)topoInfo;
     (void)subcommInfo;
-    (void)channels;
-    (void)priorityTopo;
+    channels = g_meshChannelDescs;
+    g_priorityMeshTopoRequests.push_back(priorityTopo);
     return HCCL_SUCCESS;
 }
 
 HcclResult
 DpuBatchTransferGrouped(const std::vector<u32>&, u32, std::vector<DpuTransferCtx>&& pairs, ThreadHandle, bool)
 {
-    EXPECT_TRUE(pairs.empty());
+    for (const auto& pair : pairs) {
+        if (pair.txCh != nullptr) {
+            g_dpuTransferPeers.push_back(pair.txCh->remoteRank);
+        } else if (pair.rxCh != nullptr) {
+            g_dpuTransferPeers.push_back(pair.rxCh->remoteRank);
+        }
+    }
+    return HCCL_SUCCESS;
+}
+
+HcclResult CalcChannelRequestMeshClosMultiJetty(
+    HcclComm, const OpParam&, const TopoInfoWithNetLayerDetails*, const std::vector<std::vector<u32>>&,
+    std::vector<HcclChannelDesc>& channels, bool, bool)
+{
+    channels = g_meshChannelDescs;
     return HCCL_SUCCESS;
 }
 
@@ -216,13 +273,27 @@ HcclResult GetSymWinRemoteMem(HcclCommSymWindow, size_t, uint32_t, void**)
 
 extern "C" {
 
-int32_t HcommThreadNotifyRecordOnThread(ThreadHandle, ThreadHandle, uint32_t) { return HCCL_SUCCESS; }
+int32_t HcommThreadNotifyRecordOnThread(ThreadHandle thread, ThreadHandle dstThread, uint32_t notifyIdx)
+{
+    g_threadNotifyCalls.push_back({true, thread, dstThread, notifyIdx});
+    return HCCL_SUCCESS;
+}
 
-int32_t HcommThreadNotifyWaitOnThread(ThreadHandle, uint32_t, uint32_t) { return HCCL_SUCCESS; }
+int32_t HcommThreadNotifyWaitOnThread(ThreadHandle thread, uint32_t notifyIdx, uint32_t)
+{
+    g_threadNotifyCalls.push_back({false, thread, 0, notifyIdx});
+    return HCCL_SUCCESS;
+}
 
 int32_t HcommThreadSynchronize(ThreadHandle)
 {
     ADD_FAILURE() << "unexpected shared-memory path";
+    return HCCL_E_NOT_SUPPORT;
+}
+
+HcclResult HcommThreadJoin(ThreadHandle, uint32_t)
+{
+    ADD_FAILURE() << "unexpected thread join";
     return HCCL_E_NOT_SUPPORT;
 }
 

@@ -9,8 +9,87 @@
  */
 
 #include "alg_v2_template_base.h"
+#include "alg_data_trans_wrapper.h"
+#include "aicpu_mesh_group.h"
+
+#include <numeric>
 
 namespace ops_hccl {
+
+HcclResult InsAlgTemplateBase::RunAicpuMeshRounds(
+    const std::vector<u32>& ranks, const std::vector<ThreadHandle>& threads, u32 threadNum,
+    const std::function<HcclResult(const std::vector<u32>&, bool)>& runRound, const std::vector<u32>* selectedRanks)
+{
+    CHK_PRT_RET(
+        threadNum == 0 || threadNum > threads.size(),
+        HCCL_ERROR("[RunAicpuMeshRounds] invalid threadNum[%u] for rank[%u].", threadNum, myRank_), HCCL_E_PARA);
+    const std::vector<ThreadHandle> subThreads(threads.begin() + 1, threads.begin() + threadNum);
+    const std::vector<u32> mainToSub(subThreads.size(), 0);
+    std::vector<u32> subToMain(subThreads.size());
+    std::iota(subToMain.begin(), subToMain.end(), 0U);
+
+    const auto runSyncedRound = [&](const std::vector<u32>& peers, bool firstRound) -> HcclResult {
+        if (peers.empty()) {
+            return HCCL_SUCCESS;
+        }
+        if (!subThreads.empty()) {
+            CHK_RET(PreSyncInterThreads(threads[0], subThreads, mainToSub));
+        }
+        CHK_RET(runRound(peers, firstRound));
+        if (!subThreads.empty()) {
+            CHK_RET(PostSyncInterThreads(threads[0], subThreads, subToMain));
+        }
+        return HCCL_SUCCESS;
+    };
+    std::vector<std::vector<u32>> groups;
+    // 小规模混合 Mesh 沿用原对端顺序。
+    if (selectedRanks != nullptr && ranks.size() <= AICPU_MESH_MAX_PEERS_PER_ROUND + 1) {
+        groups.push_back(*selectedRanks);
+    } else {
+        // 完整子通信域统一编号，DEVICE 筛选不改变对端所在的轮次。
+        std::vector<u32> sortedRanks = ranks;
+        std::sort(sortedRanks.begin(), sortedRanks.end());
+        const auto local = std::lower_bound(sortedRanks.begin(), sortedRanks.end(), myRank_);
+        CHK_PRT_RET(
+            local == sortedRanks.end() || *local != myRank_,
+            HCCL_ERROR("[RunAicpuMeshRounds] rank[%u] is absent from Mesh.", myRank_), HCCL_E_PARA);
+        const u32 myIndex = static_cast<u32>(local - sortedRanks.begin());
+        const size_t roundCount
+            = (sortedRanks.size() - 1 + AICPU_MESH_MAX_PEERS_PER_ROUND - 1) / AICPU_MESH_MAX_PEERS_PER_ROUND;
+        groups.reserve(roundCount);
+        for (u32 roundIdx = 0; roundIdx < roundCount; ++roundIdx) {
+            groups.push_back(CalcAicpuMeshRoundPeers(sortedRanks, myIndex, roundIdx, selectedRanks));
+        }
+    }
+    for (size_t roundIdx = 0; roundIdx < groups.size(); ++roundIdx) {
+        CHK_RET(runSyncedRound(groups[roundIdx], roundIdx == 0));
+    }
+    return HCCL_SUCCESS;
+}
+
+HcclResult InsAlgTemplateBase::RunAicpuDeviceMeshRounds(
+    const std::vector<u32>& ranks, const std::vector<ThreadHandle>& threads,
+    const std::map<u32, std::vector<ChannelInfo>>& channels,
+    const std::function<HcclResult(const std::vector<u32>&, bool)>& runRound)
+{
+    std::vector<u32> devicePeers;
+    for (const u32 peer : ranks) {
+        if (peer == myRank_) {
+            continue;
+        }
+        const auto channel = channels.find(peer);
+        CHK_PRT_RET(
+            channel == channels.end() || channel->second.empty(),
+            HCCL_ERROR("[RunAicpuDeviceMeshRounds] rank[%u] lacks channel to peer[%u].", myRank_, peer), HCCL_E_PARA);
+        if (channel->second.front().locationType == EndpointLocType::ENDPOINT_LOC_TYPE_DEVICE) {
+            devicePeers.push_back(peer);
+        }
+    }
+    if (devicePeers.empty()) {
+        return HCCL_SUCCESS;
+    }
+    return RunAicpuMeshRounds(ranks, threads, static_cast<u32>(threads.size()), runRound, &devicePeers);
+}
 
 InsAlgTemplateBase::InsAlgTemplateBase(
     const OpParam& param, const u32 rankId, // 传通信域的rankId，userRank

@@ -10,6 +10,7 @@
 
 #include "ins_temp_dpu_reduce_scatter_v_mesh.h"
 #include "exec_timeout_manager.h"
+#include "aicpu_mesh_group.h"
 
 #include <algorithm>
 #include <set>
@@ -25,65 +26,32 @@ InsTempDpuReduceScatterVMesh::InsTempDpuReduceScatterVMesh(
 
 InsTempDpuReduceScatterVMesh::~InsTempDpuReduceScatterVMesh() {}
 
-HcclResult InsTempDpuReduceScatterVMesh::GetIntraRankNumFromPhysicalLevels(
-    const TopoInfoWithNetLayerDetails* topoInfo, u32& intraRankNum)
-{
-    intraRankNum = 0;
-    s32 hostIdx = -1;
-    for (size_t i = 0; i < topoInfo->physicalLevels.size(); i++) {
-        if (topoInfo->physicalLevels[i].locType == EndpointLocType::ENDPOINT_LOC_TYPE_HOST) {
-            hostIdx = static_cast<s32>(i);
-            break;
-        }
-    }
-    if (hostIdx < 0) {
-        HCCL_ERROR("[InsTempDpuReduceScatterVMesh] no HOST level found in physicalLevels.");
-        return HcclResult::HCCL_E_INTERNAL;
-    }
-    s32 idx = hostIdx - 1;
-    while (idx >= 0 && !topoInfo->physicalLevels[idx].hasTopoInst) {
-        idx--;
-    }
-    if (idx < 0) {
-        HCCL_ERROR("[InsTempDpuReduceScatterVMesh] no level with hasTopoInst=true below HOST level.");
-        return HcclResult::HCCL_E_INTERNAL;
-    }
-    for (auto size : topoInfo->physicalLevels[idx].instSizeListByLayer) {
-        intraRankNum = std::max(intraRankNum, size);
-    }
-    return HcclResult::HCCL_SUCCESS;
-}
-
 HcclResult InsTempDpuReduceScatterVMesh::CalcRes(
     HcclComm comm, const OpParam& param, const TopoInfoWithNetLayerDetails* topoInfo,
     AlgResourceRequest& resourceRequest)
 {
-    u32 threadNum = 0;
     std::vector<HcclChannelDesc> level0Channels;
     if (topoInfo->level0Topo != Level0Shape::MESH_1D_CLOS || topoInfo->level0PcieMix
         || topoInfo->deviceNumPerModule == 1) {
         CHK_RET(CalcChannelRequestMesh1D(comm, param, topoInfo, subCommRanks_, level0Channels));
-
-        // DEVICE 对端使用 AICPU thread，HOST 对端由 DPU 处理。
-        std::set<u32> deviceRemoteRanks;
-        // 同一 remoteRank 可能有多条 channel，只按 rank 去重。
-        for (const auto& channel : level0Channels) {
-            if (channel.remoteRank == myRank_) {
-                continue;
-            }
-            if (channel.remoteEndpoint.loc.locType == EndpointLocType::ENDPOINT_LOC_TYPE_DEVICE) {
-                deviceRemoteRanks.insert(channel.remoteRank);
-            }
-        }
-        // 至少保留主 thread，threadNum 包含 threads[0]。
-        threadNum = std::max(1U, static_cast<u32>(deviceRemoteRanks.size()));
     } else {
-        u32 intraRankNum = 0;
-        CHK_RET(GetIntraRankNumFromPhysicalLevels(topoInfo, intraRankNum));
-        threadNum = (intraRankNum > 1) ? (intraRankNum - 1) : 1;
         CHK_RET(CalcChannelRequestMesh1DWithPriorityTopo(
             comm, param, topoInfo, subCommRanks_, level0Channels, CommTopo::COMM_TOPO_1DMESH));
     }
+
+    // DEVICE 对端使用 AICPU thread，HOST 对端由 DPU 处理。
+    std::set<u32> deviceRemoteRanks;
+    // 同一 remoteRank 可能有多条 channel，只按 rank 去重。
+    for (const auto& channel : level0Channels) {
+        if (channel.remoteRank == myRank_) {
+            continue;
+        }
+        if (channel.remoteEndpoint.loc.locType == EndpointLocType::ENDPOINT_LOC_TYPE_DEVICE) {
+            deviceRemoteRanks.insert(channel.remoteRank);
+        }
+    }
+    // 至少保留主 thread，threadNum 包含 threads[0]。
+    const u32 threadNum = std::clamp(static_cast<u32>(deviceRemoteRanks.size()), 1U, AICPU_MESH_MAX_PEERS_PER_ROUND);
 
     // 计算从流以及Notify数量
     resourceRequest.slaveThreadNum = threadNum - 1;
@@ -152,17 +120,7 @@ HcclResult InsTempDpuReduceScatterVMesh::KernelRun(
     }
 
     // 阶段3：HOST对端走DPU、DEVICE对端走AICPU从线程，逐对端交换
-    if (threadNum_ > 1) {
-        std::vector<ThreadHandle> subThreads(templateResource.threads.begin() + 1, templateResource.threads.end());
-        GetNotifyIdxMainToSub(notifyIdxMainToSub_);
-        CHK_RET(PreSyncInterThreads(templateResource.threads[0], subThreads, notifyIdxMainToSub_));
-    }
     CHK_RET(SendRecvData(param, subCommRanks_[0], tempAlgParams, templateResource, threads_));
-    if (threadNum_ > 1) {
-        std::vector<ThreadHandle> subThreads(templateResource.threads.begin() + 1, templateResource.threads.end());
-        GetNotifyIdxSubToMain(notifyIdxSubToMain_);
-        CHK_RET(PostSyncInterThreads(templateResource.threads[0], subThreads, notifyIdxSubToMain_));
-    }
 
     // 阶段4：收齐后本地规约（本rank分片直拷 + 各来源块LocalReduce，DPU只搬数，规约在HBM由AICPU完成）
     if (threadNum_ > 1) {
@@ -210,6 +168,12 @@ HcclResult InsTempDpuReduceScatterVMesh::SendRecvData(
     const OpParam& param, const std::vector<u32>& commRanks, const TemplateDataParams& tempAlgParams,
     const TemplateResource& templateResource, std::vector<ThreadHandle>& threads)
 {
+    const auto runAicpu = [&]() {
+        return RunAicpuDeviceMeshRounds(
+            commRanks, threads, templateResource.channels, [&](const std::vector<u32>& peers, bool) {
+                return RunAicpuTransfer(peers, tempAlgParams, templateResource, threads);
+            });
+    };
     if (templateResource.isDpuThreadEnabled) {
         // 新路径：主流通知DPU线程开工，再由主流把搬运任务下发到DPU线程队列，最后等其完工通知
         CHK_RET(static_cast<HcclResult>(
@@ -221,7 +185,7 @@ HcclResult InsTempDpuReduceScatterVMesh::SendRecvData(
         CHK_RET(RunDpuTransfer(
             templateResource.channels, tempAlgParams, templateResource.dpuThread,
             templateResource.isHcommChannelDrainSupported));
-        CHK_RET(RunAicpuTransfer(commRanks, tempAlgParams, templateResource, threads));
+        CHK_RET(runAicpu());
         CHK_RET(static_cast<HcclResult>(HcommThreadNotifyRecordOnThread(
             templateResource.dpuThread, threads[0], templateResource.dpuThreadNotifyIdxOnMain)));
         CHK_RET(static_cast<HcclResult>(
@@ -247,7 +211,7 @@ HcclResult InsTempDpuReduceScatterVMesh::SendRecvData(
         return HCCL_E_INTERNAL;
     }
     // AICPU部分数据传输
-    CHK_RET(RunAicpuTransfer(commRanks, tempAlgParams, templateResource, threads));
+    CHK_RET(runAicpu());
 
     // 等待dpu完成
     HCCL_INFO("[InsTempDpuReduceScatterVMesh] [SendRecvData] HcommSendRequest run over, sendMsgId[%u]", sendMsgId);

@@ -45,13 +45,15 @@ public:
     void GetNotifyIdxSubToMain(std::vector<u32>& notifyIdxSubToMain) override;
 
 private:
-    HcclResult
-    RunGatherMesh(const std::vector<ThreadHandle>& threads, const std::map<u32, std::vector<ChannelInfo>>& channels);
+    HcclResult RunGatherMesh(
+        const std::vector<ThreadHandle>& threads, const std::map<u32, std::vector<ChannelInfo>>& channels,
+        const std::vector<u32>* peers = nullptr);
     TemplateDataParams tempAlgParams_;
     HcclResult LocalDataCopy(const std::vector<ThreadHandle>& threads);
     HcclResult PostLocalCopy(const std::vector<ThreadHandle>& threads);
     u64 count_{0};
     u32 dataTypeSize_{0};
+    bool groupAicpuMesh_ = false;
 };
 
 } // namespace ops_hccl

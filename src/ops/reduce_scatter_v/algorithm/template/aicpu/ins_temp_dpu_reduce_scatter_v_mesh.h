@@ -70,8 +70,6 @@ private:
     HcclResult PostCopyAndLocalReduce(
         const OpParam& param, const TemplateDataParams& tempAlgParams, std::vector<ThreadHandle>& threads);
 
-    HcclResult GetIntraRankNumFromPhysicalLevels(const TopoInfoWithNetLayerDetails* topoInfo, u32& intraRankNum);
-
     u64 halfMaxTmpMemSize_{0};
     u64 hcclbuffBlockMemSize_{0};
     u64 dataTypeSize_{0};

@@ -53,7 +53,7 @@ public:
 protected:
     HcclResult RunReduceScatter(
         const std::map<u32, std::vector<ChannelInfo>>& channels, const std::vector<ThreadHandle>& threads,
-        const TemplateDataParams& tempAlgParam);
+        const TemplateDataParams& tempAlgParam, const std::vector<u32>* peers = nullptr);
     HcclResult LocalDataCopy(const std::vector<ThreadHandle>& threads, const TemplateDataParams& tempAlgParams);
     u64 processSize_{0};
     u64 count_{0};
@@ -61,6 +61,7 @@ protected:
     std::vector<u64> sizeOut_;
     std::vector<u64> elemOffset_;
     bool supportSymmetricMemAccess_{false};
+    bool groupAicpuMesh_ = false;
 
 private:
     void SetCclSliceStride(const OpParam& param, const TemplateDataParams& tempAlgParams);

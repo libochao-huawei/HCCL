@@ -9,6 +9,7 @@
  */
 
 #include <gtest/gtest.h>
+#include <algorithm>
 #include <map>
 #include <vector>
 
@@ -388,4 +389,29 @@ TEST(Mesh1DTest, GetThreadNumUnevenChannels)
 
     // (4-1)*2+1 = 7（线程按最大值申请，per-peer 截断在 RunReduceScatter 做）
     EXPECT_EQ(tmpl->GetThreadNum(), 7u);
+}
+
+TEST(Mesh1DTest, DpuSequenceLimitsPeerCountButRetainsThreadsPerChannel)
+{
+    constexpr u32 rankCount = 35;
+    constexpr u32 slaveThreadCount = 16 * 2;
+    constexpr char algName[] = "DpuReduceScatterSequenceMeshMesh";
+    auto param = MakeOpParam();
+    std::copy_n(algName, sizeof(algName), param.algName);
+    InsTempReduceScatterMesh1D grouped(param, 0, MakeSubCommRanks(rankCount));
+    InsTempReduceScatterMesh1D ungrouped(MakeOpParam(), 0, MakeSubCommRanks(rankCount));
+    std::map<u32, std::vector<ChannelInfo>> channelMap;
+    for (u32 peer = 1; peer < rankCount; ++peer) {
+        channelMap[peer] = {MakeChannelInfo(3), MakeChannelInfo(8)};
+    }
+    ASSERT_EQ(grouped.SetchannelsPerRank(channelMap), HCCL_SUCCESS);
+    ASSERT_EQ(ungrouped.SetchannelsPerRank(channelMap), HCCL_SUCCESS);
+
+    AlgResourceRequest request{};
+    ASSERT_EQ(grouped.GetRes(request), HCCL_SUCCESS);
+    EXPECT_EQ(grouped.GetThreadNum(), slaveThreadCount + 1);
+    EXPECT_EQ(request.slaveThreadNum, slaveThreadCount);
+    EXPECT_EQ(request.notifyNumOnMainThread, slaveThreadCount);
+    EXPECT_EQ(request.notifyNumPerThread, std::vector<u32>(slaveThreadCount, 1));
+    EXPECT_EQ(ungrouped.GetThreadNum(), (rankCount - 1) * 2 + 1);
 }

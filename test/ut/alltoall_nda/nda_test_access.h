@@ -51,6 +51,14 @@ struct WriteCall {
 
 std::vector<WriteCall>& WriteCalls();
 
+struct ReadCall {
+    ThreadHandle thread;
+    std::vector<DataSlice> src;
+    std::vector<DataSlice> dst;
+};
+
+const std::vector<ReadCall>& ReadCalls();
+
 struct GroupSyncCall {
     bool beforeTransfer;
     size_t writeCount;
@@ -58,10 +66,25 @@ struct GroupSyncCall {
     std::vector<ThreadHandle> subThreads;
     std::vector<u32> notifyIndices;
     size_t handshakeCount;
+    size_t localCopyCount;
+    size_t localReduceCount;
+    size_t threadNotifyCount;
+    size_t dpuPeerCount;
+    size_t readCount;
+};
+
+struct ThreadNotifyCall {
+    bool record;
+    ThreadHandle thread;
+    ThreadHandle dstThread;
+    u32 notifyIdx;
 };
 
 std::vector<GroupSyncCall>& GroupSyncCalls();
+const std::vector<ThreadNotifyCall>& ThreadNotifyCalls();
 std::vector<HcclChannelDesc>& MeshChannelDescs();
+const std::vector<CommTopo>& PriorityMeshTopoRequests();
+std::vector<u32>& DpuTransferPeers();
 
 // NDA 通道级握手原语桩记录（NotifyRecord / NotifyWait / WriteWithNotify），用于断言握手时序
 struct HandshakeCall {

@@ -16,7 +16,7 @@
 
 #include <gtest/gtest.h>
 
-#include "alltoall_mesh_group.h"
+#include "aicpu_mesh_group.h"
 
 namespace ops_hccl {
 
@@ -81,7 +81,7 @@ TEST_F(AlltoAllHierSelectorLogicTest, HierConfiguredWithSingleLevelFallsThrough)
 } // namespace ops_hccl
 
 namespace ops_hccl {
-TEST(AlltoAllMeshGroupTest, CoversPeersOnceAndPairsEndpointsInSameRound)
+TEST(AicpuMeshGroupTest, CoversPeersOnceAndPairsEndpointsInSameRound)
 {
     for (uint32_t size : {1U, 2U, 3U, 16U, 17U, 18U, 32U, 33U, 34U, 65U, 128U}) {
         std::vector<uint32_t> ranks;
@@ -92,24 +92,22 @@ TEST(AlltoAllMeshGroupTest, CoversPeersOnceAndPairsEndpointsInSameRound)
             std::vector<uint32_t> visits(size, 0);
             uint32_t round = 0;
             for (;; ++round) {
-                const auto peers = CalcAlltoAllMeshGroup(ranks, myIndex, round);
+                const auto peers = CalcAicpuMeshRoundPeers(ranks, myIndex, round);
                 if (peers.empty()) {
                     break;
                 }
-                ASSERT_LE(peers.size(), ALLTOALLV_DIRECT_FULLMESH_CONCURRENT_SIZE);
+                ASSERT_LE(peers.size(), AICPU_MESH_MAX_PEERS_PER_ROUND);
                 for (auto peer : peers) {
                     const auto peerIndex
                         = static_cast<uint32_t>(std::find(ranks.begin(), ranks.end(), peer) - ranks.begin());
                     ASSERT_LT(peerIndex, size);
                     ASSERT_NE(peerIndex, myIndex);
                     ++visits[peerIndex];
-                    const auto reversePeers = CalcAlltoAllMeshGroup(ranks, peerIndex, round);
+                    const auto reversePeers = CalcAicpuMeshRoundPeers(ranks, peerIndex, round);
                     EXPECT_NE(std::find(reversePeers.begin(), reversePeers.end(), ranks[myIndex]), reversePeers.end());
                 }
             }
-            EXPECT_EQ(
-                round,
-                (size - 1 + ALLTOALLV_DIRECT_FULLMESH_CONCURRENT_SIZE - 1) / ALLTOALLV_DIRECT_FULLMESH_CONCURRENT_SIZE);
+            EXPECT_EQ(round, (size - 1 + AICPU_MESH_MAX_PEERS_PER_ROUND - 1) / AICPU_MESH_MAX_PEERS_PER_ROUND);
             for (uint32_t i = 0; i < size; ++i) {
                 EXPECT_EQ(visits[i], i == myIndex ? 0U : 1U);
             }
@@ -117,26 +115,26 @@ TEST(AlltoAllMeshGroupTest, CoversPeersOnceAndPairsEndpointsInSameRound)
     }
 }
 
-TEST(AlltoAllMeshGroupTest, MatchesAicpuDistanceOrder)
+TEST(AicpuMeshGroupTest, MatchesAicpuDistanceOrder)
 {
     std::vector<uint32_t> ranks;
     for (uint32_t i = 0; i < 32; ++i) {
         ranks.push_back(i);
     }
     EXPECT_EQ(
-        CalcAlltoAllMeshGroup(ranks, 0, 0),
+        CalcAicpuMeshRoundPeers(ranks, 0, 0),
         (std::vector<uint32_t>{31, 1, 30, 2, 29, 3, 28, 4, 27, 5, 26, 6, 25, 7, 24, 8}));
     EXPECT_EQ(
-        CalcAlltoAllMeshGroup(ranks, 0, 1),
+        CalcAicpuMeshRoundPeers(ranks, 0, 1),
         (std::vector<uint32_t>{23, 9, 22, 10, 21, 11, 20, 12, 19, 13, 18, 14, 17, 15, 16}));
-    EXPECT_TRUE(CalcAlltoAllMeshGroup(ranks, 0, 2).empty());
-    EXPECT_TRUE(CalcAlltoAllMeshGroup({}, 0, 0).empty());
-    EXPECT_TRUE(CalcAlltoAllMeshGroup(ranks, 32, 0).empty());
+    EXPECT_TRUE(CalcAicpuMeshRoundPeers(ranks, 0, 2).empty());
+    EXPECT_TRUE(CalcAicpuMeshRoundPeers({}, 0, 0).empty());
+    EXPECT_TRUE(CalcAicpuMeshRoundPeers(ranks, 32, 0).empty());
 }
 } // namespace ops_hccl
 
 namespace ops_hccl {
-TEST(AlltoAllMeshGroupTest, DeviceFilteringSkipsHostPeersAndContinuesAfterEmptyRound)
+TEST(AicpuMeshGroupTest, DeviceFilteringSkipsHostPeersAndContinuesAfterEmptyRound)
 {
     std::vector<uint32_t> ranks;
     for (uint32_t i = 0; i < 65; ++i) {
@@ -144,16 +142,16 @@ TEST(AlltoAllMeshGroupTest, DeviceFilteringSkipsHostPeersAndContinuesAfterEmptyR
     }
     // rank0's first distance group is HOST-only, but a later group contains DEVICE peers.
     const std::vector<uint32_t> devices{9, 56, 10, 55, 11, 54, 12, 53, 13, 52, 14, 51, 15, 50, 16, 49, 17, 48};
-    EXPECT_TRUE(CalcAlltoAllMeshGroup(ranks, 0, 0, &devices).empty());
-    EXPECT_EQ(CalcAlltoAllMeshGroup(ranks, 0, 1, &devices).size(), 16U);
-    EXPECT_EQ(CalcAlltoAllMeshGroup(ranks, 0, 2, &devices).size(), 2U);
+    EXPECT_TRUE(CalcAicpuMeshRoundPeers(ranks, 0, 0, &devices).empty());
+    EXPECT_EQ(CalcAicpuMeshRoundPeers(ranks, 0, 1, &devices).size(), 16U);
+    EXPECT_EQ(CalcAicpuMeshRoundPeers(ranks, 0, 2, &devices).size(), 2U);
     std::vector<uint32_t> covered;
     for (uint32_t round = 0; round < 4; ++round) {
-        const auto group = CalcAlltoAllMeshGroup(ranks, 0, round, &devices);
+        const auto group = CalcAicpuMeshRoundPeers(ranks, 0, round, &devices);
         covered.insert(covered.end(), group.begin(), group.end());
         for (auto peer : group) {
             const std::vector<uint32_t> reverseDevices{0};
-            const auto reverse = CalcAlltoAllMeshGroup(ranks, peer, round, &reverseDevices);
+            const auto reverse = CalcAicpuMeshRoundPeers(ranks, peer, round, &reverseDevices);
             EXPECT_NE(std::find(reverse.begin(), reverse.end(), 0), reverse.end());
         }
     }
@@ -162,6 +160,6 @@ TEST(AlltoAllMeshGroupTest, DeviceFilteringSkipsHostPeersAndContinuesAfterEmptyR
     std::sort(expected.begin(), expected.end());
     EXPECT_EQ(covered, expected);
     const std::vector<uint32_t> noDevices;
-    EXPECT_TRUE(CalcAlltoAllMeshGroup(ranks, 0, 0, &noDevices).empty());
+    EXPECT_TRUE(CalcAicpuMeshRoundPeers(ranks, 0, 0, &noDevices).empty());
 }
 } // namespace ops_hccl

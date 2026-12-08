@@ -124,8 +124,7 @@ HcclResult InsTempAlltoAllVMesh1D::CalcRes(
         channelsPerRank_ = CalcChannelsPerRank(level0Channels);
     }
     HCCL_INFO("[InsTempAlltoAllVMesh1D][CalcRes] channelsPerRank_ is [%u]", channelsPerRank_);
-    resourceRequest.slaveThreadNum
-        = std::min(ALLTOALLV_DIRECT_FULLMESH_CONCURRENT_SIZE, templateRankSize_ - 1) * channelsPerRank_;
+    resourceRequest.slaveThreadNum = std::min(AICPU_MESH_MAX_PEERS_PER_ROUND, templateRankSize_ - 1) * channelsPerRank_;
     for (u32 index = 0; index < resourceRequest.slaveThreadNum; index++) {
         // 从流的notify数量以rank间channel数的最大值为准，用于和主流同步以及同一个rank多条链路间的同步
         resourceRequest.notifyNumPerThread.push_back(channelsPerRank_);
@@ -139,7 +138,7 @@ u64 InsTempAlltoAllVMesh1D::CalcScratchMultiple(BufferType inBuffType, BufferTyp
     (void)inBuffType;
     (void)outBuffType;
     // 分组fullmesh，每轮最多通信maxConcurrentSize_个
-    concurrentSendRecvNum_ = std::min(ALLTOALLV_DIRECT_FULLMESH_CONCURRENT_SIZE, templateRankSize_ - 1);
+    concurrentSendRecvNum_ = std::min(AICPU_MESH_MAX_PEERS_PER_ROUND, templateRankSize_ - 1);
     return concurrentSendRecvNum_;
 }
 

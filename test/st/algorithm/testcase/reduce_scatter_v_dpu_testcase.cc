@@ -174,8 +174,5 @@ TEST_F(ST_REDUCE_SCATTER_V_DPU_TEST, host_dpu_reduce_scatter_v_2srv_8rank_int8_u
     RunReduceScatterVDpu(topoMeta, vDataDes, HcclReduceOp::HCCL_REDUCE_SUM);
 }
 
-// 注: InsTempDpuReduceScatterVMesh::CalcRes 的 MESH_1D_CLOS(UBX)分支(level0Topo==MESH_1D_CLOS &&
-// !level0PcieMix && deviceNumPerModule>1, GetIntraRankNumFromPhysicalLevels + intraRankNum-1线程) LLT不可达:
-// ST topo模型 L0 仅能构造 MESH_1D 框内形态(2D网格场景 L0 为3实例, 落入默认CLOS), GenTopoMeta 3层拓扑
-// L0 仍为 MESH_1D, 均不满足 topoInstNum==2(1×CLOS+1×1DMESH)的 UBX 形态; 该分支线程数计算与
-// 通道申请正确性留作 UBX 环境联调项
+// 现有 ST 拓扑无法构造 L0 同时包含一个 CLOS 实例和一个 1D Mesh 实例的 UBX 形态。
+// UBX 联调时核对选中的通道，以及按 DEVICE 对端去重后计算的总线程数（含主线程，限制在 1 到 16）。

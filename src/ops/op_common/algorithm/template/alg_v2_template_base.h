@@ -14,6 +14,8 @@
 #include "common_alg_template_base.h"
 #include "cost_model.h"
 
+#include <functional>
+
 namespace ops_hccl {
 
 class InsAlgTemplateBase : public CommonAlgTemplateBase {
@@ -65,6 +67,20 @@ protected:
         }
         resourceRequest.notifyNumOnMainThread = threadNum - 1;
     }
+
+    // 对完整子通信域 ranks 统一编号并分轮，可用 selectedRanks 限制实际参与通信的对端。
+    // threadNum 包含主线程 threads[0]。每个非空轮次执行主从同步、下发回调、再同步，复用同一批 Notify。
+    // 回调的 firstRound 表示编号为 0 的轮次。若筛选后第 0 轮为空，该轮不调用回调。
+    HcclResult RunAicpuMeshRounds(
+        const std::vector<u32>& ranks, const std::vector<ThreadHandle>& threads, u32 threadNum,
+        const std::function<HcclResult(const std::vector<u32>&, bool)>& runRound,
+        const std::vector<u32>* selectedRanks = nullptr);
+    // 根据已建通道筛出 DEVICE 对端，按完整子通信域分轮。无 DEVICE 对端时跳过 AICPU 收发。
+    // 回调的 firstRound 沿用 RunAicpuMeshRounds 的轮次语义。
+    HcclResult RunAicpuDeviceMeshRounds(
+        const std::vector<u32>& ranks, const std::vector<ThreadHandle>& threads,
+        const std::map<u32, std::vector<ChannelInfo>>& channels,
+        const std::function<HcclResult(const std::vector<u32>&, bool)>& runRound);
 
     OpMode opMode_; // 单算子还是图模式
     u32 root_ = 0;  // 一般是scatter、broadcast需要

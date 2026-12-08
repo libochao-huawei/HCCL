@@ -71,8 +71,6 @@ private:
     HcclResult PostCopyDataToRecvBuf(
         const std::vector<u32>& commRanks, const TemplateDataParams& tempAlgParams, std::vector<ThreadHandle>& threads);
 
-    HcclResult GetIntraRankNumFromPhysicalLevels(const TopoInfoWithNetLayerDetails* topoInfo, u32& intraRankNum);
-
     u64 hcclbuffBlockMemSize_{0};
     u64 dataTypeSize_{0};
     std::vector<ThreadHandle> threads_;

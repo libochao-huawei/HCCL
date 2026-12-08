@@ -8,19 +8,22 @@
  * See LICENSE in the root of the software repository for the full text of the License.
  */
 
-#ifndef ALLTOALL_MESH_GROUP_H
-#define ALLTOALL_MESH_GROUP_H
+#ifndef AICPU_MESH_GROUP_H
+#define AICPU_MESH_GROUP_H
 
 #include <algorithm>
 #include <cstdint>
 #include <vector>
 
 namespace ops_hccl {
-const uint32_t ALLTOALLV_DIRECT_FULLMESH_CONCURRENT_SIZE = 16;
+// AICPU Mesh 通用的单轮对端数上限，供 AlltoAll、AllGather、Gather 和 ReduceScatter 共用。
+const uint32_t AICPU_MESH_MAX_PEERS_PER_ROUND = 16;
 
-// Pair both directions at the same distance so both endpoints select each other in the same round.
-// Rank-list indices, rather than user rank IDs, define the circular order.
-inline std::vector<uint32_t> CalcAlltoAllMeshGroup(
+// 计算本 rank 在指定轮次要通信的对端，roundIdx 从 0 开始，每轮最多 16 个对端。
+// ranks 是各 rank 共用的完整子通信域有序列表，myIndex 是本 rank 在其中的下标。
+// 按列表下标的环形距离配对，保证通信两端落在同一轮。
+// selectedRanks 非空指针时，只保留其中的对端，筛选不改变对端原有的轮次。
+inline std::vector<uint32_t> CalcAicpuMeshRoundPeers(
     const std::vector<uint32_t>& ranks, uint32_t myIndex, uint32_t roundIdx,
     const std::vector<uint32_t>* selectedRanks = nullptr)
 {
@@ -28,7 +31,7 @@ inline std::vector<uint32_t> CalcAlltoAllMeshGroup(
     if (rankSize <= 1 || myIndex >= rankSize) {
         return {};
     }
-    const uint64_t concurrentSize = std::min<uint64_t>(ALLTOALLV_DIRECT_FULLMESH_CONCURRENT_SIZE, rankSize - 1);
+    const uint64_t concurrentSize = std::min<uint64_t>(AICPU_MESH_MAX_PEERS_PER_ROUND, rankSize - 1);
     const uint64_t pairsPerRound = (concurrentSize + 1) / 2;
     const uint64_t firstDistance = static_cast<uint64_t>(roundIdx) * pairsPerRound + 1;
     const uint64_t endDistance = std::min(firstDistance + pairsPerRound, rankSize / 2 + 1);
@@ -54,4 +57,4 @@ inline std::vector<uint32_t> CalcAlltoAllMeshGroup(
 }
 } // namespace ops_hccl
 
-#endif // ALLTOALL_MESH_GROUP_H
+#endif // AICPU_MESH_GROUP_H
