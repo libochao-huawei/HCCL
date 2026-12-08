@@ -76,6 +76,10 @@ template <typename AlgTopoMatch>
 HcclResult InsV2AlltoAllSequenceExecutor<AlgTopoMatch>::CalcAlgHierarchyInfoV2(
     TopoInfoWithNetLayerDetails* topoInfo, AlgHierarchyInfoForAllLevel& algHierarchyInfo, const AlgAttrs& algAttrs)
 {
+    // 插件可以直接指定算法，资源构建阶段也需校验拓扑硬前提。
+    if (algAttrs.topo.topoPrecondCheck && !algAttrs.topo.topoPrecondCheck(topoInfo)) {
+        return HCCL_E_NOT_SUPPORT;
+    }
     myRank_ = topoInfo->userRank;
     rankSize_ = topoInfo->userRankSize;
     devType_ = topoInfo->deviceType;
@@ -694,8 +698,17 @@ AlgNetMeta InsV2AlltoAllSequenceExecutor<AlgTopoMatch>::GetAlgNetMeta(
 REGISTER_EXECUTOR_BY_TOPO(
     HcclCMDType::HCCL_CMD_ALLTOALL, AicpuAllToAllSequenceMeshMesh, InsV2AlltoAllSequenceExecutor, TopoMatchTwoLevel);
 
-REGISTER_ALG_ATTRS(AicpuAllToAllSequenceMeshMesh, topo.minTopoLevelNum = TOPO_LEVEL_NUM_2;
-                   topo.maxTopoLevelNum = TOPO_LEVEL_NUM_3; topo.supportLevel0Topos = LEVEL0_TOPO_MESH_1D;);
+REGISTER_ALG_ATTRS(
+    AicpuAllToAllSequenceMeshMesh, topo.minTopoLevelNum = TOPO_LEVEL_NUM_2; topo.maxTopoLevelNum = TOPO_LEVEL_NUM_3;
+    topo.supportLevel0Topos = LEVEL0_TOPO_MESH_1D | LEVEL0_TOPO_MESH_1D_CLOS | LEVEL0_TOPO_CLOS;
+    // 拒入 UBX 非对称（GCD 打平）与 CLOS/MESH_1D_CLOS 的 pcieMix 形态：AllToAll 在
+    // NO_L1NHR_CHECK_OPS 豁免集内，selector 过滤不生效，须在注册处显式拦截
+    topo.topoPrecondCheck = [](const TopoInfoWithNetLayerDetails* topo) -> bool {
+        if (topo->level0PcieMix && topo->level0Topo != Level0Shape::MESH_1D) {
+            return false;
+        }
+        return topo->level0Topo != Level0Shape::MESH_1D_CLOS || topo->netLayerDetails.localNetInsSizeOfLayer[0] == 1;
+    };);
 
 #ifndef AICPU_COMPILE
 #if CANN_VERSION_NUM >= CANN_VERSION(9, 0, 0)
