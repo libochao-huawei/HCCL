@@ -572,6 +572,94 @@ class ProfCsvStructureTest(unittest.TestCase):
 class ProfValidateArgsTest(unittest.TestCase):
     """P09 参数白名单校验。"""
 
+    def test_boolean_stepbytes_rejected(self):
+        for value in (True, False):
+            with self.subTest(stepbytes=value):
+                with self.assertRaisesRegex(ValueError, "stepbytes.*integer"):
+                    perf_test.expand_requested_sizes(1, 3, value, None)
+                with self.assertRaisesRegex(ValueError, "--stepbytes.*integer"):
+                    perf_test.validate_args(self._args(stepbytes=value))
+
+    def test_range_without_steps_preserves_first_size(self):
+        args = self._args(minbytes="1K", maxbytes="4K")
+        op_types, _, _, _ = perf_test.validate_args(args)
+        self.assertEqual(op_types, ["allreduce"])
+        self.assertEqual(perf_test.expand_requested_sizes(1024, 4096, None, None), [1024])
+
+    def test_collect_plan_reuses_validated_sizes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            args = self._args(minbytes="1K", maxbytes="4K", stepfactor=2)
+            args.output = os.path.join(tmp, "out.csv")
+            args.warmup_iters, args.iters = 1, 1
+            ctx = mock.Mock(args=args, topo={field: 1 for field in tuner_common.RANKS_FIELDS},
+                            mpi_flavor="mpich", hccl_buffsize=None)
+            plan = mock.Mock(op_types=["allreduce"], engines=[], data_types=["fp32"], reduce_ops=["sum"])
+            with mock.patch.object(perf_test, "expand_requested_sizes",
+                                   wraps=perf_test.expand_requested_sizes) as expand:
+                perf_test.validate_args(args)
+                with mock.patch.object(perf_test, "check_size_coverage", return_value=[]) as coverage:
+                    perf_test.log_collect_plan(ctx, plan, {}, 0)
+            self.assertEqual(expand.call_count, 1)
+            self.assertEqual(coverage.call_args[0][-1], [1024, 2048, 4096])
+
+    def test_invalid_stepfactor_rejected(self):
+        for value in (0.0, 0.5, 1.0, float("nan"), float("inf"), float("-inf")):
+            with self.subTest(stepfactor=value):
+                with self.assertRaisesRegex(ValueError, "--stepfactor.*greater than 1"):
+                    perf_test.validate_args(self._args(stepfactor=value))
+        perf_test.validate_args(self._args(stepfactor=2.0))
+
+    def test_size_expansion_rejects_invalid_stepfactor(self):
+        for value in (0.0, 0.5, 1.0, float("nan"), float("inf"), float("-inf")):
+            with self.subTest(stepfactor=value):
+                with self.assertRaisesRegex(ValueError, "stepfactor.*greater than 1"):
+                    perf_test.expand_requested_sizes(1, 3, None, value)
+        self.assertEqual(perf_test.expand_requested_sizes(1, 4, None, 2), [1, 2, 4])
+        self.assertIsNone(perf_test.expand_requested_sizes(None, None, None, 1))
+
+    def test_nonpositive_stepbytes_rejected(self):
+        for value in (0, -1):
+            with self.subTest(stepbytes=value):
+                with self.assertRaisesRegex(ValueError, "--stepbytes.*positive"):
+                    perf_test.validate_args(self._args(stepbytes=value))
+        perf_test.validate_args(self._args(stepbytes=1))
+
+    def test_size_expansion_rejects_nonpositive_stepbytes(self):
+        for value in (0, -1, 0.5, float("nan"), float("inf")):
+            with self.subTest(stepbytes=value):
+                with self.assertRaisesRegex(ValueError, "stepbytes.*positive"):
+                    perf_test.expand_requested_sizes(1, 3, value, None)
+        self.assertEqual(perf_test.expand_requested_sizes(1, 3, 1, None), [1, 2, 3])
+
+    def test_size_expansion_rejects_fractional_stepbytes(self):
+        for value in (1.5, 2.9):
+            with self.subTest(stepbytes=value):
+                with self.assertRaisesRegex(ValueError, "stepbytes.*integer"):
+                    perf_test.expand_requested_sizes(1, 6, value, None)
+        for value in (1, 1.0, "1"):
+            with self.subTest(stepbytes=value):
+                self.assertEqual(perf_test.expand_requested_sizes(1, 3, value, None), [1, 2, 3])
+
+    def test_bad_stepbytes_stops_before_preflight(self):
+        for value in ("0", "-1"):
+            with self.subTest(stepbytes=value), mock.patch.object(perf_test, "preflight") as preflight:
+                with self.assertLogs(perf_test.logger, level="ERROR") as logs:
+                    result = perf_test.main(["--op-types", "allreduce", "--np-total", "8",
+                                             "--minbytes", "1K", "--maxbytes", "2K", "--stepbytes", value])
+                self.assertEqual(result, 1)
+                self.assertTrue(any("--stepbytes must be positive" in line for line in logs.output))
+                preflight.assert_not_called()
+
+    def test_bad_stepfactor_stops_before_preflight(self):
+        for value in ("0", "1", "nan", "inf"):
+            with self.subTest(stepfactor=value), mock.patch.object(perf_test, "preflight") as preflight:
+                with self.assertLogs(perf_test.logger, level="ERROR") as logs:
+                    result = perf_test.main(["--op-types", "allreduce", "--np-total", "8",
+                                             "--minbytes", "1K", "--maxbytes", "2K", "--stepfactor", value])
+                self.assertEqual(result, 1)
+                self.assertTrue(any("--stepfactor must be finite and greater than 1" in line for line in logs.output))
+                preflight.assert_not_called()
+
     def test_v_series_op_rejected(self):
         with self.assertRaises(ValueError):
             perf_test.validate_args(self._args(op_types="allreduce,allgatherv"))
@@ -1762,6 +1850,24 @@ class ProfProbeRoundTest(unittest.TestCase):
 
 class ProfSizeCoverageTest(unittest.TestCase):
     """档位参数归一 / 请求档位展开 / 计划前档位覆盖自检。"""
+
+    def test_excessive_requested_sizes_are_rejected(self):
+        with mock.patch.object(perf_test, "MAX_REQUESTED_SIZES", 10, create=True):
+            self.assertEqual(len(perf_test.expand_requested_sizes(1, 10, 1, None)), 10)
+            for stepbytes, stepfactor in ((1, None), (None, 1.0000001)):
+                with self.subTest(stepbytes=stepbytes, stepfactor=stepfactor):
+                    with self.assertRaisesRegex(ValueError, "too many.*sizes"):
+                        perf_test.expand_requested_sizes(1, 11, stepbytes, stepfactor)
+
+    def test_excessive_sizes_stop_before_preflight(self):
+        with mock.patch.object(perf_test, "MAX_REQUESTED_SIZES", 10):
+            with mock.patch.object(perf_test, "preflight") as preflight:
+                with self.assertLogs(perf_test.logger, level="ERROR") as logs:
+                    result = perf_test.main(["--op-types", "allreduce", "--np-total", "8",
+                                             "--minbytes", "1", "--maxbytes", "11", "--stepbytes", "1"])
+                self.assertEqual(result, 1)
+                self.assertTrue(any("too many requested sizes" in line for line in logs.output))
+                preflight.assert_not_called()
 
     def test_size_params_normalized(self):
         # "1K"/"1M"/"2" 归一为字节与数值，等价于手写 1024/1048576/2.0

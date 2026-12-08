@@ -90,8 +90,8 @@ python3 perf_test.py --op-types allreduce,allgather --engines aicpu,ccusched --n
 | `--npus` | 否 | 自动推导 | 每台服务器的 NPU 数，透传给 hccl_test `-p`。缺省自动推导：`np-total ÷ 服务器行数`（hostfile 非注释行数），如 `--np-total 16` + 2 行 hostfile → 每机 8；单机即 `np-total`；除不尽时启动报错，需显式指定 |
 | `--hostfile` | 否 | 不传则单机（servers=1） | 多机 hostfile 文件，单机不用传。MPICH 语法：每行写一条 `IP:每机NPU数`（如 `10.10.130.22:8`）或纯 `IP`，`#` 开头的注释行和空行忽略；两种格式不可混用。Open MPI 语法：每行 `IP slots=每机NPU数`（如 `10.10.130.22 slots=8`） |
 | `--minbytes` / `--maxbytes` | 否 | 不传则不限定区间 | 数据量区间，对应 `-b` / `-e`；两者必须同时给。单位：纯数字按字节，`K`/`M`/`G` 后缀按 1024 进制（1K=1024B，1M=1024K），支持小数（如 `1.5K`） |
-| `--stepbytes` | 否 | 不传则 hccl_test 默认序列 | 线性步进（字节），正整数，对应 `-i`，与 `--stepfactor` 互斥；两者都不传时由 hccl_test 按默认序列扫点 |
-| `--stepfactor` | 否 | 不传则 hccl_test 默认序列 | 等比步进因子，对应 `-f`，浮点（典型值 2，即 1K→2K→4K…）；与 `--stepbytes` 互斥 |
+| `--stepbytes` | 否 | 不传则 hccl_test 默认序列 | 线性步进（字节），正整数，对应 `-i`，与 `--stepfactor` 互斥；显式区间最多 100000 个档位；两者都不传时由 hccl_test 按默认序列扫点 |
+| `--stepfactor` | 否 | 不传则 hccl_test 默认序列 | 等比步进因子，对应 `-f`，须为大于 1 的有限浮点数（典型值 2，即 1K→2K→4K…）；与 `--stepbytes` 互斥；显式区间最多 100000 个档位 |
 | `--data-types` | 否 | `fp32` | 数据类型，逗号分隔，支持 `int8`/`uint8`/`int16`/`uint16`/`int32`/`uint32`/`int64`/`uint64`/`fp16`/`fp32`/`fp64`/`bfp16`/`fp8e5m2`/`fp8e4m3`/`fp8e8m0`/`hif8`，对应 `-d` |
 | `--reduce-ops` | 否 | `sum` | reduce 类算子的操作类型，逗号分隔，支持 `sum`/`prod`/`max`/`min`，对应 `-o`；probe 按该维度展开，非 reduce 类算子不受影响 |
 | `--engines` | 否 | `all` | 采集引擎，支持 `aicpu` / `aiv` / `dpu` / `ccums` / `ccusched`，`all` 展开全部（见下方说明） |

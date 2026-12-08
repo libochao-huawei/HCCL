@@ -33,6 +33,7 @@ import csv
 import itertools
 import json
 import logging
+import math
 import os
 import re
 import shutil
@@ -92,6 +93,8 @@ PROF_ENGINES = ("aicpu", "aiv", "dpu", "ccums", "ccusched")
 # 探测依赖 -a（仅 950 系有效），910B 暂不支持。
 PROBE_WARMUP = 0
 PROBE_ITERS = 1
+# 在 probe 前限制显式扫描的档位数，避免构造过大的档位列表。
+MAX_REQUESTED_SIZES = 100000
 # probe 轮 slog 注入：INFO 级（costTable 为 HCCL_INFO 打印），落专用目录；存原值恢复
 PROBE_LOG_LEVEL = "1"
 PROBE_ENV_KEYS = ("ASCEND_GLOBAL_LOG_LEVEL", "ASCEND_PROCESS_LOG_PATH")
@@ -554,8 +557,10 @@ def parse_args(argv=None):
                         help="算子白名单 8 种，逗号分隔多值，支持 all")
     parser.add_argument("--minbytes", default=None, help="数据量区间起始（K/M/G 后缀），对应 -b")
     parser.add_argument("--maxbytes", default=None, help="数据量区间结束（K/M/G 后缀），对应 -e")
-    parser.add_argument("--stepbytes", type=int, default=None, help="线性步进（Bytes），对应 -i，与 --stepfactor 互斥")
-    parser.add_argument("--stepfactor", type=float, default=None, help="等比因子，对应 -f，与 --stepbytes 互斥")
+    parser.add_argument("--stepbytes", type=int, default=None,
+                        help="线性步进（Bytes），正整数，对应 -i，与 --stepfactor 互斥；显式区间最多 100000 档")
+    parser.add_argument("--stepfactor", type=float, default=None,
+                        help="等比因子，有限且大于 1，对应 -f，与 --stepbytes 互斥；显式区间最多 100000 档")
     parser.add_argument("--data-types", default="fp32", help="dtype 16 种，逗号分隔多值，默认 fp32，对应 -d")
     parser.add_argument("--reduce-ops", default="sum",
                         help="reduce 类算子操作类型，逗号分隔多值（sum,prod），默认 sum，对应 -o；"
@@ -592,8 +597,22 @@ def parse_args(argv=None):
     return parser.parse_args(argv)
 
 
+def _validate_steps(stepbytes, stepfactor, prefix=""):
+    """统一校验 CLI 和区间展开的步进；prefix 用于错误信息中的参数名前缀。"""
+    if stepbytes is not None:
+        try:
+            step = int(stepbytes)
+        except (TypeError, ValueError, OverflowError):
+            raise ValueError("{}stepbytes must be positive and an integer".format(prefix))
+        if isinstance(stepbytes, bool) or step <= 0 or (
+                not isinstance(stepbytes, (str, bytes)) and step != stepbytes):
+            raise ValueError("{}stepbytes must be positive and an integer".format(prefix))
+    if stepfactor is not None and (not math.isfinite(stepfactor) or stepfactor <= 1):
+        raise ValueError("{}stepfactor must be finite and greater than 1".format(prefix))
+
+
 def validate_args(args):
-    """CLI 参数白名单校验：op-type / engine / dtype / reduce-op / 区间 / 步进互斥。"""
+    """校验 CLI 参数，并缓存请求档位供采集计划复用。"""
     op_types = expand_list(args.op_types, OP_TYPES, "op_type")
     # v 系列（allgatherv / reducescatterv / alltoallvc）不在白名单，expand_list 直接报错
     if args.engines.strip() == "all":
@@ -606,9 +625,15 @@ def validate_args(args):
         raise ValueError("--stepbytes and --stepfactor are mutually exclusive")
     if (args.minbytes is None) != (args.maxbytes is None):
         raise ValueError("--minbytes and --maxbytes must be given together")
+    args._requested_sizes = None
     if args.minbytes is not None:
-        if parse_bytes(args.minbytes) > parse_bytes(args.maxbytes):
+        minbytes, maxbytes = parse_bytes(args.minbytes), parse_bytes(args.maxbytes)
+        if minbytes > maxbytes:
             raise ValueError("--minbytes > --maxbytes")
+        args._requested_sizes = expand_requested_sizes(
+            minbytes, maxbytes, args.stepbytes, args.stepfactor, "--")
+    else:
+        _validate_steps(args.stepbytes, args.stepfactor, "--")
     if args.hostfile and not os.path.isfile(args.hostfile):
         raise ValueError("hostfile not found: {}".format(args.hostfile))
     return op_types, engines, data_types, reduce_ops
@@ -895,16 +920,20 @@ def _size_params(args):
     }
 
 
-def expand_requested_sizes(minbytes, maxbytes, stepbytes, stepfactor):
+def expand_requested_sizes(minbytes, maxbytes, stepbytes, stepfactor, prefix=""):
     """按 -b/-e/-i/-f 语义展开请求档位（与 hccl_test 扫点一致）。
 
     未给 --minbytes 返回 None（hccl_test 默认序列不可预知）；给了区间但未给步进时
-    仅首档可预知，返回单元素列表做最小核对。
+    仅首档可预知，返回单元素列表做最小核对。prefix 用于错误信息中的参数名前缀。
     """
     if minbytes is None:
         return None
+    _validate_steps(stepbytes, stepfactor, prefix)
     sizes, cur = [], int(minbytes)
     while cur <= maxbytes:
+        if len(sizes) >= MAX_REQUESTED_SIZES:
+            raise ValueError("too many requested sizes (limit {}); increase the step or reduce the range".format(
+                MAX_REQUESTED_SIZES))
         sizes.append(cur)
         if stepbytes is not None:
             cur += int(stepbytes)
@@ -1254,10 +1283,14 @@ def log_collect_plan(ctx, plan, probe_payload, total_runs):
     if unresolved:
         logger.info("[perf_test] unresolved : {} names excluded (e.g. {})".format(
             len(unresolved), ", ".join(item["reg_name"] for item in unresolved[:5])))
-    sp = _size_params(args)
+    if "_requested_sizes" in vars(args):
+        requested_sizes = args._requested_sizes
+    else:
+        sp = _size_params(args)
+        requested_sizes = expand_requested_sizes(sp["minbytes"], sp["maxbytes"],
+                                                sp["stepbytes"], sp["stepfactor"])
     for warn in check_size_coverage(probe_payload, plan.op_types, plan.data_types, plan.reduce_ops,
-                                    expand_requested_sizes(sp["minbytes"], sp["maxbytes"],
-                                                           sp["stepbytes"], sp["stepfactor"])):
+                                    requested_sizes):
         logger.warning("[perf_test] WARN {} , rows will be fallback".format(warn))
     size_desc = "{}..{}".format(args.minbytes, args.maxbytes) if args.minbytes else "default"
     step_desc = ("stepbytes {}".format(args.stepbytes) if args.stepbytes is not None
