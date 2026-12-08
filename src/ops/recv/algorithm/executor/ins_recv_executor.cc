@@ -251,7 +251,14 @@ HcclResult InsRecvExecutor::OrchestrateOpbase(
         std::vector<u64> elemCountOut;
         std::vector<u64> sizeOut;
         std::vector<u64> elemOffset;
-        CHK_RET(CalcDataSplitByChannel(transferCount, dataTypeSize_, channels, elemCountOut, sizeOut, elemOffset));
+        // 多轮 OPBASE 的尾轮不能按比例重切（ccl 跨轮复用，重切会使后通道切片落入
+        // 前通道地盘踩踏在途数据），改用满轮地盘截取；满轮/单轮按比例切分保持不变
+        if (currentOffset > 0 && transferCount < maxLoopTransCount_) {
+            CHK_RET(TruncateSplitToTailRound(
+                transferCount, dataTypeSize_, maxLoopTransCount_, channels, elemCountOut, sizeOut, elemOffset));
+        } else {
+            CHK_RET(CalcDataSplitByChannel(transferCount, dataTypeSize_, channels, elemCountOut, sizeOut, elemOffset));
+        }
         for (u32 channelIdx = 0; channelIdx < channelNum; channelIdx++) {
             if (elemCountOut[channelIdx] == 0) {
                 continue;

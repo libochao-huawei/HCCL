@@ -34,10 +34,9 @@ constexpr u32 SMALL_SIZE_512KB = 512 * 1024;
 
 constexpr s32 INVALID_RANKID = INT32_MAX;
 
-// P2P Send/Recv 按通道带宽加权切分：权重取 ChannelInfo.portGroupSize（0 时按 1 防御），口径同
-// CalcDataSplitByPortGroupCommon。通道均为对角/直连链路，两端 portGroupSize 对称，切分确定一致。
-// 按 HCCL_MIN_SLICE_ALIGN(128B) 向下对齐，加权余数归权重最大通道，尾块归最后一个通道
-// （保证非末尾通道的偏移始终 128B 对齐）。elemCountOut 为元素个数；sizeOut/elemOffset 为字节。
+// P2P Send/Recv 按通道带宽加权切分：权重取 ChannelInfo.portGroupSize（0 时按 1 防御），
+// 加权余数归权重最大通道，尾块归最后一个通道。满轮/单轮/OFFLOAD 用此函数。
+// elemCountOut 为元素个数；sizeOut/elemOffset 为字节。
 inline HcclResult CalcDataSplitByChannel(
     const u64 totalDataCount, const u64 dataTypeSize, const std::vector<ChannelInfo>& channels,
     std::vector<u64>& elemCountOut, std::vector<u64>& sizeOut, std::vector<u64>& elemOffset)
@@ -87,6 +86,25 @@ inline HcclResult CalcDataSplitByChannel(
         offset += elemCount * dataTypeSize;
     }
     return HcclResult::HCCL_SUCCESS;
+}
+
+// 多轮 OPBASE 尾轮专用：先按满轮比例切分得到各通道地盘，再截取到本轮剩余量。
+// 尾轮不能按比例重切（会使后通道切片落入前通道地盘，与前通道在途写入并发踩踏共享 ccl）。
+inline HcclResult TruncateSplitToTailRound(
+    const u64 totalDataCount, const u64 dataTypeSize, const u64 fullDataCount, const std::vector<ChannelInfo>& channels,
+    std::vector<u64>& elemCountOut, std::vector<u64>& sizeOut, std::vector<u64>& elemOffset)
+{
+    // 按满轮切一次，得到地盘边界（与满轮行为逐字节一致）
+    CHK_RET(CalcDataSplitByChannel(fullDataCount, dataTypeSize, channels, elemCountOut, sizeOut, elemOffset));
+    // 截取到本轮实际数据量（min 天然包含非对齐尾块，不需要单独追加）
+    const u32 channelNum = static_cast<u32>(channels.size());
+    for (u32 channelIdx = 0; channelIdx < channelNum; channelIdx++) {
+        const u64 startElems = elemOffset[channelIdx] / dataTypeSize;
+        const u64 avail = (totalDataCount > startElems) ? totalDataCount - startElems : 0;
+        elemCountOut[channelIdx] = std::min(elemCountOut[channelIdx], avail);
+        sizeOut[channelIdx] = elemCountOut[channelIdx] * dataTypeSize;
+    }
+    return HCCL_SUCCESS;
 }
 
 struct SliceInfo {
