@@ -20,8 +20,6 @@
 #include "coll_alg_v2_exec_registry.h"
 #include "alg_attrs_registry.h"
 #ifndef AICPU_COMPILE
-#include "alg_env_config.h"
-#include "barrier_rhd_config.h"
 #include "cost_model.h"
 #include "op_common.h"
 #endif
@@ -87,37 +85,15 @@ namespace {
     }
 
 #ifndef AICPU_COMPILE
-    bool HasExplicitBarrierRhdConfig(HcclComm comm, const char* algName, OpExecuteConfig engine)
-    {
-        std::string config;
-        if (HcclGetHcclAlgo(comm, config) != HCCL_SUCCESS || config.empty()) {
-            config = GetEnv("HCCL_ALGO");
-        }
-        HcclAlgoParser parser;
-        if (config.empty() || config == "EmptyString" || parser.Parser(config) != HCCL_SUCCESS) {
-            return false;
-        }
-        const auto& allAlgos = *GetAllAlgos();
-        std::vector<const char*> barrierNames;
-        for (int i = 0; i < allAlgos.count; ++i) {
-            const auto& alg = allAlgos.algElements[i];
-            if (alg.opType == HcclCMDType::HCCL_CMD_BARRIER && alg.algName != nullptr) {
-                barrierNames.push_back(alg.algName);
-            }
-        }
-        // 支持 Barrier 的候选引擎中，HOSTCPU 模式仅查 Dpu，其余模式也允许 Aicpu。
-        const std::vector<std::string> enginePrefixes = engine == OpExecuteConfig::HOSTCPU ?
-                                                            std::vector<std::string>{"Dpu"} :
-                                                            std::vector<std::string>{"Aicpu", "Dpu"};
-        return IsBarrierRhdExplicitlyConfigured(parser, algName, barrierNames, enginePrefixes);
-    }
-
+    // 算法层与物理层的对应关系由拓扑匹配器裁决。
     TopoAttrs MakeBarrierRhdTopo(u8 levelNum, bool hostDpu, OpExecuteConfig engine, std::vector<AlgoType> algoTypes)
     {
         const bool allowRail = levelNum == BARRIER_TWO_LEVELS && !hostDpu;
         TopoAttrs topo;
-        topo.minTopoLevelNum = levelNum;
-        topo.maxTopoLevelNum = allowRail ? HCCL_LOGIC_TOPO_LEVEL_NUM : levelNum;
+        if (allowRail) {
+            // 分轨拓扑最多四层。
+            topo.maxTopoLevelNum = HCCL_LOGIC_TOPO_LEVEL_NUM;
+        }
         topo.supportLevel0Topos = LEVEL0_TOPO_MESH_1D;
         topo.isHostDpuOnly = hostDpu;
         topo.supportDevTypes = {HcclDevType::DEV_TYPE_950};
@@ -128,10 +104,6 @@ namespace {
                 return false;
             }
             const u32 railLayer = allowRail ? ResolveAicpuRailNetLayer(topoInfo) : INVALID_UINT;
-            const bool isRail = railLayer != INVALID_UINT;
-            if (topoInfo->topoLevelNums != levelNum && !isRail) {
-                return false;
-            }
             AlgAttrs attrs;
             attrs.engine = engine;
             attrs.algoTypes = algoTypes;
@@ -145,8 +117,20 @@ namespace {
                 TopoMatchThreeLevel matcher;
                 matchRet = matcher.MatchTopo(&topo, hierarchy, attrs);
             }
-            if (matchRet != HCCL_SUCCESS || hierarchy.physicalIdxForAlgoLevels.size() != levelNum) {
+            if (matchRet != HCCL_SUCCESS || hierarchy.infos.size() != levelNum || hierarchy.infos[0].empty()
+                || hierarchy.physicalIdxForAlgoLevels.size() != levelNum) {
                 return false;
+            }
+            // 匹配后的单成员 level0 组无需通信，物理实例可能没有设备链路；仅二级 HostDPU 支持，其余回退。
+            const bool level0Degenerate = hierarchy.infos[0][0].size() < 2;
+            const bool allowDegenerateLevel0 = hostDpu && levelNum == BARRIER_TWO_LEVELS;
+            if (level0Degenerate && !allowDegenerateLevel0) {
+                return false;
+            }
+            if (level0Degenerate) {
+                HCCL_INFO(
+                    "[BarrierSequenceRhd] rank[%u] level0 group degenerates to a single rank after topology matching.",
+                    topoInfo->userRank);
             }
             for (u32 level = 0; level < levelNum; ++level) {
                 const auto& sources = hierarchy.physicalIdxForAlgoLevels[level];
@@ -158,8 +142,12 @@ namespace {
                     return false;
                 }
                 const auto& physical = topo.physicalLevels[physicalIdx];
-                if (isRail && level == levelNum - 1 && physical.ref.netLayer != railLayer) {
+                if (railLayer != INVALID_UINT && level == levelNum - 1 && physical.ref.netLayer != railLayer) {
                     return false;
+                }
+                // 退化的 level0 不承载通信，不要求设备链路。
+                if (hostDpu && level == 0 && level0Degenerate) {
+                    continue;
                 }
                 if (hostDpu && level == levelNum - 1) {
                     if (physical.locType != ENDPOINT_LOC_TYPE_HOST
@@ -174,7 +162,7 @@ namespace {
             }
             return true;
         };
-        // 默认选路过滤 RHD，显式配置由 executor 校验。
+        // 默认选路过滤 RHD。
         topo.topoCustomCheck = [](const TopoInfoWithNetLayerDetails*) {
             return false;
         };
@@ -251,15 +239,11 @@ std::vector<CostModelParam>
 InsV2BarrierSequenceRhdExecutor<AlgTopoMatch, InsAlgTemplate0, InsAlgTemplate1, InsAlgTemplate2>::CalcCostCoeff(
     HcclComm comm, TopoInfoWithNetLayerDetails* topoInfo, const char* algName, const OpParam& param)
 {
+    // 提供非空占位系数，供通过拓扑检查的 RHD 候选进入 cost 表。
     (void)comm;
     (void)topoInfo;
     (void)algName;
     (void)param;
-#ifndef AICPU_COMPILE
-    if (!HasExplicitBarrierRhdConfig(comm, algName, param.opExecuteConfig)) {
-        return {};
-    }
-#endif
     return {{0.0f, 0.0f, 1.0f, 0.0f}};
 }
 

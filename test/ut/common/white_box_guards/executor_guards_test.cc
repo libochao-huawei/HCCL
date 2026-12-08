@@ -16,7 +16,10 @@
 
 #include <gtest/gtest.h>
 
+#include "alg_attrs_registry.h"
+#include "cost_model.h"
 #include "alg_env_config.h"
+#include "auto_selector_base.h"
 #include "coll_alg_v2_exec_registry.h"
 #include "ins_recv_executor.h"
 #include "ins_send_executor.h"
@@ -25,10 +28,11 @@
 #include "ins_v2_recv_sole_executor.h"
 #include "ins_v2_send_sole_executor.h"
 #include "op_common.h"
+#include "../topo_match/topo_match_test_common.h"
 
 namespace ops_hccl {
 
-// RHD 的 cost 接口依赖选路配置，本测试直接通过注册名创建执行器。
+// 链接进来的公共源会读取环境变量，这里提供桩实现。
 std::string GetEnv(std::string) { return {}; }
 
 HcclResult HcclGetHcclAlgo(HcclComm, std::string& config)
@@ -42,6 +46,9 @@ HcclResult GetUbMultiChannelNum(HcclComm, u32& multiChannelNum)
     multiChannelNum = 1;
     return HCCL_SUCCESS;
 }
+
+// 链接进来的 cost_model.cc 依赖该接口，本测试不覆盖其逻辑。
+bool AutoSelectorBase::IsLayerAllConnetedWithTopo(const TopoInfoWithNetLayerDetails*, u32, CommTopo) { return true; }
 
 namespace {
 
@@ -236,6 +243,209 @@ namespace {
         EXPECT_EQ(executor_->Orchestrate(param_, resCtx_), HCCL_SUCCESS);
     }
 
+    // Barrier RHD 注册的拓扑预检查。
+    constexpr const char* kAicpuBarrierRhdTwoLevel = "AicpuBarrierSequenceMeshRHD";
+    constexpr const char* kDpuBarrierRhdTwoLevel = "DpuBarrierSequenceMeshRHD";
+    constexpr const char* kDpuBarrierRhdThreeLevel = "DpuBarrierSequenceMeshRHDRHD";
+
+    void ExpectRhdPrecond(const char* algName, const TopoInfoWithNetLayerDetails& topo, bool expected)
+    {
+        const AlgAttrs* attrs = AlgAttrsRegistry::Instance().Get(algName);
+        ASSERT_NE(attrs, nullptr) << algName;
+        ASSERT_TRUE(attrs->topo.topoPrecondCheck) << algName;
+        EXPECT_EQ(attrs->topo.topoPrecondCheck(&topo), expected) << algName << " topoLevelNums=" << topo.topoLevelNums;
+    }
+
+    // 验证二级 RHD 的拓扑预检接受三级物理拓扑。
+    TEST(BarrierRhdTopoPrecondTest, AcceptsTwoLevelAlgoOnThreePhysicalLevels)
+    {
+        using ut_helper::MakeLevel;
+        using ut_helper::MakeTopoInfo;
+
+        auto hostDpuTopo = MakeTopoInfo(
+            0, 8,
+            {
+                MakeLevel({0, 1}, PhysicalLevelView::GLOBAL, {2, 2, 2, 2}, true, CommTopo::COMM_TOPO_1DMESH),
+                MakeLevel({0, 1, 2, 3}, PhysicalLevelView::GLOBAL, {4, 4}),
+                MakeLevel(
+                    ut_helper::Range(8), PhysicalLevelView::GLOBAL, {8}, true, CommTopo::COMM_TOPO_CLOS,
+                    ENDPOINT_LOC_TYPE_HOST, {CommProtocol::COMM_PROTOCOL_ROCE}),
+            });
+        hostDpuTopo.topoLevelNums = 3;
+        ExpectRhdPrecond(kDpuBarrierRhdTwoLevel, hostDpuTopo, true);
+
+        auto aicpuTopo = MakeTopoInfo(
+            0, 8,
+            {
+                MakeLevel({0, 1}, PhysicalLevelView::GLOBAL, {2, 2, 2, 2}, true, CommTopo::COMM_TOPO_1DMESH),
+                MakeLevel({0, 1, 2, 3}, PhysicalLevelView::GLOBAL, {4, 4}),
+                MakeLevel(ut_helper::Range(8), PhysicalLevelView::GLOBAL, {8}),
+            });
+        aicpuTopo.topoLevelNums = 3;
+        ExpectRhdPrecond(kAicpuBarrierRhdTwoLevel, aicpuTopo, true);
+    }
+
+    // 对称两级拓扑，默认选路过滤 RHD。
+    TEST(BarrierRhdTopoPrecondTest, AcceptsSymmetricTwoLevelTopology)
+    {
+        using ut_helper::MakeLevel;
+        using ut_helper::MakeTopoInfo;
+
+        auto topo = MakeTopoInfo(
+            0, 16,
+            {
+                MakeLevel(ut_helper::Range(8), PhysicalLevelView::GLOBAL, {8, 8}, true, CommTopo::COMM_TOPO_1DMESH),
+                MakeLevel(
+                    ut_helper::Range(16), PhysicalLevelView::GLOBAL, {16}, true, CommTopo::COMM_TOPO_CLOS,
+                    ENDPOINT_LOC_TYPE_HOST, {CommProtocol::COMM_PROTOCOL_ROCE}),
+            });
+        topo.topoLevelNums = 2;
+        topo.level0Topo = Level0Shape::MESH_1D;
+        topo.deviceType = HcclDevType::DEV_TYPE_950;
+        topo.hostDpuOnly = true;
+        ExpectRhdPrecond(kDpuBarrierRhdTwoLevel, topo, true);
+
+        // 默认选路执行软策略检查，RHD 被 topoCustomCheck 过滤；显式点名时跳过软策略检查。
+        auto defaultResult = CheckAlgoMatchTopoWithReason(kDpuBarrierRhdTwoLevel, &topo, true);
+        EXPECT_FALSE(defaultResult.matched);
+        EXPECT_NE(defaultResult.reason.find("topoCustomCheck"), std::string::npos);
+        EXPECT_TRUE(CheckAlgoMatchTopoWithReason(kDpuBarrierRhdTwoLevel, &topo, false).matched);
+    }
+
+    // level0 退化为单 rank 时，DPU 下单卡 rank 与其他 rank 结论一致（仅二级算法）。
+    TEST(BarrierRhdTopoPrecondTest, HostDpuAcceptsDegenerateLevel0OnAllRanks)
+    {
+        using ut_helper::MakeLevel;
+        using ut_helper::MakeTopoInfo;
+
+        auto makeTopo = [](u32 myRank, std::vector<u32> level0Ranks, EndpointLocType level0LocType) {
+            auto topo = MakeTopoInfo(
+                myRank, 17,
+                {
+                    MakeLevel(
+                        level0Ranks, PhysicalLevelView::GLOBAL, {8, 8, 1}, true, CommTopo::COMM_TOPO_1DMESH,
+                        level0LocType),
+                    MakeLevel(
+                        ut_helper::Range(17), PhysicalLevelView::GLOBAL, {17}, true, CommTopo::COMM_TOPO_CLOS,
+                        ENDPOINT_LOC_TYPE_HOST, {CommProtocol::COMM_PROTOCOL_ROCE}),
+                });
+            topo.topoLevelNums = 2;
+            return topo;
+        };
+
+        // 8 卡分组内的 rank，level0 有设备链路。
+        auto rankInsideMesh = makeTopo(6, {1, 2, 3, 4, 5, 6, 7, 8}, ENDPOINT_LOC_TYPE_DEVICE);
+        ExpectRhdPrecond(kDpuBarrierRhdTwoLevel, rankInsideMesh, true);
+
+        // 单卡分组内的 rank，level0 没有设备链路。
+        auto rankAlone = makeTopo(0, {0}, ENDPOINT_LOC_TYPE_RESERVED);
+        ExpectRhdPrecond(kDpuBarrierRhdTwoLevel, rankAlone, true);
+    }
+
+    // level0 退化为单 rank 时，AICPU 回退。
+    TEST(BarrierRhdTopoPrecondTest, AicpuRejectsDegenerateLevel0)
+    {
+        using ut_helper::MakeLevel;
+        using ut_helper::MakeTopoInfo;
+
+        auto topo = MakeTopoInfo(
+            6, 17,
+            {
+                MakeLevel(
+                    {1, 2, 3, 4, 5, 6, 7, 8}, PhysicalLevelView::GLOBAL, {8, 8, 1}, true, CommTopo::COMM_TOPO_1DMESH),
+                MakeLevel(ut_helper::Range(17), PhysicalLevelView::GLOBAL, {17}),
+            });
+        topo.topoLevelNums = 2;
+        ExpectRhdPrecond(kAicpuBarrierRhdTwoLevel, topo, false);
+    }
+
+    // 三级算法要求 level0 为多 rank 组，退化为单 rank 时回退。
+    TEST(BarrierRhdTopoPrecondTest, ThreeLevelRhdRejectsDegenerateLevel0)
+    {
+        using ut_helper::MakeLevel;
+        using ut_helper::MakeTopoInfo;
+
+        auto makeTopo = [](std::vector<u32> level0Ranks, std::vector<u32> level0Inst, EndpointLocType level0LocType) {
+            auto topo = MakeTopoInfo(
+                0, 8,
+                {
+                    MakeLevel(
+                        level0Ranks, PhysicalLevelView::GLOBAL, level0Inst, true, CommTopo::COMM_TOPO_1DMESH,
+                        level0LocType),
+                    MakeLevel(ut_helper::Range(4), PhysicalLevelView::GLOBAL, {4, 4}),
+                    MakeLevel(
+                        ut_helper::Range(8), PhysicalLevelView::GLOBAL, {8}, true, CommTopo::COMM_TOPO_CLOS,
+                        ENDPOINT_LOC_TYPE_HOST, {CommProtocol::COMM_PROTOCOL_ROCE}),
+                });
+            topo.topoLevelNums = 3;
+            return topo;
+        };
+
+        ExpectRhdPrecond(kDpuBarrierRhdThreeLevel, makeTopo({0, 1}, {2, 2, 2, 2}, ENDPOINT_LOC_TYPE_DEVICE), true);
+        ExpectRhdPrecond(
+            kDpuBarrierRhdThreeLevel, makeTopo({0}, std::vector<u32>(8, 1), ENDPOINT_LOC_TYPE_RESERVED), false);
+    }
+
+    // 非对称拓扑且 GCD 大于 1 时，level0 为多 rank 子组。
+    TEST(BarrierRhdTopoPrecondTest, AcceptsAsymmetricLevel0WhenGcdAboveOne)
+    {
+        using ut_helper::MakeLevel;
+        using ut_helper::MakeTopoInfo;
+
+        auto topo = MakeTopoInfo(
+            6, 16,
+            {
+                MakeLevel({4, 5, 6, 7}, PhysicalLevelView::GLOBAL, {4, 4, 8}, true, CommTopo::COMM_TOPO_1DMESH),
+                MakeLevel(
+                    ut_helper::Range(16), PhysicalLevelView::GLOBAL, {16}, true, CommTopo::COMM_TOPO_CLOS,
+                    ENDPOINT_LOC_TYPE_HOST, {CommProtocol::COMM_PROTOCOL_ROCE}),
+            });
+        topo.topoLevelNums = 2;
+        ExpectRhdPrecond(kDpuBarrierRhdTwoLevel, topo, true);
+    }
+
+    // 物理层数不足时由拓扑匹配器拒绝。
+    TEST(BarrierRhdTopoPrecondTest, RejectsSinglePhysicalLevelTopology)
+    {
+        using ut_helper::MakeLevel;
+        using ut_helper::MakeTopoInfo;
+
+        auto topo = MakeTopoInfo(
+            0, 8, {MakeLevel(ut_helper::Range(8), PhysicalLevelView::GLOBAL, {8}, true, CommTopo::COMM_TOPO_1DMESH)});
+        topo.topoLevelNums = 1;
+        ExpectRhdPrecond(kDpuBarrierRhdTwoLevel, topo, false);
+        ExpectRhdPrecond(kAicpuBarrierRhdTwoLevel, topo, false);
+    }
+
+    // AICPU 二级 RHD 在四层分轨拓扑上通过选路过滤。
+    TEST(BarrierRhdTopoPrecondTest, AicpuTwoLevelRhdMatchesFourLevelRailTopology)
+    {
+        using ut_helper::MakeLevel;
+        using ut_helper::MakeTopoInfo;
+
+        auto topo = MakeTopoInfo(
+            0, 8,
+            {
+                MakeLevel(ut_helper::Range(2), PhysicalLevelView::GLOBAL, {2, 2, 2, 2}),
+                MakeLevel(ut_helper::Range(4), PhysicalLevelView::GLOBAL, {4, 4}, true, CommTopo::COMM_TOPO_1DMESH),
+                MakeLevel({0, 5}, PhysicalLevelView::GLOBAL, {2, 2, 2, 2}),
+                MakeLevel({0, 4}, PhysicalLevelView::GLOBAL, {2, 2, 2, 2}),
+            });
+        for (u32 layer = 0; layer < topo.physicalLevels.size(); ++layer) {
+            topo.physicalLevels[layer].ref.netLayer = layer;
+        }
+        topo.netLayerDetails.netLayers = {0, 1, 2, 3};
+        topo.netLayerDetails.netInstNumOfLayer = {4, 2, 4, 4};
+        topo.netLayerDetails.netLayerNum = 4;
+        topo.topoLevelNums = 4;
+        topo.level0Topo = Level0Shape::MESH_1D;
+        topo.deviceType = HcclDevType::DEV_TYPE_950;
+
+        auto result = CheckAlgoMatchTopoWithReason(kAicpuBarrierRhdTwoLevel, &topo, false);
+        EXPECT_TRUE(result.matched) << result.reason;
+        ExpectRhdPrecond(kAicpuBarrierRhdTwoLevel, topo, true);
+    }
+
     struct BarrierRhdExecutorCase {
         const char* algName;
         u32 levelCount;
@@ -261,6 +471,16 @@ namespace {
         OpParam param_{};
         AlgResourceCtxSerializable resCtx_{};
     };
+
+    // 注册层不设下限，仅 AICPU 二级为分轨拓扑放开上限。
+    TEST_P(BarrierRhdExecutorGuardTest, KeepsDefaultTopologyLevelBounds)
+    {
+        const auto* attrs = AlgAttrsRegistry::Instance().Get(GetParam().algName);
+        ASSERT_NE(attrs, nullptr);
+        EXPECT_EQ(attrs->topo.minTopoLevelNum, 1u);
+        const bool aicpuTwoLevel = GetParam().levelCount == 2 && GetParam().engine == COMM_ENGINE_AICPU_TS;
+        EXPECT_EQ(attrs->topo.maxTopoLevelNum, aicpuTwoLevel ? HCCL_LOGIC_TOPO_LEVEL_NUM : 3u);
+    }
 
     TEST_P(BarrierRhdExecutorGuardTest, RejectsMissingLevel)
     {

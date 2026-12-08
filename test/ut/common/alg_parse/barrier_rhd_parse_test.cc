@@ -10,7 +10,6 @@
 
 #include <gtest/gtest.h>
 #include "alg_parse.h"
-#include "barrier_rhd_config.h"
 
 using namespace ops_hccl;
 
@@ -89,52 +88,5 @@ TEST(BarrierRhdParser, BareRhdDoesNotSelectSequenceRegistrations)
     ASSERT_EQ(UpdateCostModelWithAlgo(parser, model, {"Aicpu", "Dpu"}), HCCL_SUCCESS);
     for (const auto& entry : entries) {
         EXPECT_EQ(entry.hcclAlgoPriority, 0);
-    }
-}
-
-TEST(BarrierRhdParser, OnlyLastMatchingExplicitClauseAdmitsRhd)
-{
-    const std::vector<const char*> barrierNames = {"AicpuBarrierSoleNHR",         "DpuBarrierSequenceMeshNHR",
-                                                   "AicpuBarrierSequenceMeshRHD", "AicpuBarrierSequenceMeshRHDRHD",
-                                                   "DpuBarrierSequenceMeshRHD",   "DpuBarrierSequenceMeshRHDRHD"};
-    const std::string twoLevels = "barrier:sequence{level0=mesh,level1=rhd}";
-    const std::string threeLevels = "barrier:sequence{level0=mesh,level1=rhd,level2=rhd}";
-    const struct {
-        std::string config;
-        int expectedLevel;
-        int expectedLevelDpuOnly;
-    } cases[] = {
-        {twoLevels, 2, 2},
-        {threeLevels, 3, 3},
-        {"barrier:sequence{level0=mesh,level1=not(nhr)}", 0, 0},
-        {"barrier:sequence{}", 0, 0},
-        {twoLevels + ";" + threeLevels, 3, 3},
-        {threeLevels + ";" + twoLevels, 2, 2},
-        {twoLevels + ";barrier:sole{rhd}", 2, 2},
-        {twoLevels + ";barrier:sequence{}", 0, 0},
-        {twoLevels + ";barrier:sole{nhr}", 0, 2},
-        {twoLevels + ";barrier:not(sequence{level0=mesh,level1=rhd})", 0, 0},
-    };
-    for (const auto& testCase : cases) {
-        SCOPED_TRACE(testCase.config);
-        HcclAlgoParser parser;
-        ASSERT_EQ(parser.Parser(testCase.config), HCCL_SUCCESS);
-        const std::vector<std::string> bothEngines = {"Aicpu", "Dpu"};
-        const std::vector<std::string> dpuOnly = {"Dpu"};
-        for (const auto& engine : bothEngines) {
-            EXPECT_EQ(
-                IsBarrierRhdExplicitlyConfigured(parser, engine + "BarrierSequenceMeshRHD", barrierNames, bothEngines),
-                testCase.expectedLevel == 2);
-            EXPECT_EQ(
-                IsBarrierRhdExplicitlyConfigured(
-                    parser, engine + "BarrierSequenceMeshRHDRHD", barrierNames, bothEngines),
-                testCase.expectedLevel == 3);
-        }
-        EXPECT_EQ(
-            IsBarrierRhdExplicitlyConfigured(parser, "DpuBarrierSequenceMeshRHD", barrierNames, dpuOnly),
-            testCase.expectedLevelDpuOnly == 2);
-        EXPECT_EQ(
-            IsBarrierRhdExplicitlyConfigured(parser, "DpuBarrierSequenceMeshRHDRHD", barrierNames, dpuOnly),
-            testCase.expectedLevelDpuOnly == 3);
     }
 }
