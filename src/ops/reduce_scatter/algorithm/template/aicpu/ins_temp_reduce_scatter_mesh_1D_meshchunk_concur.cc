@@ -213,7 +213,7 @@ HcclResult InsTempReduceScatterMesh1DMeshChunkConcur::CalcDataSplitByPortGroup(
 {
     CHK_RET(CalcDataSplitByBandwidthZAxisDetour(
         totalDataCount, dataTypeSize, channels, elemCountOut, sizeOut, elemOffset, level0ChannelNumPerRank_,
-        level1ChannelNumPerRank_, templateRankSize_));
+        level1ChannelNumPerRank_, templateRankSize_, /*enableHalfSplit=*/false));
     // 极小切片防退化: 加权取整可能把通道清零(如 per-peer 2 元素 × mesh 权重 → mesh 通道 0 个),
     // 0 尺寸通道该槽位全程零任务, 与静态线程/notify 槽位结构不兼容。有数据时从最大通道借元素
     // 保底每通道 ≥1; 元素不足以填满所有通道时返回 NOT_SUPPORT 干净失败。0 元素 peer 切片同理。

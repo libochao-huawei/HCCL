@@ -12,6 +12,7 @@
 #include "utils.h"
 
 #include <limits>
+#include <numeric>
 constexpr u32 DIE_NUM_1 = 1;
 constexpr u32 DIE_NUM_2 = 2;
 namespace ops_hccl {
@@ -519,6 +520,17 @@ HcclResult CalcDataSplitByBandwidthZAxisDetour(
     std::vector<u64>& elemCountOut, std::vector<u64>& sizeOut, std::vector<u64>& elemOffset,
     const u32 level0ChannelNumPerRank, const u32 level1ChannelNumPerRank, const u32 serverRankSize)
 {
+    return CalcDataSplitByBandwidthZAxisDetour(
+        totalDataCount, dataTypeSize, channels, elemCountOut, sizeOut, elemOffset, level0ChannelNumPerRank,
+        level1ChannelNumPerRank, serverRankSize, /*enableHalfSplit=*/true);
+}
+
+HcclResult CalcDataSplitByBandwidthZAxisDetour(
+    const u64 totalDataCount, const u64 dataTypeSize, const std::vector<ChannelInfo>& channels,
+    std::vector<u64>& elemCountOut, std::vector<u64>& sizeOut, std::vector<u64>& elemOffset,
+    const u32 level0ChannelNumPerRank, const u32 level1ChannelNumPerRank, const u32 serverRankSize,
+    const bool enableHalfSplit)
+{
     elemCountOut.clear();
     sizeOut.clear();
     elemOffset.clear();
@@ -544,10 +556,20 @@ HcclResult CalcDataSplitByBandwidthZAxisDetour(
         level1Bandwidth += ports;
     }
 
+    constexpr u32 HALF_SPLIT_RANK_SIZE = 8;
     u64 level0DataCount = totalDataCount;
     if (level1ChannelNumPerRank != 0) {
-        const u32 totalWeight = level0Weight + static_cast<u32>(level1Bandwidth);
-        level0DataCount = CalcDetourSplitCount(totalDataCount, dataTypeSize, level0Weight, totalWeight);
+        if (enableHalfSplit && serverRankSize == HALF_SPLIT_RANK_SIZE) {
+            // Align the L1 byte offset while keeping the split on an element boundary.
+            const u64 alignCount = AICPU_ALIGN_SIZE / std::gcd(AICPU_ALIGN_SIZE, dataTypeSize);
+            const u64 halfCount = totalDataCount / 2;
+            const u64 alignedCount = halfCount / alignCount * alignCount;
+            // Keep the unaligned half when rounding would empty the Mesh slice.
+            level0DataCount = alignedCount != 0 ? alignedCount : halfCount;
+        } else {
+            const u32 totalWeight = level0Weight + static_cast<u32>(level1Bandwidth);
+            level0DataCount = CalcDetourSplitCount(totalDataCount, dataTypeSize, level0Weight, totalWeight);
+        }
     }
     elemCountOut.push_back(level0DataCount);
 

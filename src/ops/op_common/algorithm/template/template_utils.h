@@ -897,10 +897,16 @@ HcclResult CalcDataSplitByPortGroupZAxisDetour(
     const u32 level0ChannelNumPerRank, const u32 level1ChannelNumPerRank, const float level0DataRatio = 0.5f);
 
 // Split by (server rank size - 1) and level1 port weights, preferring 4KB alignment without padding.
+// With 8 local ranks and L1 channels, give L0 half of the elements and round down to 4 KiB if the slice stays nonempty.
 HcclResult CalcDataSplitByBandwidthZAxisDetour(
     const u64 totalDataCount, const u64 dataTypeSize, const std::vector<ChannelInfo>& channels,
     std::vector<u64>& elemCountOut, std::vector<u64>& sizeOut, std::vector<u64>& elemOffset,
     const u32 level0ChannelNumPerRank, const u32 level1ChannelNumPerRank, const u32 serverRankSize);
+HcclResult CalcDataSplitByBandwidthZAxisDetour(
+    const u64 totalDataCount, const u64 dataTypeSize, const std::vector<ChannelInfo>& channels,
+    std::vector<u64>& elemCountOut, std::vector<u64>& sizeOut, std::vector<u64>& elemOffset,
+    const u32 level0ChannelNumPerRank, const u32 level1ChannelNumPerRank, const u32 serverRankSize,
+    const bool enableHalfSplit);
 
 bool IsAllConnetedWithTopo(const TopoInfoWithNetLayerDetails* topoInfo, const u32 netLayer, const CommTopo topoType);
 
