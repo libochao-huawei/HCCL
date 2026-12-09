@@ -269,7 +269,9 @@ u64 CalAllgatherDataSize2D(
         = (engine == CommEngine::COMM_ENGINE_CCU) ? HCCL_MIN_SLICE_ALIGN_OMNIPIPE_CCU : HCCL_MIN_SLICE_ALIGN_OMNIPIPE;
     if (yRankSize == 1) {
         xStepP2pDataSize[0] = dataSizeEachRank;
+        yStepP2pDataSize[0] = 0;
     } else if (xRankSize == 1) {
+        xStepP2pDataSize[0] = 0;
         yStepP2pDataSize[0] = dataSizeEachRank;
     } else {
         u64 finStepMark = 2;

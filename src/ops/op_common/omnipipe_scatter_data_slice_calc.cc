@@ -2051,6 +2051,118 @@ static void PushScatterZAllSteps(
     }
 }
 
+HcclResult CalcScatterOmniPipeSliceInfoForSingletonY(
+    const OmniPipeSliceParam& sliceParam, uint32_t root, OmniPipeSliceInfo& sliceInfo)
+{
+    if (sliceParam.levelRankSize.size() != OMNIPIPE_LEVEL_NUM || sliceParam.levelRankId.size() != OMNIPIPE_LEVEL_NUM
+        || sliceParam.endpointAttrBw.size() != OMNIPIPE_LEVEL_NUM || sliceParam.dataTypeSize == 0
+        || sliceParam.dataSizePerLoop.empty()) {
+        HCCL_ERROR("[%s] invalid singleton-Y Scatter slice parameters", __func__);
+        return HCCL_E_PARA;
+    }
+    u64 rankSize = 0;
+    CHK_RET(CalcOmniPipeRankSize(sliceParam.levelRankSize, rankSize));
+    const u64 xSize = sliceParam.levelRankSize[OMNIPIPE_LEVEL0];
+    const u64 zSize = sliceParam.levelRankSize[OMNIPIPE_LEVEL2];
+    const u64 myZ = sliceParam.levelRankId[OMNIPIPE_LEVEL2];
+    if (xSize <= 1 || sliceParam.levelRankSize[OMNIPIPE_LEVEL1] != 1 || myZ >= zSize || root >= rankSize) {
+        HCCL_ERROR("[%s] invalid singleton-Y Scatter layout: X[%llu], Z[%llu], root[%u]", __func__, xSize, zSize, root);
+        return HCCL_E_PARA;
+    }
+    const auto perLoop
+        = OmniPipeSplitSliceInfoListAssign(sliceParam.dataSizePerLoop, rankSize, sliceParam.dataTypeSize);
+    const auto total = OmniPipeSplitSliceInfoListAssign(sliceParam.dataWholeSize, rankSize, sliceParam.dataTypeSize);
+    const u64 rootX = root % xSize;
+    const u64 rootZ = root / xSize;
+    const u64 maxBytes = *std::max_element(sliceParam.dataSizePerLoop.begin(), sliceParam.dataSizePerLoop.end());
+    const u64 stepCount = zSize > 1 ? SPECIAL_TWO_STEP_NUM : 1;
+    OmniPipeSliceInfo info;
+    info.dataSliceLevel0.resize(stepCount, MakeStepSliceInfo(0));
+    info.dataSliceLevel1.resize(stepCount, MakeStepSliceInfo(0));
+    info.dataSliceLevel2.resize(stepCount, MakeStepSliceInfo(0));
+
+    // 两个外层步。第一步 X/Z 分摊远端非同位卡的分片，第二步交换第一步准备好的数据。
+    u64 xBytes = 0;
+    u64 zBytes = 0;
+    u64 xOffset = 0;
+    u64 zOffset = 0;
+    if (zSize > 1) {
+        const double xBw = sliceParam.endpointAttrBw[OMNIPIPE_LEVEL0];
+        const double zBw = sliceParam.endpointAttrBw[OMNIPIPE_LEVEL2];
+        const bool zIsSlower = zBw <= xBw;
+        u64 slowSizes[SPECIAL_TWO_STEP_NUM]{};
+        u64 fastSizes[SPECIAL_TWO_STEP_NUM]{};
+        CalScatterDataSize2D(
+            slowSizes, fastSizes, zIsSlower ? zBw : xBw, zIsSlower ? xBw : zBw, zIsSlower ? zSize : xSize,
+            zIsSlower ? xSize : zSize, maxBytes, SPECIAL_TWO_STEP_NUM);
+        const u64 firstBytes = std::min(slowSizes[0], maxBytes);
+        xOffset = zIsSlower ? firstBytes : 0;
+        zOffset = zIsSlower ? 0 : firstBytes;
+        xBytes = zIsSlower ? maxBytes - firstBytes : firstBytes;
+        zBytes = maxBytes - xBytes;
+
+        // Z 模板按本地 X 坐标取行，每行按非 root Z rank 分组。
+        ScatterPieceVecs zFirst;
+        for (u64 z = 0; z < zSize; ++z) {
+            if (z == rootZ) {
+                continue;
+            }
+            for (u64 x = 0; x < xSize; ++x) {
+                if (x != rootX) {
+                    CalcAndPushPiece(z * xSize + x, zOffset, zBytes, perLoop, total, sliceParam.dataTypeSize, zFirst);
+                }
+            }
+        }
+        for (u64 x = 0; x < xSize; ++x) {
+            if (x == rootX) {
+                PushPieces(info.dataSliceLevel2[0], zFirst, 0, 0);
+            } else {
+                PushStepZeros(info.dataSliceLevel2[0], 0, 0, 0);
+            }
+            ScatterPieceVecs zSecond;
+            for (u64 z = 0; z < zSize; ++z) {
+                if (z == rootZ) {
+                    continue;
+                }
+                CalcAndPushPiece(
+                    z * xSize + x, x == rootX ? 0 : xOffset, x == rootX ? maxBytes : xBytes, perLoop,
+                    x == rootX ? total : perLoop, sliceParam.dataTypeSize, zSecond);
+            }
+            PushPieces(info.dataSliceLevel2[1], zSecond, 0, 0);
+        }
+
+        // X 模板只有一行，按非 root X rank 分组。远端首步的数据还未到达。
+        ScatterPieceVecs xFirst;
+        if (myZ == rootZ) {
+            for (u64 x = 0; x < xSize; ++x) {
+                if (x == rootX) {
+                    continue;
+                }
+                for (u64 z = 0; z < zSize; ++z) {
+                    if (z != rootZ) {
+                        CalcAndPushPiece(
+                            z * xSize + x, xOffset, xBytes, perLoop, total, sliceParam.dataTypeSize, xFirst);
+                    }
+                }
+            }
+        }
+        PushPieces(info.dataSliceLevel0[0], xFirst, 0, 0);
+    }
+
+    ScatterPieceVecs xFinal;
+    for (u64 x = 0; x < xSize; ++x) {
+        if (x == rootX) {
+            continue;
+        }
+        CalcAndPushPiece(
+            myZ * xSize + x, myZ == rootZ ? 0 : zOffset, myZ == rootZ ? maxBytes : zBytes, perLoop,
+            myZ == rootZ ? total : perLoop, sliceParam.dataTypeSize, xFinal);
+    }
+    PushPieces(info.dataSliceLevel0.back(), xFinal, 0, 0);
+    sliceInfo = std::move(info);
+    return HCCL_SUCCESS;
+}
+
 HcclResult
 CalcScatterOmniPipeSliceInfo(const OmniPipeSliceParam& omniPipeSliceParam, uint32_t root, OmniPipeSliceInfo& sliceInfo)
 {

@@ -300,14 +300,14 @@ SelectorStatus ScatterAutoSelector::SelectNdaAlgo(
     (void)configAlgMap;
     u64 userRankSize = topoInfo->userRankSize;
     const u64 dataSize = opParam.DataDes.count * DATATYPE_SIZE_TABLE[opParam.DataDes.dataType] * userRankSize;
-    if (topoInfo->topoLevelNums <= 1) {
+    if (topoInfo->topoLevelNums <= 1 || topoInfo->netLayerDetails.localNetInsSizeOfLayer.empty()) {
         return SelectorStatus::NOT_MATCH;
     }
     if (topoInfo->netLayerDetails.localNetInsSizeOfLayer[0] == 1 || topoInfo->level0Topo == Level0Shape::MESH_1D
         || topoInfo->level0Topo == Level0Shape::CLOS) {
         selectAlgName = "DpuScatterSequenceMeshNHRNDA";
     } else if (topoInfo->level0Topo == Level0Shape::MESH_1D_CLOS) {
-        if (!(topoInfo->level0PcieMix || IsLayerAllConnetedWithTopo(topoInfo, 0, CommTopo::COMM_TOPO_1DMESH))
+        if (!topoInfo->topoInstDetailsOfLayer.empty() && !topoInfo->level0PcieMix
             && dataSize > SC_NDA_PIPELINE_MIN_DATA_SIZE) {
             selectAlgName = "DpuScatterPipeLineMeshNHRNHRNDA";
         } else {

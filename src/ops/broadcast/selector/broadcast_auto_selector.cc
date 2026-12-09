@@ -347,14 +347,14 @@ SelectorStatus BroadcastAutoSelector::SelectNdaAlgo(
 {
     (void)configAlgMap;
     const u64 dataSize = opParam.DataDes.count * DATATYPE_SIZE_TABLE[opParam.DataDes.dataType];
-    if (topoInfo->topoLevelNums <= 1) {
+    if (topoInfo->topoLevelNums <= 1 || topoInfo->netLayerDetails.localNetInsSizeOfLayer.empty()) {
         return SelectorStatus::NOT_MATCH;
     }
     if (topoInfo->netLayerDetails.localNetInsSizeOfLayer[0] == 1 || topoInfo->level0Topo == Level0Shape::MESH_1D
         || topoInfo->level0Topo == Level0Shape::CLOS) {
         selectAlgName = "DpuBroadcastSequenceMeshNHRNDA";
     } else if (topoInfo->level0Topo == Level0Shape::MESH_1D_CLOS) {
-        if (!(topoInfo->level0PcieMix || IsLayerAllConnetedWithTopo(topoInfo, 0, CommTopo::COMM_TOPO_1DMESH))
+        if (!topoInfo->topoInstDetailsOfLayer.empty() && !topoInfo->level0PcieMix
             && dataSize > BR_NDA_PIPELINE_MIN_DATA_SIZE) {
             selectAlgName = "DpuBroadcastPipeLineMeshNHRNHRNDA";
         } else {

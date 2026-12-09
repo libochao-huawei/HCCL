@@ -9,6 +9,7 @@
  */
 
 #include "ins_v2_scatter_omnipipe_executor.h"
+#include <new>
 #include "dtype_common.h"
 #include "alg_attrs_registry.h"
 #include "auto_selector_base.h"
@@ -338,7 +339,13 @@ HcclResult InsV2ScatterOmniPipeExecutor<AlgTopoMatch, InsAlgTemplate0, InsAlgTem
     }
 
     // 算法展开
-    HcclResult ret = OrchestrateLoop(param, resCtx);
+    HcclResult ret;
+    try {
+        ret = OrchestrateLoop(param, resCtx);
+    } catch (const std::bad_alloc&) {
+        HCCL_ERROR("[%s] insufficient memory during Scatter orchestration", __func__);
+        return HCCL_E_MEMORY;
+    }
     CHK_PRT_RET(
         ret != HCCL_SUCCESS,
         HCCL_ERROR(
@@ -482,8 +489,13 @@ InsV2ScatterOmniPipeExecutor<AlgTopoMatch, InsAlgTemplate0, InsAlgTemplate1, Ins
     sliceParam.opMode = param.opMode;
     sliceParam.engine = param.engine;
     sliceParam.needSetStepNum = omniNeedSetStepNum_;
+    auto calcSliceInfo = [&](OmniPipeSliceInfo& sliceInfo) {
+        return rankSizeLevel0_ > 1 && rankSizeLevel1_ == 1 ?
+                   CalcScatterOmniPipeSliceInfoForSingletonY(sliceParam, param.root, sliceInfo) :
+                   CalcScatterOmniPipeSliceInfo(sliceParam, param.root, sliceInfo);
+    };
     OmniPipeSliceInfo alignSliceInfo;
-    CHK_RET(CalcScatterOmniPipeSliceInfo(sliceParam, param.root, alignSliceInfo));
+    CHK_RET(calcSliceInfo(alignSliceInfo));
     CHK_PRT_RET(
         alignSliceInfo.isEmpty(), HCCL_ERROR("[InsV2ScatterOmniPipeExecutor][%s] alignSliceInfo is empty", __func__),
         HCCL_E_INTERNAL);
@@ -497,7 +509,7 @@ InsV2ScatterOmniPipeExecutor<AlgTopoMatch, InsAlgTemplate0, InsAlgTemplate1, Ins
         HCCL_DEBUG("[InsV2ScatterOmniPipeExecutor][%s] myRank[%u] tailLoopSize[%u]", __func__, myRank_, tailLoopSize);
         std::vector<u64> tailPerLoop(rankSize_, tailLoopSize);
         sliceParam.dataSizePerLoop = tailPerLoop;
-        CHK_RET(CalcScatterOmniPipeSliceInfo(sliceParam, param.root, tailSliceInfo));
+        CHK_RET(calcSliceInfo(tailSliceInfo));
         CHK_PRT_RET(
             tailSliceInfo.isEmpty(), HCCL_ERROR("[InsV2ScatterOmniPipeExecutor][%s] tailSliceInfo is empty", __func__),
             HCCL_E_INTERNAL);
@@ -528,6 +540,11 @@ InsV2ScatterOmniPipeExecutor<AlgTopoMatch, InsAlgTemplate0, InsAlgTemplate1, Ins
     if (tempLevel2_) {
         initTempRes(OMNIPIPE_LEVEL2);
     }
+    auto prepareIntraStep = [&](u32 level, StepSliceInfo& step) {
+        return myRank_ == param.root ?
+                   GenTempAlgParamsIn2HCCLBuff(tempAlgParamMap[level], step, processedDataCount, resCtx, param) :
+                   GenTempAlgParamsHCCLBuff2HCCLBuff(tempAlgParamMap[level], step, processedDataCount, resCtx, param);
+    };
 
     // 5、进行一次loop的数据处理
     for (u64 loop = 0; loop < loopTimes; loop++) {
@@ -576,54 +593,25 @@ InsV2ScatterOmniPipeExecutor<AlgTopoMatch, InsAlgTemplate0, InsAlgTemplate1, Ins
             for (u32 j = 0; j < level0StepCount; j++) {
                 // level0、1前同步
                 CHK_RET(PreSyncInterThreads(controlThread_, tempMainThreadsLevel01_, notifyIdxCtrlToTempLevel01_));
-                // 只有root的卡统一设置从userIn发到cclbuff
-                if (myRank_ == param.root) {
-                    CHK_RET(GenTempAlgParamsIn2HCCLBuff(
-                        tempAlgParamMap[OMNIPIPE_LEVEL0], currentSliceInfo.dataSliceLevel0[i * level0StepCount + j],
-                        processedDataCount, resCtx, param));
-                    CHK_RET(GenTempAlgParamsIn2HCCLBuff(
-                        tempAlgParamMap[OMNIPIPE_LEVEL1], currentSliceInfo.dataSliceLevel1[i * level0StepCount + j],
-                        processedDataCount, resCtx, param));
-                } else {
-                    // 另外的都是从cclbuff到cclbuff
-                    CHK_RET(GenTempAlgParamsHCCLBuff2HCCLBuff(
-                        tempAlgParamMap[OMNIPIPE_LEVEL1], currentSliceInfo.dataSliceLevel1[i * level0StepCount + j],
-                        processedDataCount, resCtx, param));
-                    CHK_RET(GenTempAlgParamsHCCLBuff2HCCLBuff(
-                        tempAlgParamMap[OMNIPIPE_LEVEL0], currentSliceInfo.dataSliceLevel0[i * level0StepCount + j],
-                        processedDataCount, resCtx, param));
-                }
-                // 和root同x轴（也就是同列的）的卡参与，其他列的卡不参与
-                if (rankIdxLevel0_ == param.root % rankSizeLevel0_) {
-                    tempLevel1_->SetDoTask(true);
-                }
-                // 和root同y轴（也就是同行的）的卡参与，其他行的卡不参与
-                if (rankIdxLevel1_ == param.root % (rankSizeLevel0_ * rankSizeLevel1_) / rankSizeLevel0_) {
-                    tempLevel0_->SetDoTask(true);
-                }
-
-                // 设置机内template任务的参数
-                if (j == level0StepCount - 1) {
-                    HCCL_DEBUG("myRank[%u] j == level0StepCount - 1", myRank_);
-                    tempLevel1_->SetDoTask(true);
-                    tempLevel0_->SetDoTask(true);
-                } else if (j != 0) {
-                    HCCL_DEBUG("myRank[%u] j != 0", myRank_);
-                    if (eqBw0 > eqBw1) {
-                        tempLevel1_->SetDoTask(true);
-                    } else {
+                const u64 step = i * level0StepCount + j;
+                const bool lastStep = j + 1 == level0StepCount;
+                const bool xFaster = eqBw0 > eqBw1;
+                // 单 rank 的轴没有模板，也不生成或执行该轴任务。
+                if (tempLevel0_) {
+                    CHK_RET(prepareIntraStep(OMNIPIPE_LEVEL0, currentSliceInfo.dataSliceLevel0[step]));
+                    if (lastStep || (j != 0 && !xFaster)
+                        || rankIdxLevel1_ == param.root % (rankSizeLevel0_ * rankSizeLevel1_) / rankSizeLevel0_) {
                         tempLevel0_->SetDoTask(true);
                     }
-                }
-                // 执行机内template任务
-                if (rankSizeLevel0_ > 1) {
-                    HCCL_DEBUG("rankSizeLevel0_ > 1");
                     tempLevel0_->xyTotalRankSize_ = rankSizeLevel0_ * rankSizeLevel1_ * rankIdxLevel2_;
                     CHK_RET(
                         tempLevel0_->KernelRun(param, tempAlgParamMap[OMNIPIPE_LEVEL0], tempResMap[OMNIPIPE_LEVEL0]));
                 }
-                if (rankSizeLevel1_ > 1) {
-                    HCCL_DEBUG("rankSizeLevel1_ > 1");
+                if (tempLevel1_) {
+                    CHK_RET(prepareIntraStep(OMNIPIPE_LEVEL1, currentSliceInfo.dataSliceLevel1[step]));
+                    if (lastStep || (j != 0 && xFaster) || rankIdxLevel0_ == param.root % rankSizeLevel0_) {
+                        tempLevel1_->SetDoTask(true);
+                    }
                     CHK_RET(
                         tempLevel1_->KernelRun(param, tempAlgParamMap[OMNIPIPE_LEVEL1], tempResMap[OMNIPIPE_LEVEL1]));
                 }

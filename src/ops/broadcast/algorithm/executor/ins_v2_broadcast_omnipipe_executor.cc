@@ -9,6 +9,7 @@
  */
 
 #include "ins_v2_broadcast_omnipipe_executor.h"
+#include <new>
 #include "alg_attrs_registry.h"
 #include "auto_selector_base.h"
 #include "ins_temp_scatter_omnipipe_mesh1d.h"
@@ -500,7 +501,13 @@ HcclResult InsV2BroadcastOmniPipeExecutor<
         CHK_RET(PrepareResForTemplateLevelAllGather(OMNIPIPE_LEVEL2, tempAgLevel2_));
     }
 
-    HcclResult ret = OrchestrateLoop(param, resCtx);
+    HcclResult ret;
+    try {
+        ret = OrchestrateLoop(param, resCtx);
+    } catch (const std::bad_alloc&) {
+        HCCL_ERROR("[%s] insufficient memory during Broadcast orchestration", __func__);
+        return HCCL_E_MEMORY;
+    }
     CHK_PRT_RET(
         ret != HCCL_SUCCESS,
         HCCL_ERROR(
@@ -755,12 +762,22 @@ HcclResult InsV2BroadcastOmniPipeExecutor<
     sliceParam.dataSizePerLoop = curLoopDataSize;
     sliceParam.dataWholeSize = wholeDataSize;
     sliceParam.endpointAttrBw = endpointAttrBwAvgSC;
-    CHK_RET(CalcScatterOmniPipeSliceInfo(sliceParam, root, omniPipeSliceInfoSC));
+    if (rankSizeLevel0_ > 1 && rankSizeLevel1_ == 1) {
+        CHK_RET(CalcScatterOmniPipeSliceInfoForSingletonY(sliceParam, root, omniPipeSliceInfoSC));
+    } else {
+        CHK_RET(CalcScatterOmniPipeSliceInfo(sliceParam, root, omniPipeSliceInfoSC));
+    }
+    CHK_PRT_RET(
+        omniPipeSliceInfoSC.isEmpty(), HCCL_ERROR("[%s] failed to calculate Scatter slices", __func__),
+        HCCL_E_INTERNAL);
 
     // AllGather：当前 loop 的紧凑 CCL buffer -> CCL buffer。
     sliceParam.dataWholeSize = curLoopDataSize;
     sliceParam.endpointAttrBw = endpointAttrBwAvgAG;
     CHK_RET(CalcAGOmniPipeSliceInfo(sliceParam, omniPipeSliceInfoAG));
+    CHK_PRT_RET(
+        omniPipeSliceInfoAG.isEmpty(), HCCL_ERROR("[%s] failed to calculate AllGather slices", __func__),
+        HCCL_E_INTERNAL);
     return HCCL_SUCCESS;
 }
 
@@ -849,39 +866,28 @@ HcclResult InsV2BroadcastOmniPipeExecutor<
         u32 level0StepCountSC, std::map<u32, TemplateResource>& tempResMap,
         std::map<u32, TemplateDataParams>& tempAlgParamMap)
 {
+    auto prepareScatterStep = [&](u32 level, StepSliceInfo& step) {
+        return myRank_ == param.root ?
+                   GenTempAlgParamsIn2HCCLBuff(tempAlgParamMap[level], step, processedDataCount, resCtx, param) :
+                   GenTempAlgParamsHCCLBuff2HCCLBuff(tempAlgParamMap[level], step, processedDataCount, resCtx, param);
+    };
     for (u32 stepXY = 0; stepXY < level0StepCountSC; stepXY++) {
         CHK_RET(PreSyncInterThreads(controlThread_, tempMainThreadsLevel01SC_, ntfIdxCtrlToTempLevel01SC_));
-        if (myRank_ == param.root) {
-            CHK_RET(GenTempAlgParamsIn2HCCLBuff(
-                tempAlgParamMap[OMNIPIPE_LEVEL0],
-                omniPipeSliceInfoSC.dataSliceLevel0[stepZ * level0StepCountSC + stepXY], processedDataCount, resCtx,
-                param));
-            CHK_RET(GenTempAlgParamsIn2HCCLBuff(
-                tempAlgParamMap[OMNIPIPE_LEVEL1],
-                omniPipeSliceInfoSC.dataSliceLevel1[stepZ * level0StepCountSC + stepXY], processedDataCount, resCtx,
-                param));
-        } else {
-            CHK_RET(GenTempAlgParamsHCCLBuff2HCCLBuff(
-                tempAlgParamMap[OMNIPIPE_LEVEL1],
-                omniPipeSliceInfoSC.dataSliceLevel1[stepZ * level0StepCountSC + stepXY], processedDataCount, resCtx,
-                param));
-            CHK_RET(GenTempAlgParamsHCCLBuff2HCCLBuff(
-                tempAlgParamMap[OMNIPIPE_LEVEL0],
-                omniPipeSliceInfoSC.dataSliceLevel0[stepZ * level0StepCountSC + stepXY], processedDataCount, resCtx,
-                param));
-        }
+        const u32 idx = stepZ * level0StepCountSC + stepXY;
         const ScatterLevel01TaskParam taskParam{
             param.root, stepXY, level0StepCountSC, endpointAttrBwAvgSC[0] > endpointAttrBwAvgSC[1]};
         SetScatterLevel01Task(taskParam);
 
         if (rankSizeLevel0_ > 1) {
             HCCL_DEBUG("rankSizeLevel0_ > 1");
+            CHK_RET(prepareScatterStep(OMNIPIPE_SC_LEVEL0, omniPipeSliceInfoSC.dataSliceLevel0[idx]));
             tempScatterLevel0_->xyTotalRankSize_ = rankSizeLevel0_ * rankSizeLevel1_ * rankIdxLevel2_;
             CHK_RET(tempScatterLevel0_->KernelRun(
                 param, tempAlgParamMap[OMNIPIPE_SC_LEVEL0], tempResMap[OMNIPIPE_SC_LEVEL0]));
         }
         if (rankSizeLevel1_ > 1) {
             HCCL_DEBUG("rankSizeLevel1_ > 1");
+            CHK_RET(prepareScatterStep(OMNIPIPE_SC_LEVEL1, omniPipeSliceInfoSC.dataSliceLevel1[idx]));
             CHK_RET(tempScatterLevel1_->KernelRun(
                 param, tempAlgParamMap[OMNIPIPE_SC_LEVEL1], tempResMap[OMNIPIPE_SC_LEVEL1]));
         }

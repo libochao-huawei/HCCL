@@ -125,6 +125,8 @@ void PushScatterYAllSteps(
     u64 yCclBufferBaseOff, const std::vector<u64>& dataSizePerLoop);
 HcclResult
 CalcScatterOmniPipeSliceInfo(const OmniPipeSliceParam& omniPipeSliceParam, uint32_t root, OmniPipeSliceInfo& sliceInfo);
+HcclResult CalcScatterOmniPipeSliceInfoForSingletonY(
+    const OmniPipeSliceParam& sliceParam, uint32_t root, OmniPipeSliceInfo& sliceInfo);
 void PushScatterZDiagSteps(
     std::vector<StepSliceInfo>& dataSliceLevelz, u64 zSDataSize[][MAX_STEP_NUM], u64 zSOffset[][MAX_STEP_NUM],
     const std::vector<OmniPipeSplitSliceInfo>& perLoop, const std::vector<OmniPipeSplitSliceInfo>& total,
