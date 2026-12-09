@@ -4,7 +4,7 @@
 
 > 试验性递归执行器：以算法描述树 + 通用解释器替代硬编码调度链，为 HCCL 集合通信算子提供统一、可组合、可递归的执行框架。
 
-本模块是 HCCL 架构重构 RFC（[issue #2](https://gitcode.com/luyang20/hccl/issues/2)）的参考实现，置于 `experimental/` 下，不编入商用版本，不保证兼容性。
+本模块是 HCCL 架构重构 RFC（[issue #607](https://gitcode.com/cann/hccl/issues/607)）的参考实现，置于 `experimental/` 下，不编入商用版本，不保证兼容性。
 
 ---
 

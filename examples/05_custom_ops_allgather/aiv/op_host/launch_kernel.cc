@@ -71,8 +71,17 @@ static HcclResult LoadBinaryFromFile(const std::string& fileName, void*& buffer,
         return HCCL_E_NOT_FOUND;
     }
 
-    length = file.tellg();
+    std::streamoff endPos = file.tellg();
     file.seekg(0, std::ios::beg);
+    if ((endPos < 0) || file.fail()) {
+        HCCL_ERROR("[LoadBinaryFromFile] Failed to get file size: %s", fileName.c_str());
+        return HCCL_E_INTERNAL;
+    }
+    if (endPos == 0) {
+        HCCL_ERROR("[LoadBinaryFromFile] Binary file is empty: %s", fileName.c_str());
+        return HCCL_E_INTERNAL;
+    }
+    length = static_cast<size_t>(endPos);
 
     buffer = new (std::nothrow) char[length];
     if (buffer == nullptr) {

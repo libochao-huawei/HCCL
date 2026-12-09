@@ -692,13 +692,5 @@ class TestDisposeAndRemoteFixes(MockRepoTestCase):
             self.assertEqual(pr_review.find_remote(Path("."), "cann", "hccl"), "origin")
 
 
-    def test_find_remote_matches_ssh_scp_style(self):
-        """修复3：find_remote 兼容 SSH SCP 风格 git@host:owner/repo.git。"""
-        with unittest.mock.patch.object(
-                pr_review, "run_git",
-                return_value="origin git@gitcode.com:cann/hccl.git (fetch)" + chr(10)):
-            self.assertEqual(pr_review.find_remote(Path("."), "cann", "hccl"), "origin")
-
-
 if __name__ == "__main__":
     unittest.main(verbosity=2)

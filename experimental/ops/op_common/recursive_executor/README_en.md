@@ -4,7 +4,7 @@ English | [简体中文](./README.md)
 
 > An experimental recursive executor that replaces hard-coded dispatch chains with an algorithm description tree + a generic interpreter, providing a unified, composable, and recursive execution framework for HCCL collective communication operators.
 
-This module is the reference implementation of the HCCL architecture refactoring RFC ([issue #2](https://gitcode.com/luyang20/hccl/issues/2)). It resides under `experimental/` and is not included in production builds. Compatibility is not guaranteed.
+This module is the reference implementation of the HCCL architecture refactoring RFC ([issue #607](https://gitcode.com/cann/hccl/issues/607)). It resides under `experimental/` and is not included in production builds. Compatibility is not guaranteed.
 
 ---
 
