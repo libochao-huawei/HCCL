@@ -127,7 +127,7 @@ HcclResult TopoMatchTwoLevel::MatchTopo(
     u32 gcd = 0;
     ret = CalcLevel0Dim(physicalLevels[phys0], myRank, d0, asymmetric, gcd, algAttrs);
     CHK_PRT_RET(
-        ret != HCCL_SUCCESS, HCCL_INFO("[TopoMatchTwoLevel] CalcLevel0Dim failed: hcclRet -> %d", ret),
+        ret != HCCL_SUCCESS, HCCL_INFO("[TopoMatchTwoLevel] CalcLevel0Dim is not successful: hcclRet -> %d", ret),
         HcclResult::HCCL_E_NOT_SUPPORT);
     if (d0 == 0 || userRankSize % d0 != 0 || (d0 == 1 && algAttrs.engine != OpExecuteConfig::HOSTCPU)) {
         HCCL_INFO("[TopoMatchTwoLevel] Rank [%u], userRankSize[%u] not divisible by d0[%u].", myRank, userRankSize, d0);
@@ -163,7 +163,8 @@ HcclResult TopoMatchTwoLevel::MatchTopo(
     ret = FillPhysicalIdxForAlgoLevels(
         physicalLevels, effIdx, pIndices, algAttrs.algoTypes, algHierarchyInfo.physicalIdxForAlgoLevels);
     CHK_PRT_RET(
-        ret != HCCL_SUCCESS, HCCL_INFO("[TopoMatchTwoLevel] FillPhysicalIdxForAlgoLevels failed: hcclRet -> %d", ret),
+        ret != HCCL_SUCCESS,
+        HCCL_INFO("[TopoMatchTwoLevel] FillPhysicalIdxForAlgoLevels is not successful: hcclRet -> %d", ret),
         HcclResult::HCCL_E_NOT_SUPPORT);
     HCCL_INFO(
         "[TopoMatchTwoLevel] Rank [%u], d0[%u] d1[%u] asym[%d], physicalIdxForAlgoLevels: [%s].", myRank, d0, d1,

@@ -97,7 +97,8 @@ HcclResult TopoMatchOneLevel::MatchTopo(
     HcclResult ret = FillPhysicalIdxForAlgoLevels(
         physicalLevels, effIdx, {picked}, algAttrs.algoTypes, algHierarchyInfo.physicalIdxForAlgoLevels);
     CHK_PRT_RET(
-        ret != HCCL_SUCCESS, HCCL_INFO("[TopoMatchOneLevel] FillPhysicalIdxForAlgoLevels failed: hcclRet -> %d", ret),
+        ret != HCCL_SUCCESS,
+        HCCL_INFO("[TopoMatchOneLevel] FillPhysicalIdxForAlgoLevels is not successful: hcclRet -> %d", ret),
         HcclResult::HCCL_E_NOT_SUPPORT);
     HCCL_INFO(
         "[TopoMatchOneLevel] Rank [%u], userRankSize [%u], physicalIdxForAlgoLevels: [%s].", topoInfo->userRank,

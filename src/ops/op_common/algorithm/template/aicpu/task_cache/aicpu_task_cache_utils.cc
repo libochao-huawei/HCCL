@@ -64,7 +64,8 @@ namespace {
             }
             if (inputRet != HCCL_SUCCESS || outputRet != HCCL_SUCCESS) {
                 HCCL_INFO(
-                    "[%s] peer query failed, rank[%u] inputRet[%d] outputRet[%d]", __func__, rank, inputRet, outputRet);
+                    "[%s] peer query is not successful, rank[%u] inputRet[%d] outputRet[%d]", __func__, rank, inputRet,
+                    outputRet);
                 return false;
             }
             // 非V对称内存按相同窗口偏移访问各rank，同侧使用相同的算子字节范围。

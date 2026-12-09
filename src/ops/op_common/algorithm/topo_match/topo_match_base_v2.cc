@@ -344,7 +344,7 @@ HcclResult FindAnchors(
     if (engine == OpExecuteConfig::HOSTCPU) {
         ret = AnchorHostDpu(physicalLevels, effIdx, userRankSize, topAlgo, topPhysPos, anchors);
         CHK_PRT_RET(
-            ret != HCCL_SUCCESS, HCCL_INFO("[FindAnchors] AnchorHostDpu failed: hcclRet -> %d", ret),
+            ret != HCCL_SUCCESS, HCCL_INFO("[FindAnchors] AnchorHostDpu is not successful: hcclRet -> %d", ret),
             HcclResult::HCCL_E_NOT_SUPPORT);
     }
     // NDA 变体算法（最高层 NHR_NDA/MESH_NDA，host 直驱网卡）：L0 不做 mesh 锚点，保留 HOST
@@ -357,7 +357,7 @@ HcclResult FindAnchors(
     }
     ret = AnchorMeshLevels(physicalLevels, effIdx, algoTypes, topAlgo, topPhysPos, anchors);
     CHK_PRT_RET(
-        ret != HCCL_SUCCESS, HCCL_INFO("[FindAnchors] AnchorMeshLevels failed: hcclRet -> %d", ret),
+        ret != HCCL_SUCCESS, HCCL_INFO("[FindAnchors] AnchorMeshLevels is not successful: hcclRet -> %d", ret),
         HcclResult::HCCL_E_NOT_SUPPORT);
     return HcclResult::HCCL_SUCCESS;
 }
@@ -414,7 +414,8 @@ HcclResult ResolveSegmentMapping(
     HcclResult ret = MatchLastSegment(
         physicalLevels, effIdx, userRankSize, algoStart, algoTypes.size() - 1, physStart, effIdx.size() - 1, pIndices);
     CHK_PRT_RET(
-        ret != HCCL_SUCCESS, HCCL_INFO("[ResolveSegmentMapping] MatchLastSegment failed: hcclRet -> %d", ret),
+        ret != HCCL_SUCCESS,
+        HCCL_INFO("[ResolveSegmentMapping] MatchLastSegment is not successful: hcclRet -> %d", ret),
         HcclResult::HCCL_E_NOT_SUPPORT);
     // 兜底校验：所有算法层都应已映射到有效的 effIdx position
     for (size_t i = 0; i < pIndices.size(); i++) {
@@ -492,11 +493,11 @@ HcclResult ResolveMapping(
     HcclResult ret = HCCL_SUCCESS;
     ret = FindAnchors(physicalLevels, effIdx, algAttrs.algoTypes, algAttrs.engine, userRankSize, anchors);
     CHK_PRT_RET(
-        ret != HCCL_SUCCESS, HCCL_INFO("[ResolveMapping] FindAnchors failed: hcclRet -> %d", ret),
+        ret != HCCL_SUCCESS, HCCL_INFO("[ResolveMapping] FindAnchors is not successful: hcclRet -> %d", ret),
         HcclResult::HCCL_E_NOT_SUPPORT);
     ret = ResolveSegmentMapping(physicalLevels, effIdx, algAttrs.algoTypes, anchors, userRankSize, pIndices);
     CHK_PRT_RET(
-        ret != HCCL_SUCCESS, HCCL_INFO("[ResolveMapping] ResolveSegmentMapping failed: hcclRet -> %d", ret),
+        ret != HCCL_SUCCESS, HCCL_INFO("[ResolveMapping] ResolveSegmentMapping is not successful: hcclRet -> %d", ret),
         HcclResult::HCCL_E_NOT_SUPPORT);
     return HcclResult::HCCL_SUCCESS;
 }

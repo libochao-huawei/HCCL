@@ -95,7 +95,7 @@ HcclResult TopoMatchConcurrentV2::MatchTopo(
     if (ResolveConcurrentPhysicalIdx(
             physicalLevels, effIdx, algAttrs, topoInfo->userRankSize, myRank, algHierarchyInfo.physicalIdxForAlgoLevels)
         != HcclResult::HCCL_SUCCESS) {
-        HCCL_INFO("[TopoMatchConcurrentV2] Rank [%u], get physical index failed.", myRank);
+        HCCL_INFO("[TopoMatchConcurrentV2] Rank [%u], get physical index is not successful.", myRank);
         return HcclResult::HCCL_E_NOT_SUPPORT;
     }
 

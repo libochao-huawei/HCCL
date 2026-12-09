@@ -47,12 +47,12 @@ namespace {
         ret = ValidateLevelAndCalcDim(physicalLevels[phys0], sym0, d0);
         CHK_PRT_RET(
             ret != HCCL_SUCCESS,
-            HCCL_INFO("[TopoMatchThreeLevel] ValidateLevelAndCalcDim level0 failed: hcclRet -> %d", ret),
+            HCCL_INFO("[TopoMatchThreeLevel] ValidateLevelAndCalcDim level0 is not successful: hcclRet -> %d", ret),
             HcclResult::HCCL_E_NOT_SUPPORT);
         ret = ValidateLevelAndCalcDim(physicalLevels[phys1], sym1, level1TotalSize);
         CHK_PRT_RET(
             ret != HCCL_SUCCESS,
-            HCCL_INFO("[TopoMatchThreeLevel] ValidateLevelAndCalcDim level1 failed: hcclRet -> %d", ret),
+            HCCL_INFO("[TopoMatchThreeLevel] ValidateLevelAndCalcDim level1 is not successful: hcclRet -> %d", ret),
             HcclResult::HCCL_E_NOT_SUPPORT);
         if (!sym0) {
             HCCL_INFO("[TopoMatchThreeLevel] Rank [%u], asymmetric level0 detected, unsupported topology.", myRank);
@@ -142,7 +142,8 @@ HcclResult TopoMatchThreeLevel::MatchTopo(
     u32 d2 = 0;
     ret = CalcDimsAndCheckSymmetry(*topoInfo, phys0, phys1, d0, d1, d2);
     CHK_PRT_RET(
-        ret != HCCL_SUCCESS, HCCL_INFO("[TopoMatchThreeLevel] CalcDimsAndCheckSymmetry failed: hcclRet -> %d", ret),
+        ret != HCCL_SUCCESS,
+        HCCL_INFO("[TopoMatchThreeLevel] CalcDimsAndCheckSymmetry is not successful: hcclRet -> %d", ret),
         HcclResult::HCCL_E_NOT_SUPPORT);
 
     // 构造 infos；level1 代表环须落在 myRank 所在的物理/虚拟 level1 instance 内
@@ -182,7 +183,8 @@ HcclResult TopoMatchThreeLevel::MatchTopo(
     ret = FillPhysicalIdxForAlgoLevels(
         physicalLevels, effIdx, pIndices, algAttrs.algoTypes, algHierarchyInfo.physicalIdxForAlgoLevels);
     CHK_PRT_RET(
-        ret != HCCL_SUCCESS, HCCL_INFO("[TopoMatchThreeLevel] FillPhysicalIdxForAlgoLevels failed: hcclRet -> %d", ret),
+        ret != HCCL_SUCCESS,
+        HCCL_INFO("[TopoMatchThreeLevel] FillPhysicalIdxForAlgoLevels is not successful: hcclRet -> %d", ret),
         HcclResult::HCCL_E_NOT_SUPPORT);
     HCCL_INFO(
         "[TopoMatchThreeLevel] Rank [%u], d0[%u] d1[%u] d2[%u], physicalIdxForAlgoLevels: [%s].", myRank, d0, d1, d2,

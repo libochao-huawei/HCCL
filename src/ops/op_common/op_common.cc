@@ -694,7 +694,7 @@ static HcclResult FillSymPeerAddrArray(
             return HCCL_E_PARA;
         }
         HCCL_WARNING(
-            "[%s] get peer VA failed on all %u peers, first peerRank[%u] memberId[%u] ret[%d], window[%p] "
+            "[%s] get peer VA failed on all %u/%u peers, first peerRank[%u] memberId[%u] ret[%d], window[%p] "
             "winOffset[%llu], symmetric direct access is disabled on this rank",
             __func__, failCount, peerTotal, failedPeer, failedMember, static_cast<int>(failedRet), win, winOffset);
         return HCCL_SUCCESS;

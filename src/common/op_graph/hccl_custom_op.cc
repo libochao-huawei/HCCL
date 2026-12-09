@@ -104,7 +104,8 @@ namespace {
             HcommResApiTable t;
             void* hcomm = HcclDlopen("libhcomm.so", RTLD_NOW);
             if (hcomm == nullptr) {
-                HCCL_INFO("[Hccl][GeCustomOp][Register] HcclDlopen libhcomm.so failed, fallback to hccl_engine.");
+                HCCL_INFO(
+                    "[Hccl][GeCustomOp][Register] HcclDlopen libhcomm.so is not successful, fallback to hccl_engine.");
                 return t;
             }
             t.acquire = reinterpret_cast<HcclDedicatedThreadAcquireFn>(HcclDlsym(hcomm, "HcclDedicatedThreadAcquire"));
