@@ -24,7 +24,7 @@
 using namespace ops_hccl;
 
 namespace ut_stub {
-thread_local MockResources g_resources;
+MockResources g_resources; // 跨线程共享：生产锁串行化访问，并发首读用例依赖共享状态
 
 ResourceNumbers KernelNumbers()
 {

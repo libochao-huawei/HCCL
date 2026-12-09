@@ -83,7 +83,7 @@ struct MockResources {
     std::array<uint8_t, 16> cclBuffer{};
 };
 
-extern thread_local MockResources g_resources;
+extern MockResources g_resources;
 
 ResourceNumbers KernelNumbers();
 ContextKey MakeKey(HcclComm comm, const char* tag, CommEngine engine);
