@@ -28,6 +28,7 @@ This document registers all assigned RFC numbers. Before adding a new RFC, claim
 | 0003 | Unified Algorithm Structure for Collective Communication Executor | luyang20 | accepted | [#2572](https://gitcode.com/cann/hccl/merge_requests/2572) |
 | 0004 | hccl4py — HCCL Collective/P2P Python Bindings | qq_53202098 | reserved | [#3798](https://gitcode.com/cann/hccl/merge_requests/3798) |
 | 0005 | HDD(k) AllReduce on AICPU | am_lyubimov | reserved | [#4322](https://gitcode.com/cann/hccl/pull/4322) |
+| 0006 | Multi-rack NHR_DUAL AllGather within a 950DT superpod | moon657 | reserved | [#4756](https://gitcode.com/cann/hccl/pull/4756) |
 
 ## Numbering Rules
 
