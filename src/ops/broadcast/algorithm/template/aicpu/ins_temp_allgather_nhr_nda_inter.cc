@@ -25,7 +25,7 @@ HcclResult InsTempAllGatherNHRNDAInter::CalcRes(
 {
     CHK_RET(GetRes(resourceRequest));
     std::vector<HcclChannelDesc> channels;
-    CHK_RET(CalcChannelRequestNhrHighestHostRoce(comm, param, topoInfo, subCommRanks_, channels));
+    CHK_RET(CalcChannelRequestNhr(comm, param, topoInfo, subCommRanks_, channels));
     resourceRequest.channels.push_back(channels);
     return HCCL_SUCCESS;
 }
