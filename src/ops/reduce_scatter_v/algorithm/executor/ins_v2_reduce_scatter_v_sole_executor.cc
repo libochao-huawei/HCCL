@@ -52,6 +52,24 @@ HcclResult InsV2ReduceScatterVSoleExecutor<AlgTopoMatch, InsAlgTemplate>::Orches
     const OpParam& param, const AlgResourceCtxSerializable& resCtx)
 {
     HCCL_INFO("[InsV2ReduceScatterVSoleExecutor][Orchestrate] Orchestrate Start");
+    if (std::string(param.algName) == "AicpuReduceScatterVSoleMeshChunk") {
+        if (param.varMemSize < REDUCE_SCATTER_V_VECTOR_NUM * resCtx.topoInfo.userRankSize * sizeof(u64)) {
+            HCCL_ERROR(
+                "[InsV2ReduceScatterVSoleExecutor][Orchestrate] %s: varMemSize[%llu] is invalid, cannot verify counts",
+                param.algName, param.varMemSize);
+            return HCCL_E_PARA;
+        }
+        const u64* varData = reinterpret_cast<const u64*>(param.varData);
+        for (u32 r = 0; r < resCtx.topoInfo.userRankSize; ++r) {
+            if (varData[r] == 0) {
+                HCCL_ERROR(
+                    "[InsV2ReduceScatterVSoleExecutor][Orchestrate] %s: count of rank[%u] is 0, MeshChunk "
+                    "requires all ranks' counts > 0",
+                    param.algName, r);
+                return HCCL_E_NOT_SUPPORT;
+            }
+        }
+    }
     // maxTmpMemSize_设定为cclIn的大小，op中将申请的HcclBuff全给了cclIn
     maxTmpMemSize_ = resCtx.cclMem.size;
     // 给channels_和threads_赋值
@@ -288,9 +306,22 @@ REGISTER_ALG_ATTRS(DpuReduceScatterVSoleMesh, topo.isSupportLevel0PcieMix = true
 REGISTER_EXEC_V2(
     HcclCMDType::HCCL_CMD_REDUCE_SCATTER_V, AicpuReduceScatterVSoleMeshChunk, InsV2ReduceScatterVSoleExecutor,
     TopoMatchOneLevel, InsTempReduceScatterVMesh1DMeshChunk);
-REGISTER_ALG_ATTRS(AicpuReduceScatterVSoleMeshChunk, op.isSupportSymmetricMemory = true;
-                   topo.supportLevel0Topos = LEVEL0_TOPO_MESH_1D; topo.isSupportLevel0PcieMix = false;
-                   op.isSupportProd = false; op.isSupportInplace = false; op.unsupportedDataTypes = UNSUPPORTED_64BIT;);
+REGISTER_ALG_ATTRS(
+    AicpuReduceScatterVSoleMeshChunk, op.isSupportSymmetricMemory = true; topo.supportLevel0Topos = LEVEL0_TOPO_MESH_1D;
+    topo.maxTopoLevelNum = 1; topo.isSupportLevel0PcieMix = false; op.isSupportProd = false;
+    op.isSupportInplace = false; op.unsupportedDataTypes = UNSUPPORTED_64BIT;
+    op.opCustomCheck = [](const OpParam& opParam, const TopoInfoWithNetLayerDetails* topo) -> bool {
+        if (topo == nullptr || opParam.varMemSize < REDUCE_SCATTER_V_VECTOR_NUM * topo->userRankSize * sizeof(u64)) {
+            return false;
+        }
+        const u64* counts = reinterpret_cast<const u64*>(opParam.varData);
+        for (u32 r = 0; r < topo->userRankSize; ++r) {
+            if (counts[r] == 0) {
+                return false;
+            }
+        }
+        return true;
+    };);
 #ifndef AICPU_COMPILE
 #if CANN_VERSION_NUM >= CANN_VERSION(9, 0, 0)
 REGISTER_EXEC_V2(

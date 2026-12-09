@@ -307,5 +307,53 @@ namespace {
         EXPECT_TRUE(fallback->op.unsupportedDataTypes.empty());
     }
 
+    // RSV MeshChunk 的 opCustomCheck：任一 rank 的 sendCounts 含 0 时该算法不参与选路。
+    // 用例内自构造带 opCustomCheck 的 AlgAttrs，避免依赖 reduce_scatter_v executor 的注册链接。
+    TEST_F(SelectorEngineTest, RsvMeshChunkFiltersZeroCount)
+    {
+        const u32 rankSize = 4;
+        std::vector<u64> storage(sizeof(OpParam) / sizeof(u64) + 2 * rankSize + 8);
+        auto* param = reinterpret_cast<OpParam*>(storage.data());
+        *param = MakeParam(HcclCMDType::HCCL_CMD_REDUCE_SCATTER_V);
+        TopoInfoWithNetLayerDetails topo = MakeTopo();
+        topo.userRankSize = rankSize;
+        u64* counts = reinterpret_cast<u64*>(param->varData);
+        u64* displs = counts + rankSize;
+        for (u32 i = 0; i < rankSize; ++i) {
+            counts[i] = 1;
+            displs[i] = i;
+        }
+        param->varMemSize = 2 * rankSize * sizeof(u64);
+
+        AlgAttrs attrs{};
+        attrs.name = "UtRsvMeshChunk";
+        attrs.op.opCustomCheck = [](const OpParam& opParam, const TopoInfoWithNetLayerDetails* t) -> bool {
+            if (t == nullptr || opParam.varMemSize < REDUCE_SCATTER_V_VECTOR_NUM * t->userRankSize * sizeof(u64)) {
+                return false;
+            }
+            const u64* c = reinterpret_cast<const u64*>(opParam.varData);
+            for (u32 r = 0; r < t->userRankSize; ++r) {
+                if (c[r] == 0) {
+                    return false;
+                }
+            }
+            return true;
+        };
+        // 全正：放行
+        EXPECT_TRUE(attrs.op.opCustomCheck(*param, &topo));
+        // 任一 count 为 0：自动选路软检查下被过滤
+        counts[rankSize - 1] = 0;
+        EXPECT_FALSE(attrs.op.opCustomCheck(*param, &topo));
+        auto result = CheckAlgoMatchOpWithReason(attrs, *param, &topo, true);
+        EXPECT_FALSE(result.matched);
+        EXPECT_EQ(result.reason, "opCustomCheck returned false");
+        // tuner/HCCL_ALGO 旁路软检查：不被过滤，交由执行期拦截
+        auto forced = CheckAlgoMatchOpWithReason(attrs, *param, &topo, false);
+        EXPECT_NE(forced.reason, "opCustomCheck returned false");
+        // varMemSize 不足：保守拒绝
+        param->varMemSize = 0;
+        EXPECT_FALSE(attrs.op.opCustomCheck(*param, &topo));
+    }
+
 } // namespace
 } // namespace inline_reduce_ut
