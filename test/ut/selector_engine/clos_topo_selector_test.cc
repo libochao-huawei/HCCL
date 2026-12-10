@@ -290,6 +290,98 @@ TEST_F(ClosTopoSelectorTest, IsLevel0SingleClosInstBoundary)
     EXPECT_FALSE(AutoSelectorBase::IsLevel0SingleClosInst(&emptyList));
 }
 
+// OMNI2D（MESH_1D_CLOS 且非 1DMESH 全连接、非 PCIE-MIX）场景：CCU_SCHED 在数据量阈值处
+// 在 ParallelMeshNHRMultiJetty 与 PipeLineMeshNHR 之间切换。
+TopoInfoWithNetLayerDetails MakeOmni2dTopo(u32 rankSize = CLOS_RANK_SIZE)
+{
+    TopoInfoWithNetLayerDetails topo{};
+    topo.deviceType = HcclDevType::DEV_TYPE_950;
+    topo.userRankSize = rankSize;
+    topo.topoLevelNums = 1;
+    topo.level0Topo = Level0Shape::MESH_1D_CLOS;
+    topo.level0PcieMix = false;
+    topo.netLayerDetails.localNetInsSizeOfLayer = {rankSize};
+    // 只登记 CLOS、不登记 1DMESH，使 IsLayerAllConnetedWithTopo 返回 false，进入 OMNI2D 分支
+    TopoInstDetails details{};
+    details.rankNumForTopoType[COMM_TOPO_CLOS].push_back(rankSize);
+    topo.topoInstDetailsOfLayer.push_back(details);
+    return topo;
+}
+
+constexpr u64 OMNI2D_MB = 1024 * KB;
+// 单卡基准阈值：Broadcast 8MB/卡，Scatter 4MB/卡
+constexpr u64 BR_OMNI2D_UBX_BASE = 8 * OMNI2D_MB;
+constexpr u64 SC_OMNI2D_UBX_BASE = 4 * OMNI2D_MB;
+
+TEST_F(ClosTopoSelectorTest, BroadcastOmni2dSelectsMultiJettyBelowThreshold)
+{
+    auto topo = MakeOmni2dTopo(8);
+    // Broadcast 的 dataSize 为单卡量，阈值为 8MB * rankSize；阈值下方选 MultiJetty
+    auto param = MakeClosParam(HcclCMDType::HCCL_CMD_BROADCAST, BR_OMNI2D_UBX_BASE * 8 - 4);
+    std::string name;
+    EXPECT_EQ(SelectCcuSchedule(param, topo, name), SelectorStatus::MATCH);
+    EXPECT_EQ(name, "CcuSchedBroadcastParallelMeshNHRMultiJetty");
+}
+
+TEST_F(ClosTopoSelectorTest, BroadcastOmni2dSelectsPipeLineAtThreshold)
+{
+    auto topo = MakeOmni2dTopo(8);
+    // 严格小于才选 MultiJetty，恰好等于阈值时切到 PipeLine
+    auto param = MakeClosParam(HcclCMDType::HCCL_CMD_BROADCAST, BR_OMNI2D_UBX_BASE * 8);
+    std::string name;
+    EXPECT_EQ(SelectCcuSchedule(param, topo, name), SelectorStatus::MATCH);
+    EXPECT_EQ(name, "CcuSchedBroadcastPipeLineMeshNHR");
+}
+
+TEST_F(ClosTopoSelectorTest, BroadcastOmni2dThresholdScalesWithRankSize)
+{
+    // rankSize=4 时阈值为 8MB * 4 = 32MB，验证阈值随 rankSize 线性放大
+    auto topo = MakeOmni2dTopo(4);
+    std::string name;
+    auto below = MakeClosParam(HcclCMDType::HCCL_CMD_BROADCAST, BR_OMNI2D_UBX_BASE * 4 - 4);
+    EXPECT_EQ(SelectCcuSchedule(below, topo, name), SelectorStatus::MATCH);
+    EXPECT_EQ(name, "CcuSchedBroadcastParallelMeshNHRMultiJetty");
+
+    auto at = MakeClosParam(HcclCMDType::HCCL_CMD_BROADCAST, BR_OMNI2D_UBX_BASE * 4);
+    EXPECT_EQ(SelectCcuSchedule(at, topo, name), SelectorStatus::MATCH);
+    EXPECT_EQ(name, "CcuSchedBroadcastPipeLineMeshNHR");
+}
+
+TEST_F(ClosTopoSelectorTest, ScatterOmni2dSelectsMultiJettyBelowThreshold)
+{
+    auto topo = MakeOmni2dTopo(8);
+    // Scatter 的 dataSize 为全量 = 单卡量 * rankSize，阈值为 4MB * rankSize；
+    // 单卡 4MB-4 字节时全量严格小于阈值，选 MultiJetty
+    auto param = MakeClosParam(HcclCMDType::HCCL_CMD_SCATTER, SC_OMNI2D_UBX_BASE - 4);
+    std::string name;
+    EXPECT_EQ(SelectCcuSchedule(param, topo, name), SelectorStatus::MATCH);
+    EXPECT_EQ(name, "CcuSchedScatterParallelMeshNHRMultiJetty");
+}
+
+TEST_F(ClosTopoSelectorTest, ScatterOmni2dSelectsPipeLineAtThreshold)
+{
+    auto topo = MakeOmni2dTopo(8);
+    // 单卡 4MB 时全量恰好等于 4MB * rankSize，切到 PipeLine
+    auto param = MakeClosParam(HcclCMDType::HCCL_CMD_SCATTER, SC_OMNI2D_UBX_BASE);
+    std::string name;
+    EXPECT_EQ(SelectCcuSchedule(param, topo, name), SelectorStatus::MATCH);
+    EXPECT_EQ(name, "CcuSchedScatterPipeLineMeshNHR");
+}
+
+TEST_F(ClosTopoSelectorTest, ScatterOmni2dThresholdScalesWithRankSize)
+{
+    // rankSize=4 时全量阈值为 4MB * 4 = 16MB，即单卡 4MB 为分界
+    auto topo = MakeOmni2dTopo(4);
+    std::string name;
+    auto below = MakeClosParam(HcclCMDType::HCCL_CMD_SCATTER, SC_OMNI2D_UBX_BASE - 4);
+    EXPECT_EQ(SelectCcuSchedule(below, topo, name), SelectorStatus::MATCH);
+    EXPECT_EQ(name, "CcuSchedScatterParallelMeshNHRMultiJetty");
+
+    auto at = MakeClosParam(HcclCMDType::HCCL_CMD_SCATTER, SC_OMNI2D_UBX_BASE);
+    EXPECT_EQ(SelectCcuSchedule(at, topo, name), SelectorStatus::MATCH);
+    EXPECT_EQ(name, "CcuSchedScatterPipeLineMeshNHR");
+}
+
 TEST_F(ClosTopoSelectorTest, ReduceScatterFallsBackFor64BitAndProd)
 {
     // Mesh 注册 unsupportedDataTypes 含 64bit 且 isSupportProd=false, 入口即拒绝, 不会误选 Mesh

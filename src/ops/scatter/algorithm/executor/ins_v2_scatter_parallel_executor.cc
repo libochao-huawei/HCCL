@@ -28,7 +28,6 @@
 #include "auto_selector_base.h"
 
 namespace ops_hccl {
-constexpr u64 OMNI2D_UBX_SC_DATA_SIZE = 16 * 1024 * 1024; // UBX机型ccu并行/流水算法数据量分界，与selector保持一致
 constexpr uint32_t NUM_CONTROL_THREADS = 2;
 
 template <typename AlgTopoMatch, typename InsAlgTemplate0, typename InsAlgTemplate1>

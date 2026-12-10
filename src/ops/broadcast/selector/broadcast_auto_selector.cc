@@ -18,7 +18,8 @@ constexpr u64 BR_NDA_PIPELINE_MIN_DATA_SIZE = 64 * 1024 * 1024;
 constexpr u64 BROADCAST_MESH_CCU_MAX_DATA_SIZE = 16 * 1024;
 constexpr u64 BROADCAST_NHR_LESS_64P_CCU_MAX_DATA_SIZE = 4 * 1024 * 1024;
 constexpr u64 BROADCAST_NHR_CCU_MAX_DATA_SIZE = 1 * 1024 * 1024;
-constexpr u64 OMNI2D_UBX_BR_DATA_SIZE = 16 * 1024 * 1024;
+// 单卡基准 8MB；CCU 并行/流水分界阈值 = 8MB × rankSize（dataSize 为单卡量）
+constexpr u64 OMNI2D_UBX_BR_DATA_SIZE_BASE = 8 * 1024 * 1024;
 constexpr u32 BROADCAST_CCU_MAX_RANK_SIZE = 64;
 constexpr u32 BROADCAST_UBX_AIV_MAX_RANK = 8;
 constexpr u32 UBX_BC_CONCURRENT_DATA_SIZE = 2 * 1024 * 1024;
@@ -184,11 +185,9 @@ SelectorStatus BroadcastAutoSelector::SelectMeshAlgoCcuSchedule(
             HCCL_WARNING("[BroadcastAutoSelector] pcie mixed topo is not supported yet for ccu schedule mode.");
             return SelectorStatus::NOT_MATCH;
         } else {
-            if (dataSize < OMNI2D_UBX_BR_DATA_SIZE) {
-                selectAlgName = "CcuSchedBroadcastParallelMeshNHRMultiJetty";
-            } else {
-                selectAlgName = "CcuSchedBroadcastPipeLineMeshNHR";
-            }
+            u64 threshold = OMNI2D_UBX_BR_DATA_SIZE_BASE * topoInfo->userRankSize;
+            selectAlgName = (dataSize < threshold) ? "CcuSchedBroadcastParallelMeshNHRMultiJetty" :
+                                                     "CcuSchedBroadcastPipeLineMeshNHR";
         }
     } else if (topoInfo->level0Topo == Level0Shape::CLOS) {
         if (topoInfo->level0PcieMix) { // PCIE-SW定制机型，Mesh无法链接全卡时，需要跨pcie链路，不支持ccu模式

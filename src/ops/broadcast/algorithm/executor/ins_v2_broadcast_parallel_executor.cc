@@ -31,10 +31,9 @@
 #include <cmath>
 
 namespace ops_hccl {
-constexpr u32 MAIN_THREAD_NUM = 2;                        // main(0) + intra main(1) + inter main(2) = 3个main
-constexpr u32 INTRA_SLAVE_START_IDX = 3;                  // intra slave线程起始索引
-constexpr u32 INTER_SLAVE_OFFSET = 4;                     // inter slave线程相对inter main的偏移
-constexpr u64 OMNI2D_UBX_BR_DATA_SIZE = 16 * 1024 * 1024; // UBX机型ccu并行/流水算法数据量分界，与selector保持一致
+constexpr u32 MAIN_THREAD_NUM = 2;       // main(0) + intra main(1) + inter main(2) = 3个main
+constexpr u32 INTRA_SLAVE_START_IDX = 3; // intra slave线程起始索引
+constexpr u32 INTER_SLAVE_OFFSET = 4;    // inter slave线程相对inter main的偏移
 template <
     typename AlgTopoMatch, typename InsAlgTemplate0, typename InsAlgTemplate1, typename InsAlgTemplate2,
     typename InsAlgTemplate3>

@@ -26,7 +26,6 @@
 #include "omnipipe_executor_utils.h"
 
 namespace ops_hccl {
-constexpr u64 OMNI2D_UBX_SC_DATA_SIZE = 16 * 1024 * 1024; // UBX机型ccu并行/流水算法数据量分界，与selector保持一致
 constexpr u32 OMNIPIPE_2D_MIN_THREAD_NUM = 3;
 constexpr u32 OMNIPIPE_2D_MIN_CCU_KERNEL_NUM = 2;
 constexpr u32 OMNIPIPE_2D_TEMPLATE_NUM = 2;    // 两个template(intra+inter)

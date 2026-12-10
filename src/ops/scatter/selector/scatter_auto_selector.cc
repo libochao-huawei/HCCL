@@ -14,10 +14,11 @@
 
 namespace ops_hccl {
 constexpr u64 SC_NDA_PIPELINE_MIN_DATA_SIZE = 128 * 1024 * 1024;
-constexpr u64 OMNI2D_UBX_SC_DATA_SIZE = 16 * 1024 * 1024;
 constexpr u64 UBX_SC_CONCURRENT_DATA_SIZE = 8 * 1024 * 1024;
 // CLOS 单层组网下 Mesh/NHR 选路阈值，小数据量场景 Mesh 性能优于 NHR
 constexpr u64 SC_CCU_CLOS_MESH_SMALL_DATA_SIZE = 2 * 1024 * 1024;
+// 单卡基准 4MB；CCU 并行/流水分界阈值 = 4MB × rankSize（dataSize 为全量）
+constexpr u64 OMNI2D_UBX_SC_DATA_SIZE_BASE = 4 * 1024 * 1024;
 constexpr uint32_t TOPO_LEVEL_3 = 3;
 
 SelectorStatus ScatterAutoSelector::SelectCcuMsAlgo(
@@ -130,11 +131,9 @@ SelectorStatus ScatterAutoSelector::SelectMeshAlgoCcuSchedule(
             HCCL_WARNING("[ScatterAutoSelector] pcie mixed topo is not supported yet for ccu schedule mode.");
             return SelectorStatus::NOT_MATCH;
         } else {
-            if (dataSize < OMNI2D_UBX_SC_DATA_SIZE) {
-                selectAlgName = "CcuSchedScatterParallelMeshNHRMultiJetty";
-            } else {
-                selectAlgName = "CcuSchedScatterPipeLineMeshNHR";
-            }
+            u64 threshold = OMNI2D_UBX_SC_DATA_SIZE_BASE * topoInfo->userRankSize;
+            selectAlgName = (dataSize < threshold) ? "CcuSchedScatterParallelMeshNHRMultiJetty" :
+                                                     "CcuSchedScatterPipeLineMeshNHR";
         }
     } else if (topoInfo->level0Topo == Level0Shape::CLOS) {
         if (topoInfo->level0PcieMix) { // PCIE-SW定制机型，Mesh无法链接全卡时，需要跨pcie链路，不支持ccu模式

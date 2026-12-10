@@ -28,7 +28,6 @@
 #include "omnipipe_executor_utils.h"
 
 namespace ops_hccl {
-constexpr u64 OMNI2D_UBX_BR_DATA_SIZE = 16 * 1024 * 1024; // UBX机型ccu并行/流水算法数据量分界，与selector保持一致
 namespace {
     constexpr double BROADCAST_AG_COST_BANDWIDTH_RATIO = 0.9;
 
