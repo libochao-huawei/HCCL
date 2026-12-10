@@ -15,13 +15,94 @@
 #include <map>
 #include <set>
 #include <tuple>
+#include <type_traits>
+#include <utility>
 #include <vector>
+#include "alg_parse.h"
 #include "alg_param.h"
 #include "channel.h"
 #include "template_utils.h"
 
 namespace ops_hccl {
 namespace broadcast_sequence_executor {
+
+    template <typename T, typename = void>
+    struct HasRearrangeScratch : std::false_type {};
+
+    template <typename T>
+    struct HasRearrangeScratch<
+        T, std::void_t<decltype(std::declval<T&>().SetRearrangeScratch(std::declval<void*>(), std::declval<u64>()))>> :
+        std::true_type {};
+
+    // RHD Scatter 在 Broadcast 原地多 loop 场景必须接收当前 loop 的安全 scratch；NHR 等模板不需要。
+    template <typename T>
+    inline bool IsRhdRearrangeScratchUnsupported()
+    {
+        return T::props.algoType == AlgoType::RHD && !HasRearrangeScratch<T>::value;
+    }
+
+    struct RearrangeScratch {
+        void* ptr{nullptr};
+        u64 size{0};
+    };
+
+    // 当前 loop、当前模板输出分片尾部的安全 scratch。分片必须完整落在本 loop 最终会被
+    // 当前 loop 重写的输出范围内，避免覆盖后续 loop 尚未处理的原地 Broadcast 输入。
+    inline HcclResult CalcCurrentLoopRearrangeScratch(
+        void* outputPtr, u64 processedDataCount, u64 currDataCount, u64 dataTypeSize, const TemplateDataParams& params,
+        RearrangeScratch& scratch)
+    {
+        scratch.ptr = nullptr;
+        scratch.size = params.sliceSize;
+        if (scratch.size == 0) {
+            return HCCL_SUCCESS;
+        }
+
+        const u64 loopOutputBytes = currDataCount * dataTypeSize;
+        const u64 chunkOffset = params.buffInfo.outBuffBaseOff;
+        const u64 chunkBytes = params.count * dataTypeSize;
+        CHK_PRT_RET(
+            outputPtr == nullptr, HCCL_ERROR("[CalcCurrentLoopRearrangeScratch] outputPtr is null."),
+            HcclResult::HCCL_E_PARA);
+        CHK_PRT_RET(
+            chunkOffset > loopOutputBytes || chunkBytes > loopOutputBytes - chunkOffset,
+            HCCL_ERROR(
+                "[CalcCurrentLoopRearrangeScratch] output chunk [offset=%llu, size=%llu] exceeds current loop "
+                "output size[%llu].",
+                chunkOffset, chunkBytes, loopOutputBytes),
+            HcclResult::HCCL_E_PARA);
+        CHK_PRT_RET(
+            chunkBytes < scratch.size,
+            HCCL_ERROR(
+                "[CalcCurrentLoopRearrangeScratch] output chunk size[%llu] is smaller than scratch size[%llu].",
+                chunkBytes, scratch.size),
+            HcclResult::HCCL_E_PARA);
+
+        scratch.ptr
+            = static_cast<u8*>(outputPtr) + processedDataCount * dataTypeSize + chunkOffset + chunkBytes - scratch.size;
+        return HCCL_SUCCESS;
+    }
+
+    // 模板支持显式 scratch 时完成计算与下发；NHR 等无 σ 重排模板保持无操作。
+    template <typename T>
+    inline HcclResult SetLoopRearrangeScratchIfSupported(
+        T& tmpl, void* outputPtr, u64 processedDataCount, u64 currDataCount, u64 dataTypeSize,
+        const TemplateDataParams& params)
+    {
+        // 无 SetRearrangeScratch 的模板（如 NHR）会丢弃下方 if constexpr 分支，
+        // 显式标记这些参数已使用，避免 -Werror=unused-but-set-parameter。
+        (void)outputPtr;
+        (void)processedDataCount;
+        (void)currDataCount;
+        (void)dataTypeSize;
+        if constexpr (HasRearrangeScratch<T>::value) {
+            RearrangeScratch scratch;
+            CHK_RET(CalcCurrentLoopRearrangeScratch(
+                outputPtr, processedDataCount, currDataCount, dataTypeSize, params, scratch));
+            tmpl.SetRearrangeScratch(scratch.ptr, scratch.size);
+        }
+        return HCCL_SUCCESS;
+    }
 
     // 同一批线程顺序执行 Scatter/AllGather，各模板的 notify 需求按线程下标取并集。
     inline void MergeNotifyNumPerThread(std::vector<u32>& dst, const std::vector<u32>& src)

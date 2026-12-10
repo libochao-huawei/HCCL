@@ -524,6 +524,18 @@ HcclResult BroadcastSequenceMesh1dNHRNHRExecutor<
     AlgTopoMatch, InsAlgTemplate0, InsAlgTemplate1, InsAlgTemplate2, InsAlgTemplate3, InsAlgTemplate4,
     InsAlgTemplate5>::OrchestrateLoop(const OpParam& param, const AlgResourceCtxSerializable& resCtx)
 {
+    if (!skipLevel1_ && broadcast_sequence_executor::IsRhdRearrangeScratchUnsupported<InsAlgTemplate1>()) {
+        HCCL_ERROR("[BroadcastSequence] RHD L1 Scatter template does not implement SetRearrangeScratch; cannot safely "
+                   "execute multi-loop Broadcast because the rearrangement may overwrite unprocessed data and produce "
+                   "incorrect results.");
+        return HCCL_E_NOT_SUPPORT;
+    }
+    if (!skipLevel2_ && broadcast_sequence_executor::IsRhdRearrangeScratchUnsupported<InsAlgTemplate2>()) {
+        HCCL_ERROR("[BroadcastSequence] RHD L2 Scatter template does not implement SetRearrangeScratch; cannot safely "
+                   "execute multi-loop Broadcast because the rearrangement may overwrite unprocessed data and produce "
+                   "incorrect results.");
+        return HCCL_E_NOT_SUPPORT;
+    }
     HCCL_INFO("[BroadcastSequenceMesh1dNHRNHRExecutor][OrchestrateLoop] Start");
     u32 podSize = rankSizeLevel0_ * rankSizeLevel1_;
     // scatter L0
@@ -744,6 +756,9 @@ HcclResult BroadcastSequenceMesh1dNHRNHRExecutor<
         }
         if (!skipLevel1_) {
             algTemplateScatterL1->SetRoot(root);
+            CHK_RET(broadcast_sequence_executor::SetLoopRearrangeScratchIfSupported(
+                *algTemplateScatterL1, param.outputPtr, processedDataCount, currDataCount, dataTypeSize_,
+                tempAlgParamsScatterL1));
         }
         rootIdx0 = root % rankSizeLevel0_;
         rootIdx1 = (root / rankSizeLevel0_) % rankSizeLevel1_;
@@ -770,6 +785,9 @@ HcclResult BroadcastSequenceMesh1dNHRNHRExecutor<
             }
             algTemplateScatterL2->SetRoot(root);
             tempAlgParamsScatterL2.root = root;
+            CHK_RET(broadcast_sequence_executor::SetLoopRearrangeScratchIfSupported(
+                *algTemplateScatterL2, param.outputPtr, processedDataCount, currDataCount, dataTypeSize_,
+                tempAlgParamsScatterL2));
             CHK_RET(algTemplateScatterL2->KernelRun(param, tempAlgParamsScatterL2, templateScatterResourceL2));
         }
         // ---------------------- AllGather L2 ----------------------
@@ -845,6 +863,19 @@ std::vector<CostModelParam> BroadcastSequenceMesh1dNHRNHRExecutor<
     u32 rankSizeLevel0 = algHierarchyInfo.infos[0][0].size();
     u32 rankSizeLevel1 = (algHierarchyInfo.infos.size() > 1) ? algHierarchyInfo.infos[1][0].size() : 1;
     u32 rankSizeLevel2 = (algHierarchyInfo.infos.size() > 2) ? algHierarchyInfo.infos[2][0].size() : 1;
+    const bool skipLevel1 = (rankSizeLevel1 <= 1);
+    // 与 InitExecutorInfo 的 skipLevel2_ 保持同一口径；cost 阶段仍按 L2 rankSize 决定是否估算对应步骤。
+    const bool skipLevel2 = (algHierarchyInfo.infos.size() == TOPO_LEVEL_NUM_2);
+    if ((!skipLevel1 && broadcast_sequence_executor::IsRhdRearrangeScratchUnsupported<InsAlgTemplate1>())
+        || (!skipLevel2 && broadcast_sequence_executor::IsRhdRearrangeScratchUnsupported<InsAlgTemplate2>())) {
+        HCCL_WARNING(
+            "[BroadcastSequence] algName=%s: the RHD Scatter template for an active level does not implement "
+            "SetRearrangeScratch; loop-scoped scratch is required by multi-loop Broadcast, otherwise the "
+            "rearrangement may overwrite unprocessed data and produce incorrect results. Skip this algorithm and "
+            "fall back to auto selection.",
+            algName == nullptr ? "" : algName);
+        return {};
+    }
 
     // 缓存给 const GetAlgNetMeta 使用（当前分支 GetAlgNetMeta 无 algName 入参，无法重跑 topomatch）
     netTypeLevel0_ = netTypeLevel0;
@@ -869,7 +900,7 @@ std::vector<CostModelParam> BroadcastSequenceMesh1dNHRNHRExecutor<
         static_cast<int>(netTypeLevel1), static_cast<int>(netTypeLevel2), portNumLevel0, portNumLevel1, portNumLevel2);
 
     std::vector<CostModelParam> params;
-    bool skipLevel2 = (rankSizeLevel2 <= 1);
+    const bool skipLevel2Cost = (rankSizeLevel2 <= 1);
     // Step1: Scatter L0(MESH) root发送，每peer收 D/R0
     auto p0 = InsAlgTemplate0::CalcCostCoeff(CalcCostCoeffParam{
         rankSizeLevel0, 1.0f / r0, netTypeLevel0, BufferType::INPUT, BufferType::HCCL_BUFFER, BufferType::HCCL_BUFFER,
@@ -880,7 +911,7 @@ std::vector<CostModelParam> BroadcastSequenceMesh1dNHRNHRExecutor<
         rankSizeLevel1, 1.0f / (r0 * r1), netTypeLevel1, BufferType::HCCL_BUFFER, BufferType::HCCL_BUFFER,
         BufferType::HCCL_BUFFER, portNumLevel1, isPod});
     params.insert(params.end(), p1.begin(), p1.end());
-    if (!skipLevel2) {
+    if (!skipLevel2Cost) {
         // Step3: Scatter L2(CLOS) 每peer收 D/(R0*R1*R2)（仅三级拓扑）
         auto p2 = InsAlgTemplate2::CalcCostCoeff(CalcCostCoeffParam{
             rankSizeLevel2, 1.0f / (r0 * r1 * r2), netTypeLevel2, BufferType::HCCL_BUFFER, BufferType::HCCL_BUFFER,

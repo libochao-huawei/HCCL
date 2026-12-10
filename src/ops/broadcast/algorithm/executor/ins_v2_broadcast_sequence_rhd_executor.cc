@@ -91,6 +91,15 @@ InsV2BroadcastSequenceRhdExecutor<AlgTopoMatch, InsAlgTemplate0, InsAlgTemplate1
             TopoProbeScene::PROBE_CALC_COST_COEFF)) {
         return {};
     }
+    if (broadcast_sequence_executor::IsRhdRearrangeScratchUnsupported<InsAlgTemplate1>()) {
+        HCCL_WARNING(
+            "[BroadcastSequence] algName=%s: RHD inter-node Scatter template does not implement "
+            "SetRearrangeScratch; loop-scoped scratch is required by multi-loop Broadcast, otherwise the "
+            "rearrangement may overwrite unprocessed data and produce incorrect results. Skip this algorithm and "
+            "fall back to auto selection.",
+            algName == nullptr ? "" : algName);
+        return {};
+    }
     return {{0.0f, 0.0f, 1.0f, 0.0f}};
 }
 
@@ -264,6 +273,12 @@ HcclResult
 InsV2BroadcastSequenceRhdExecutor<AlgTopoMatch, InsAlgTemplate0, InsAlgTemplate1, InsAlgTemplate2, InsAlgTemplate3>::
     OrchestrateLoop(const OpParam& param, const AlgResourceCtxSerializable& resCtx)
 {
+    if (broadcast_sequence_executor::IsRhdRearrangeScratchUnsupported<InsAlgTemplate1>()) {
+        HCCL_ERROR("[BroadcastSequence] RHD inter-node Scatter template does not implement SetRearrangeScratch; cannot "
+                   "safely execute multi-loop Broadcast because the rearrangement may overwrite unprocessed data and "
+                   "produce incorrect results.");
+        return HCCL_E_NOT_SUPPORT;
+    }
     HCCL_INFO("[InsV2BroadcastSequenceRhdExecutor][OrchestrateLoop] Start");
 
     // 不区分CCL-IN 与 CCL-OUT
@@ -446,6 +461,10 @@ InsV2BroadcastSequenceRhdExecutor<AlgTopoMatch, InsAlgTemplate0, InsAlgTemplate1
         tempAlgParamsScatterInter.tailSize = tempAlgParamsScatterInter.allRankSliceSize.back();
         tempAlgParamsScatterInter.inputSliceStride = tempAlgParamsScatterInter.sliceSize;
         tempAlgParamsScatterInter.outputSliceStride = tempAlgParamsScatterInter.sliceSize;
+
+        CHK_RET(broadcast_sequence_executor::SetLoopRearrangeScratchIfSupported(
+            *algTemplateScatterInter, param.outputPtr, processedDataCount, currDataCount, dataTypeSize_,
+            tempAlgParamsScatterInter));
 
         HCCL_DEBUG(
             "[InsV2BroadcastSequenceRhdExecutor] loop [%llu] tempAlgParamsScatterInter.inputSliceStride [%llu],"

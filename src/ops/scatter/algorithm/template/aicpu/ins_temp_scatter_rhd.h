@@ -51,6 +51,9 @@ public:
     u64 GetThreadNum() const override;
     HcclResult GetRes(AlgResourceRequest& resourceRequest) const override;
     void SetRoot(u32 root);
+    // Broadcast multi-loop 下由 executor 传入当前 loop 内最终会被完整重写的 scratch；
+    // 未设置时 RearrangeToSigma 保留依赖整个输出尾部的兼容回退。
+    void SetRearrangeScratch(void* ptr, u64 size);
 
     void GetNotifyIdxMainToSub(std::vector<u32>& notifyIdxMainToSub) override;
     void GetNotifyIdxSubToMain(std::vector<u32>& notifyIdxSubToMain) override;
@@ -60,7 +63,7 @@ private:
     HcclResult PostCopy(const TemplateDataParams& tempAlgParams, const std::vector<ThreadHandle>& threads) const;
     // 非 2^N 多级流输入桥：交换 root（唯一持有数据方）的 ccl 由上游自然布局原地置换为 σ 布局
     // （跨层契约经 RhdUnitStartOfRank 换算；环循环节约一个元素暂存，排空舞步封口
-    // 暂存的队列生命周期）。2^N（σ=恒等）零开销跳过。
+    // 暂存的队列生命周期）。显式 scratch 不可用时回退接收缓冲尾段；2^N（σ=恒等）零开销跳过。
     HcclResult RearrangeToSigma(
         const OpParam& param, const TemplateDataParams& tempAlgParams, const std::vector<ThreadHandle>& threads) const;
     HcclResult RunRHD(
@@ -84,6 +87,8 @@ private:
     u64 processSize_{0};
     u64 count_{0};
     bool isDmaRead_{false};
+    void* rearrangeScratchPtr_{nullptr};
+    u64 rearrangeScratchSize_{0};
 };
 
 } // namespace ops_hccl

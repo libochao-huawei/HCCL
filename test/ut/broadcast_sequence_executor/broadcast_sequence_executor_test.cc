@@ -9,6 +9,7 @@
  */
 
 #include <gtest/gtest.h>
+#include <array>
 #include <map>
 #include <numeric>
 #include <vector>
@@ -16,6 +17,15 @@
 
 using namespace ops_hccl;
 using namespace ops_hccl::broadcast_sequence_executor;
+
+bool HcclCheckLogLevel(int logType, int moduleId)
+{
+    (void)logType;
+    (void)moduleId;
+    return false;
+}
+
+bool IsErrorToWarn() { return false; }
 
 namespace {
 HcclChannelDesc MakeChannel(
@@ -52,6 +62,25 @@ public:
     u32 callCount{0};
     size_t lastChannelCount{0};
 };
+
+class RearrangeScratchRecorder {
+public:
+    void SetRearrangeScratch(void* ptr, u64 size)
+    {
+        ++callCount;
+        lastPtr = ptr;
+        lastSize = size;
+    }
+
+    u32 callCount{0};
+    void* lastPtr{nullptr};
+    u64 lastSize{0};
+};
+
+class NoRearrangeScratch {};
+
+static_assert(HasRearrangeScratch<RearrangeScratchRecorder>::value, "setter must be detected");
+static_assert(!HasRearrangeScratch<NoRearrangeScratch>::value, "missing setter must stay unsupported");
 } // namespace
 
 TEST(BroadcastSequenceExecutorTest, MergeNotifyNumPerThreadUsesPerThreadMaximum)
@@ -250,4 +279,108 @@ TEST(BroadcastSequenceExecutorTest, FillFloorTailSlicesSupportsDivisibleAndDegen
     EXPECT_TRUE(params.allRankDispls.empty());
     EXPECT_EQ(params.sliceSize, 0U);
     EXPECT_EQ(params.tailSize, 0U);
+}
+
+TEST(BroadcastSequenceExecutorTest, CalcCurrentLoopRearrangeScratchSupportsUniformAndTailChunks)
+{
+    std::array<u8, 256> output{};
+    TemplateDataParams params{};
+    params.sliceSize = 16;
+    params.count = 32;
+    params.buffInfo.outBuffBaseOff = 32;
+
+    RearrangeScratch scratch;
+    ASSERT_EQ(CalcCurrentLoopRearrangeScratch(output.data(), 16, 64, 4, params, scratch), HCCL_SUCCESS);
+    EXPECT_EQ(scratch.ptr, static_cast<void*>(output.data() + 208));
+    EXPECT_EQ(scratch.size, 16U);
+
+    params.sliceSize = 24;
+    params.count = 40;
+    params.buffInfo.outBuffBaseOff = 16;
+    ASSERT_EQ(CalcCurrentLoopRearrangeScratch(output.data(), 8, 64, 4, params, scratch), HCCL_SUCCESS);
+    EXPECT_EQ(scratch.ptr, static_cast<void*>(output.data() + 184));
+    EXPECT_EQ(scratch.size, 24U);
+}
+
+TEST(BroadcastSequenceExecutorTest, CalcCurrentLoopRearrangeScratchSkipsZeroSliceWithoutOutputPointer)
+{
+    TemplateDataParams params{};
+    params.sliceSize = 0;
+    params.count = 4;
+    params.buffInfo.outBuffBaseOff = 64;
+    RearrangeScratch scratch;
+    scratch.ptr = reinterpret_cast<void*>(1);
+    scratch.size = 1;
+
+    ASSERT_EQ(CalcCurrentLoopRearrangeScratch(nullptr, 0, 16, 4, params, scratch), HCCL_SUCCESS);
+    EXPECT_EQ(scratch.ptr, nullptr);
+    EXPECT_EQ(scratch.size, 0U);
+}
+
+TEST(BroadcastSequenceExecutorTest, CalcCurrentLoopRearrangeScratchRejectsInvalidRanges)
+{
+    std::array<u8, 256> output{};
+    TemplateDataParams params{};
+    params.sliceSize = 8;
+    params.count = 4;
+    params.buffInfo.outBuffBaseOff = 0;
+    RearrangeScratch scratch;
+
+    EXPECT_EQ(CalcCurrentLoopRearrangeScratch(nullptr, 0, 16, 4, params, scratch), HCCL_E_PARA);
+
+    params.buffInfo.outBuffBaseOff = 68;
+    EXPECT_EQ(CalcCurrentLoopRearrangeScratch(output.data(), 0, 16, 4, params, scratch), HCCL_E_PARA);
+
+    params.buffInfo.outBuffBaseOff = 8;
+    params.count = 20;
+    EXPECT_EQ(CalcCurrentLoopRearrangeScratch(output.data(), 0, 16, 4, params, scratch), HCCL_E_PARA);
+
+    params.buffInfo.outBuffBaseOff = 0;
+    params.sliceSize = 16;
+    params.count = 2;
+    EXPECT_EQ(CalcCurrentLoopRearrangeScratch(output.data(), 0, 16, 4, params, scratch), HCCL_E_PARA);
+}
+
+TEST(BroadcastSequenceExecutorTest, CalcCurrentLoopRearrangeScratchAcceptsExactChunkBoundary)
+{
+    std::array<u8, 256> output{};
+    TemplateDataParams params{};
+    params.sliceSize = 16;
+    params.count = 12;
+    params.buffInfo.outBuffBaseOff = 16;
+    RearrangeScratch scratch;
+
+    ASSERT_EQ(CalcCurrentLoopRearrangeScratch(output.data(), 0, 16, 4, params, scratch), HCCL_SUCCESS);
+    EXPECT_EQ(scratch.ptr, static_cast<void*>(output.data() + 48));
+    EXPECT_EQ(scratch.size, 16U);
+}
+
+TEST(BroadcastSequenceExecutorTest, SetLoopRearrangeScratchIfSupportedDelegatesOnlyWhenAvailable)
+{
+    std::array<u8, 256> output{};
+    TemplateDataParams params{};
+    params.sliceSize = 16;
+    params.count = 32;
+    params.buffInfo.outBuffBaseOff = 32;
+
+    RearrangeScratchRecorder recorder;
+    ASSERT_EQ(SetLoopRearrangeScratchIfSupported(recorder, output.data(), 16, 64, 4, params), HCCL_SUCCESS);
+    EXPECT_EQ(recorder.callCount, 1U);
+    EXPECT_EQ(recorder.lastPtr, static_cast<void*>(output.data() + 208));
+    EXPECT_EQ(recorder.lastSize, 16U);
+
+    NoRearrangeScratch noScratchTemplate;
+    EXPECT_EQ(SetLoopRearrangeScratchIfSupported(noScratchTemplate, output.data(), 16, 64, 4, params), HCCL_SUCCESS);
+}
+
+TEST(BroadcastSequenceExecutorTest, SetLoopRearrangeScratchIfSupportedPropagatesCalculationError)
+{
+    RearrangeScratchRecorder recorder;
+    TemplateDataParams params{};
+    params.sliceSize = 16;
+    params.count = 12;
+    params.buffInfo.outBuffBaseOff = 16;
+
+    EXPECT_EQ(SetLoopRearrangeScratchIfSupported(recorder, nullptr, 0, 16, 4, params), HCCL_E_PARA);
+    EXPECT_EQ(recorder.callCount, 0U);
 }

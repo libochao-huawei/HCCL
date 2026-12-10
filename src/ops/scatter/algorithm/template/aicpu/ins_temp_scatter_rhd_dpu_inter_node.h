@@ -58,14 +58,18 @@ public:
     HcclResult GetRes(AlgResourceRequest& resourceRequest) const override;
     u64 GetThreadNum() const override;
     void SetRoot(u32 root);
+    // Broadcast multi-loop 下由 executor 传入当前 loop 内最终会被完整重写的 scratch；
+    // 未设置时 RearrangeToSigma 保留依赖整个输出尾部的兼容回退。
+    void SetRearrangeScratch(void* ptr, u64 size);
     void GetNotifyIdxMainToSub(std::vector<u32>& notifyIdxMainToSub) override {};
     void GetNotifyIdxSubToMain(std::vector<u32>& notifyIdxSubToMain) override {};
 
 private:
     // 非 2^N 多级流输入桥：交换 root（唯一持有数据方）的 ccl 由上游自然布局原地置换为 σ 布局
     // （跨层契约经 RhdUnitStartOfRank 换算；环循环节约一个元素暂存）。置换入队于 eager 舞步
-    // 之前，由 KernelRun 的 BatchModeEnd + HcommThreadSynchronize 排空。暂存借接收缓冲尾段
-    // （见 RearrangeToSigma），无堆生命周期问题。2^N（σ=恒等）零开销跳过。
+    // 之前，由 KernelRun 的 BatchModeEnd + HcommThreadSynchronize 排空。暂存优先使用 executor
+    // 传入的当前 loop 安全区，未设置时回退接收缓冲尾段（见 RearrangeToSigma），无堆生命周期问题。
+    // 2^N（σ=恒等）零开销跳过。
     HcclResult RearrangeToSigma(
         const OpParam& param, const TemplateDataParams& tempAlgParams, const std::vector<ThreadHandle>& threads) const;
     HcclResult PostLocalCopy(const TemplateDataParams& tempAlgParams, const TemplateResource& templateResource);
@@ -74,6 +78,8 @@ private:
 
     u64 count_{0};
     u64 dataTypeSize_{0};
+    void* rearrangeScratchPtr_{nullptr};
+    u64 rearrangeScratchSize_{0};
 };
 
 } // namespace ops_hccl

@@ -32,6 +32,12 @@ void InsTempScatterRhdDpuInterNode::SetRoot(u32 root)
     root_ = root;
 }
 
+void InsTempScatterRhdDpuInterNode::SetRearrangeScratch(void* ptr, u64 size)
+{
+    rearrangeScratchPtr_ = ptr;
+    rearrangeScratchSize_ = size;
+}
+
 HcclResult InsTempScatterRhdDpuInterNode::CalcRes(
     HcclComm comm, const OpParam& param, const TopoInfoWithNetLayerDetails* topoInfo,
     AlgResourceRequest& resourceRequest)
@@ -188,11 +194,30 @@ HcclResult InsTempScatterRhdDpuInterNode::RearrangeToSigma(
         return HCCL_SUCCESS;
     }
 
-    // σ 环移位暂存借本 rank 接收缓冲尾段（param.outputPtr + [每rank总长−unit, 总长)），同设备侧
-    // 模板：recvbuf 全 rank 有效；借首份 [0,unit) 在多 loop 下不安全（loop≥1 时是前序 chunk
-    // 已写出的用户输出，暂存脏写后无人回写，非平凡 σ×多 loop 时行 root 的 chunk0 静默损坏）；
-    // 尾段由最后一个 loop 的终态 post-copy 覆盖，对最终层与非最终层通用，与 ccl 置换区无重叠。
-    CHK_PTR_NULL(param.outputPtr);
+    if (tempAlgParams.sliceSize == 0) {
+        return HCCL_SUCCESS;
+    }
+    const u64 sliceCount = dataTypeSize_ == 0 ? 0 : tempAlgParams.sliceSize / dataTypeSize_;
+    void* scratchPtr = nullptr;
+    if (rearrangeScratchPtr_ != nullptr) {
+        CHK_PRT_RET(
+            rearrangeScratchSize_ < tempAlgParams.sliceSize,
+            HCCL_ERROR(
+                "[InsTempScatterRhdDpuInterNode][RearrangeToSigma] scratch size[%llu] is smaller than slice "
+                "size[%llu].",
+                rearrangeScratchSize_, tempAlgParams.sliceSize),
+            HcclResult::HCCL_E_PARA);
+        scratchPtr = rearrangeScratchPtr_;
+    } else {
+        // 兼容回退（独立 Scatter 等未提供显式 scratch 的调用方）：借整个输出缓冲区尾段。
+        // Broadcast 原地多 loop 时该尾段可能属于后续 loop 尚未处理的输入，因此 Broadcast
+        // executor 必须通过 SetRearrangeScratch 传入当前 loop 内会被完整重写的区域。
+        CHK_PTR_NULL(param.outputPtr);
+        const u64 perRankTotalBytes = static_cast<u64>(param.DataDes.count) * dataTypeSize_;
+        const u64 tmpOffset
+            = perRankTotalBytes > tempAlgParams.sliceSize ? perRankTotalBytes - tempAlgParams.sliceSize : 0;
+        scratchPtr = static_cast<u8*>(param.outputPtr) + tmpOffset;
+    }
     // 变长契约：repeat 步长用 totalUnitBytes（Σ unitSizes）——含尾块时与 rankSize*sliceSize
     // 不等，按均匀步长会使 r≥1 的 block 错位（RunRhdSteps 同口径）
     std::vector<u64> unitSizes;
@@ -214,9 +239,7 @@ HcclResult InsTempScatterRhdDpuInterNode::RearrangeToSigma(
             return HcclResult::HCCL_E_PARA;
         }
     }
-    const u64 perRankTotalBytes = static_cast<u64>(param.DataDes.count) * dataTypeSize_;
-    const u64 tmpOffset = perRankTotalBytes > tempAlgParams.sliceSize ? perRankTotalBytes - tempAlgParams.sliceSize : 0;
-    DataSlice tmpSlice = DataSlice(param.outputPtr, tmpOffset, tempAlgParams.sliceSize, count_);
+    DataSlice tmpSlice = DataSlice(scratchPtr, 0, tempAlgParams.sliceSize, sliceCount);
     for (u32 r = 0; r < tempAlgParams.repeatNum; r++) {
         // done 逐 block 重置：r=0 的环发现会把全部位置标记，带入 r≥1 会使后续 block 一次拷贝
         // 都不做、保持自然布局，RHD 按 σ 区段搬运 → 静默数据错位
@@ -239,20 +262,20 @@ HcclResult InsTempScatterRhdDpuInterNode::RearrangeToSigma(
             }
             DataSlice lastSlice = DataSlice(
                 tempAlgParams.buffInfo.hcclBuff.addr, blockBase + cyc.back() * tempAlgParams.sliceSize,
-                tempAlgParams.sliceSize, count_);
+                tempAlgParams.sliceSize, sliceCount);
             DataSlice firstSlice = DataSlice(
                 tempAlgParams.buffInfo.hcclBuff.addr, blockBase + cyc.front() * tempAlgParams.sliceSize,
-                tempAlgParams.sliceSize, count_);
+                tempAlgParams.sliceSize, sliceCount);
             // 暂存 old[c_last]（其归宿是 c_0，但反向移位会先覆盖它）
             CHK_RET(static_cast<HcclResult>(LocalCopy(threads.at(0), lastSlice, tmpSlice)));
             // 反向移位：c_k ← c_{k-1}（k = m-1..1，读侧恒为未被覆盖的原始数据）
             for (u32 k = cyc.size() - 1; k >= 1; k--) {
                 DataSlice srcSlice = DataSlice(
                     tempAlgParams.buffInfo.hcclBuff.addr, blockBase + cyc[k - 1] * tempAlgParams.sliceSize,
-                    tempAlgParams.sliceSize, count_);
+                    tempAlgParams.sliceSize, sliceCount);
                 DataSlice dstSlice = DataSlice(
                     tempAlgParams.buffInfo.hcclBuff.addr, blockBase + cyc[k] * tempAlgParams.sliceSize,
-                    tempAlgParams.sliceSize, count_);
+                    tempAlgParams.sliceSize, sliceCount);
                 CHK_RET(static_cast<HcclResult>(LocalCopy(threads.at(0), srcSlice, dstSlice)));
             }
             // c_0 ← 暂存（old[c_last]）

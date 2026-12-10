@@ -26,7 +26,7 @@
 
 using namespace ops_hccl;
 
-// ut_stub.cc 定义的录制口（定义见该文件；两处 UtLocalCopyCall 定义逐字一致，ODR 安全）
+// ut_stub.cc 定义的录制口（定义见该文件；三处 UtLocalCopyCall 定义逐字一致，ODR 安全）
 struct UtLocalCopyCall {
     const void* src;
     void* dst;
@@ -84,8 +84,45 @@ protected:
         return tmpl.KernelRun(param, params, resource);
     }
 
+    TemplateDataParams MakeRearrangeParams()
+    {
+        TemplateDataParams params{};
+        params.count = 48;
+        params.sliceSize = 8;
+        params.repeatNum = 1;
+        params.allRankSliceSize.assign(6, 8);
+        params.buffInfo.inputPtr = ccl_.data();
+        params.buffInfo.outputPtr = out_.data();
+        params.buffInfo.hcclBuff.addr = ccl_.data();
+        params.buffInfo.hcclBuff.size = 1024;
+        params.buffInfo.inBuffType = BufferType::HCCL_BUFFER;
+        params.buffInfo.outBuffType = BufferType::OUTPUT;
+        params.buffInfo.hcclBuffType = BufferType::HCCL_BUFFER;
+        params.buffInfo.hcclBuffBaseOff = 0;
+        return params;
+    }
+
+    HcclResult RunRearrange(TemplateDataParams& params, bool useExplicitScratch)
+    {
+        OpParam param = MakeParam();
+        param.inputPtr = out_.data();
+        param.outputPtr = out_.data();
+        param.DataDes.count = params.count;
+        InsTempScatterRhdDpuInterNode tmpl(param, 10, {{10, 11, 12, 13, 14, 15}});
+        tmpl.myRank_ = 10;
+        tmpl.templateRankSize_ = 6;
+        tmpl.count_ = params.count;
+        tmpl.dataTypeSize_ = 4;
+        tmpl.root_ = 10;
+        if (useExplicitScratch) {
+            tmpl.SetRearrangeScratch(scratch_.data(), scratch_.size());
+        }
+        return tmpl.RearrangeToSigma(param, params, {1});
+    }
+
     std::array<uint8_t, 256> ccl_{};
     std::array<uint8_t, 256> out_{};
+    std::array<uint8_t, 8> scratch_{};
     std::array<uint8_t, 64> npu2Dpu_{};
     std::array<uint8_t, 64> dpu2Npu_{};
 };
@@ -156,4 +193,33 @@ TEST_F(ScatterRhdDpuPostCopyTest, NullOutputPtrCopiesNothing)
     TemplateDataParams params = MakeParams(ccl_.data(), nullptr, 1, 16, 0x40, 0x40);
     ASSERT_EQ(RunPostCopy(params), HcclResult::HCCL_SUCCESS);
     EXPECT_EQ(g_utLocalCopyCalls.size(), 0u);
+}
+
+TEST_F(ScatterRhdDpuPostCopyTest, RearrangeExplicitScratchAvoidsOutputTail)
+{
+    TemplateDataParams params = MakeRearrangeParams();
+    ASSERT_EQ(RunRearrange(params, true), HcclResult::HCCL_SUCCESS);
+    ASSERT_FALSE(g_utLocalCopyCalls.empty());
+
+    const void* outputTail = out_.data() + 184;
+    bool scratchWritten = false;
+    bool scratchRead = false;
+    for (const auto& call : g_utLocalCopyCalls) {
+        EXPECT_EQ(call.len, 8U);
+        EXPECT_NE(call.src, outputTail);
+        EXPECT_NE(call.dst, outputTail);
+        scratchWritten = scratchWritten || call.dst == scratch_.data();
+        scratchRead = scratchRead || call.src == scratch_.data();
+    }
+    EXPECT_TRUE(scratchWritten);
+    EXPECT_TRUE(scratchRead);
+}
+
+TEST_F(ScatterRhdDpuPostCopyTest, RearrangeWithoutExplicitScratchUsesOutputTail)
+{
+    TemplateDataParams params = MakeRearrangeParams();
+    ASSERT_EQ(RunRearrange(params, false), HcclResult::HCCL_SUCCESS);
+    ASSERT_FALSE(g_utLocalCopyCalls.empty());
+    EXPECT_EQ(g_utLocalCopyCalls.front().dst, static_cast<void*>(out_.data() + 184));
+    EXPECT_EQ(g_utLocalCopyCalls.front().len, 8U);
 }
