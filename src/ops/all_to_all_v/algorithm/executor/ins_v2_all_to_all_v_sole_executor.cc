@@ -575,10 +575,8 @@ REGISTER_ALG_ATTRS(
     AicpuAllToAllSoleMesh, topo.supportLevel0Topos = LEVEL0_TOPO_MESH_1D | LEVEL0_TOPO_MESH_1D_CLOS | LEVEL0_TOPO_CLOS;
     op.isSupportSymmetricMemory = true; topo.isSupportLevel0PcieMix = true;
     topo.topoPrecondCheck = [](const TopoInfoWithNetLayerDetails* t) -> bool {
-        if (t->level0Topo == Level0Shape::MESH_1D_CLOS) {
-            return t->level0PcieMix;
-        }
-        return true;
+        return (t->level0Topo != Level0Shape::MESH_1D_CLOS || t->level0PcieMix)
+               && HasGlobalDeviceSourceOnHighestLayer(t->physicalLevels, OpExecuteConfig::AICPU_TS, t->userRankSize);
     };);
 REGISTER_EXEC_V2(
     HcclCMDType::HCCL_CMD_ALLTOALL, AicpuAllToAllSoleMeshSingleChannel, InsV2AlltoAllVSoleExecutor, TopoMatchOneLevel,
@@ -591,10 +589,8 @@ REGISTER_EXEC_V2(
 REGISTER_ALG_ATTRS(
     AicpuAllToAllVSoleMesh, topo.supportLevel0Topos = LEVEL0_TOPO_ANY; topo.isSupportLevel0PcieMix = true;
     topo.topoPrecondCheck = [](const TopoInfoWithNetLayerDetails* t) -> bool {
-        if (t->level0Topo == Level0Shape::MESH_1D_CLOS) {
-            return t->level0PcieMix;
-        }
-        return true;
+        return (t->level0Topo != Level0Shape::MESH_1D_CLOS || t->level0PcieMix)
+               && HasGlobalDeviceSourceOnHighestLayer(t->physicalLevels, OpExecuteConfig::AICPU_TS, t->userRankSize);
     };);
 #if CANN_VERSION_NUM >= CANN_VERSION(9, 0, 0)
 REGISTER_EXEC_V2(
@@ -616,8 +612,11 @@ REGISTER_ALG_ATTRS(AicpuAllToAllVCSoleMeshMultiJetty, topo.supportLevel0Topos = 
 REGISTER_EXEC_V2(
     HcclCMDType::HCCL_CMD_ALLTOALLVC, AicpuAllToAllVCSoleMesh, InsV2AlltoAllVSoleExecutor, TopoMatchOneLevel,
     InsTempAlltoAllVMesh1D);
-REGISTER_ALG_ATTRS(AicpuAllToAllVCSoleMesh, op.isSupportSymmetricMemory = true;
-                   topo.supportLevel0Topos = LEVEL0_TOPO_ANY; topo.isSupportLevel0PcieMix = true;);
+REGISTER_ALG_ATTRS(
+    AicpuAllToAllVCSoleMesh, op.isSupportSymmetricMemory = true; topo.supportLevel0Topos = LEVEL0_TOPO_ANY;
+    topo.isSupportLevel0PcieMix = true; topo.topoPrecondCheck = [](const TopoInfoWithNetLayerDetails* t) -> bool {
+        return HasGlobalDeviceSourceOnHighestLayer(t->physicalLevels, OpExecuteConfig::AICPU_TS, t->userRankSize);
+    };);
 
 REGISTER_EXEC_V2(
     HcclCMDType::HCCL_CMD_ALLTOALL, AicpuAllToAllSolePairwise, InsV2AlltoAllVSoleExecutor, TopoMatchOneLevel,
@@ -645,7 +644,7 @@ REGISTER_EXEC_V2(
     InsTempAllToAllVPairwise);
 REGISTER_ALG_ATTRS(
     AicpuAllToAllVSolePairwise, topo.supportLevel0Topos = LEVEL0_TOPO_MESH_1D; topo.minTopoLevelNum = TOPO_LEVEL_NUM_2;
-    // 刻意收紧准入：Pairwise 仅适用于对称且 <=128P 的场景，超出范围由 AicpuAllToAllVSoleMesh（LEVEL0_TOPO_ANY）兜底。
+    // Pairwise 仅适用于对称且 <=128P 的场景。超出范围且最高层覆盖全域时，由 AicpuAllToAllVSoleMesh 兜底。
     // topoPriorityCheck 在 Pairwise 场景声明优先排他同 (opType, engine) 组内未声明 priority 的 AICPU 算法；
     // 当前命中者含 AicpuAllToAllVSoleMesh 与 AicpuAllToAllVSequenceMeshMesh（后者 cost 仍为 MDE 占位值，
     // 标定后需重新评估排他范围）。
@@ -684,7 +683,7 @@ REGISTER_EXEC_V2(
     InsTempAllToAllVPairwise);
 REGISTER_ALG_ATTRS(
     AicpuAllToAllVCSolePairwise, topo.supportLevel0Topos = LEVEL0_TOPO_MESH_1D; topo.minTopoLevelNum = TOPO_LEVEL_NUM_2;
-    // 刻意收紧准入：超出范围由 AicpuAllToAllVCSoleMesh（LEVEL0_TOPO_ANY）兜底。
+    // 超出 Pairwise 范围且最高层覆盖全域时，由 AicpuAllToAllVCSoleMesh 兜底。
     // topoPriorityCheck 排他范围同 V 侧：含 AicpuAllToAllVCSoleMesh 与 AicpuAllToAllVCSequenceMeshMesh。
     // 拆分口径同 V 侧: 物理前提(板内配对结构+<=128P)走 precond 硬检查, >64P 偏好窗口留软策略
     auto isVCPairwiseScenario = [](const TopoInfoWithNetLayerDetails* t) -> bool {

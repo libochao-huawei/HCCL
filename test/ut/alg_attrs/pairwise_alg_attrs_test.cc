@@ -67,6 +67,9 @@ TopoInfoWithNetLayerDetails MakeTopo(u32 rankSize, u32 devPerModule, bool symmet
     }
     topLayer.view = PhysicalLevelView::GLOBAL;
     topLayer.instSizeListByLayer = {rankSize};
+    topLayer.ref.netLayer = POD_NET_LAYER;
+    topLayer.hasTopoInst = true;
+    topLayer.locType = ENDPOINT_LOC_TYPE_DEVICE;
     t.physicalLevels.push_back(std::move(topLayer));
     return t;
 }

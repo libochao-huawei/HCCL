@@ -59,6 +59,7 @@ add_executable(pairwise_alg_attrs_test
     # 生产源码：attrs 注册表 + 算法名解析（真实实现）
     ${_repo_root}/src/common/alg_parse.cc
     ${_repo_root}/src/ops/op_common/selector/alg_attrs_registry.cc
+    ${_repo_root}/src/ops/op_common/algorithm/topo_match/topo_match_base_v2.cc
     # 既有 UT 桩：日志 / securec
     ${_repo_root}/test/ut/common/topo_match/stub/log_stub.cc
     ${_repo_root}/test/ut/selector_engine/stub/securec_stub.cc
