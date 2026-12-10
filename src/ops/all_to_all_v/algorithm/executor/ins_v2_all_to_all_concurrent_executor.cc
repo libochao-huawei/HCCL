@@ -35,9 +35,6 @@ constexpr uint32_t CONST_4 = 4;
 constexpr uint32_t CONCURRENT_RANK_LIMIT = 4;
 constexpr uint64_t BIG_DATA_SIZE_LIMIT = 512;
 
-constexpr u32 MESH_BW = 100;
-constexpr u32 CLOS_BW = 93;
-
 template <typename AlgTopoMatch, typename InsAlgTemplate0, typename InsAlgTemplate1>
 InsV2AllToAllConcurrentExecutor<AlgTopoMatch, InsAlgTemplate0, InsAlgTemplate1>::InsV2AllToAllConcurrentExecutor()
 {}
@@ -447,8 +444,7 @@ void InsV2AllToAllConcurrentExecutor<AlgTopoMatch, InsAlgTemplate0, InsAlgTempla
     meshPort = rankSize - 1;
     closPort = CONST_4;
     if (param.engine == CommEngine::COMM_ENGINE_CCU) {
-        meshPort = MESH_BW;
-        closPort = CLOS_BW;
+        GetConcurrentPortNum(rankSize, 35, 0, meshPort, closPort, 31, 25);
     } else if (param.engine == CommEngine::COMM_ENGINE_AICPU_TS) {
         if (param.supportSymmetricMemory) {
             GetConcurrentPortNum(rankSize, 1, (rankSize - 1), meshPort, closPort);

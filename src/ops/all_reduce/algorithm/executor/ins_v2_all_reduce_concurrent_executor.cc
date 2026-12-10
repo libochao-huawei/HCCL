@@ -25,10 +25,6 @@
 #include "auto_selector_base.h"
 
 constexpr u32 CLOS_PORT_NUM = 4;
-constexpr u32 MESH_BW_SCHED = 110;
-constexpr u32 CLOS_BW_SCHED = 179;
-constexpr u32 MESH_BW_MS = 22;
-constexpr u32 CLOS_BW_MS = 16;
 
 namespace ops_hccl {
 
@@ -190,11 +186,9 @@ void InsV2AllReduceConcurrentExecutor<AlgTopoMatch, InsAlgTemplate0, InsAlgTempl
     meshPort = rankSize - 1;
     closPort = CLOS_PORT_NUM;
     if (param.opExecuteConfig == OpExecuteConfig::CCU_SCHED) {
-        meshPort = MESH_BW_SCHED;
-        closPort = CLOS_BW_SCHED;
+        GetConcurrentPortNum(rankSize, 25, 2, meshPort, closPort, 99);
     } else if (param.opExecuteConfig == OpExecuteConfig::CCU_MS) {
-        meshPort = MESH_BW_MS;
-        closPort = CLOS_BW_MS;
+        GetConcurrentPortNum(rankSize, 25, 2, meshPort, closPort);
     } else if (param.opExecuteConfig == OpExecuteConfig::AICPU_TS) {
         if (param.supportSymmetricMemory) {
             GetConcurrentPortNum(rankSize, 1, rankSize, meshPort, closPort);

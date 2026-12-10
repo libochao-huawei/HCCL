@@ -27,10 +27,6 @@
 #endif // CANN_VERSION_NUM >= CANN_VERSION(9, 0, 0)
 #endif
 
-constexpr u32 MESH_BW_SCHED = 10;
-constexpr u32 CLOS_BW_SCHED = 18;
-constexpr u32 MESH_BW_MS = 12;
-constexpr u32 CLOS_BW_MS = 9;
 // concurrent RS 默认引擎(AICPU_TS)下的 CLOS port 数
 constexpr u32 RS_CONCUR_CLOS_PORT_DEFAULT = 4;
 constexpr u32 CLOS_TUNE_AICPU_TS = 5;
@@ -608,11 +604,9 @@ void InsReduceScatterConcurrentExecutor<AlgTopoMatch, InsAlgTemplate0, InsAlgTem
     meshPort = rankSize - 1;
     closPort = RS_CONCUR_CLOS_PORT_DEFAULT;
     if (param.opExecuteConfig == OpExecuteConfig::CCU_SCHED) {
-        meshPort = MESH_BW_SCHED;
-        closPort = CLOS_BW_SCHED;
+        GetConcurrentPortNum(rankSize, 0, 0, meshPort, closPort, 28);
     } else if (param.opExecuteConfig == OpExecuteConfig::CCU_MS) {
-        meshPort = MESH_BW_MS;
-        closPort = CLOS_BW_MS;
+        GetConcurrentPortNum(rankSize, 102, 0, meshPort, closPort, 220, 20);
     } else if (param.opExecuteConfig == OpExecuteConfig::AICPU_TS) {
         if (param.supportSymmetricMemory) {
             GetConcurrentPortNum(rankSize, 1, rankSize, meshPort, closPort, CLOS_TUNE_AICPU_TS);

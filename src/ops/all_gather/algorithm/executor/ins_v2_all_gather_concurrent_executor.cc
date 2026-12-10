@@ -31,8 +31,6 @@
 
 namespace ops_hccl {
 
-constexpr u32 CLOS_BW = 10;
-constexpr u32 MESH_BW = 11;
 constexpr u32 CLOS_JETTY = 4;
 constexpr u32 MAX_RANK_NUM_FOR_CONCURRENT_ALGO = 4;
 
@@ -284,8 +282,7 @@ void InsV2AllGatherConcurrentExecutor<AlgTopoMatch, InsAlgTemplate0, InsAlgTempl
     meshPort = rankSize - 1;
     closPort = CLOS_JETTY;
     if (param.engine == CommEngine::COMM_ENGINE_CCU) {
-        meshPort = MESH_BW;
-        closPort = CLOS_BW;
+        GetConcurrentPortNum(rankSize, 7, 0, meshPort, closPort);
     } else if (param.opExecuteConfig == OpExecuteConfig::AICPU_TS) {
         if (param.supportSymmetricMemory) {
             GetConcurrentPortNum(rankSize, 1, rankSize, meshPort, closPort);

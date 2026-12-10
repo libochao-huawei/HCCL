@@ -27,13 +27,14 @@
 namespace ops_hccl {
 // 在4p内执行并发算法场景中计算权重,根据mesh：clos的端口数量比例关系切分数据
 // 仅计算并行切分权重；内存模式与调参策略由执行器选择。
-// 不同算法有不同的ratio和tune值，closTune用于调整CLOS权重。
-inline void GetConcurrentPortNum(u32 rankSize, u32 ratio, u32 tune, u32& meshPort, u32& closPort, u32 closTune = 0)
+// 不同算法有不同的ratio和tune值，closTune用于调整CLOS权重，closSizeTune用于随着rankSize放大clos的权重
+inline void GetConcurrentPortNum(
+    u32 rankSize, u32 ratio, u32 tune, u32& meshPort, u32& closPort, u32 closTune = 0, u32 closSizeTune = 0)
 {
     constexpr uint32_t MESH_PORT_BASE = 20;
     constexpr uint32_t CLOS_PORT_BASE = 80;
     meshPort = (rankSize > 0) ? (MESH_PORT_BASE * (rankSize - 1) + ratio * (rankSize - tune)) : 0;
-    closPort = CLOS_PORT_BASE + closTune;
+    closPort = CLOS_PORT_BASE + closTune + ((rankSize > 0) ? closSizeTune * (rankSize - 1) : 0);
 }
 
 /*

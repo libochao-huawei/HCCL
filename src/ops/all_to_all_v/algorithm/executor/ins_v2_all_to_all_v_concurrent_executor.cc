@@ -29,8 +29,6 @@ constexpr uint32_t CONST_3 = 3;
 constexpr uint32_t CONST_4 = 4;
 // 与 alltoallv_auto_selector.cc 保持一致：4P 且 mesh 数等于 clos 数时走并发算法的卡数上限
 constexpr uint32_t CONCURRENT_RANK_LIMIT = 4;
-constexpr u32 MESH_BW = 100;
-constexpr u32 CLOS_BW = 96;
 
 template <typename AlgTopoMatch, typename InsAlgTemplate0, typename InsAlgTemplate1>
 InsV2AllToAllVConcurrentExecutor<AlgTopoMatch, InsAlgTemplate0, InsAlgTemplate1>::InsV2AllToAllVConcurrentExecutor()
@@ -113,8 +111,7 @@ HcclResult InsV2AllToAllVConcurrentExecutor<AlgTopoMatch, InsAlgTemplate0, InsAl
     uint32_t factorMesh = rankSize_ - 1;
     uint32_t factorClos = CONST_4;
     if (param.engine == CommEngine::COMM_ENGINE_CCU) {
-        factorMesh = MESH_BW;
-        factorClos = CLOS_BW;
+        GetConcurrentPortNum(rankSize_, 12, 1, factorMesh, factorClos, 20, 0);
     }
     uint32_t factor = factorMesh + factorClos;
     // 初始化sendRecvInfoFirst
@@ -142,12 +139,12 @@ HcclResult InsV2AllToAllVConcurrentExecutor<AlgTopoMatch, InsAlgTemplate0, InsAl
     // 按照(rankSize_ - 1 ： jettyNum)切分每一个rank的数据
     for (int i = 0; i < rankSize_; i++) {
         // 设置sendRecvInfoFirst数据
-        sendRecvInfoFirst.sendCounts[i] = localSendRecvInfo_.sendCounts[i] / factor * factorClos;
+        sendRecvInfoFirst.sendCounts[i] = localSendRecvInfo_.sendCounts[i] / factor * factorMesh;
         sendRecvInfoFirst.sendDispls[i] = localSendRecvInfo_.sendDispls[i];
         sendRecvInfoFirst.sendLength[i] = sendRecvInfoFirst.sendCounts[i] * dataTypeSize_;
         sendRecvInfoFirst.sendOffset[i] = sendRecvInfoFirst.sendDispls[i] * dataTypeSize_;
 
-        sendRecvInfoFirst.recvCounts[i] = localSendRecvInfo_.recvCounts[i] / factor * factorClos;
+        sendRecvInfoFirst.recvCounts[i] = localSendRecvInfo_.recvCounts[i] / factor * factorMesh;
         sendRecvInfoFirst.recvDispls[i] = localSendRecvInfo_.recvDispls[i];
         sendRecvInfoFirst.recvLength[i] = sendRecvInfoFirst.recvCounts[i] * dataTypeSize_;
         sendRecvInfoFirst.recvOffset[i] = sendRecvInfoFirst.recvDispls[i] * dataTypeSize_;
@@ -201,16 +198,16 @@ HcclResult InsV2AllToAllVConcurrentExecutor<AlgTopoMatch, InsAlgTemplate0, InsAl
     std::vector<std::vector<u32>> subCommRanks1 = {algHierarchyInfo.infos[0][1]};
 
     // 构建template
-    std::shared_ptr<InsAlgTemplate0> algTemplateClos
+    std::shared_ptr<InsAlgTemplate0> algTemplateMesh
         = std::make_shared<InsAlgTemplate0>(param, topoInfo->userRank, subCommRanks0);
-    std::shared_ptr<InsAlgTemplate1> algTemplateMesh
+    std::shared_ptr<InsAlgTemplate1> algTemplateClos
         = std::make_shared<InsAlgTemplate1>(param, topoInfo->userRank, subCommRanks1);
 
     // 调用计算资源的函数
     AlgResourceRequest resReq0;
     AlgResourceRequest resReq1;
-    CHK_RET(algTemplateClos->CalcRes(comm, param, topoInfo, resReq0));
-    CHK_RET(algTemplateMesh->CalcRes(comm, param, topoInfo, resReq1));
+    CHK_RET(algTemplateMesh->CalcRes(comm, param, topoInfo, resReq0));
+    CHK_RET(algTemplateClos->CalcRes(comm, param, topoInfo, resReq1));
 
     resourceRequest.notifyNumOnMainThread = resReq0.slaveThreadNum + 1; // 用于两个template间同步
     resourceRequest.slaveThreadNum = resReq0.slaveThreadNum + resReq1.slaveThreadNum + 1;
@@ -292,47 +289,37 @@ HcclResult InsV2AllToAllVConcurrentExecutor<AlgTopoMatch, InsAlgTemplate0, InsAl
     std::vector<std::vector<u32>> subCommRanks1 = {resCtx.algHierarchyInfo.infos[0][1]};
 
     // 构建template
-    std::shared_ptr<InsAlgTemplate0> algTemplateClos
+    std::shared_ptr<InsAlgTemplate0> algTemplateMesh
         = std::make_shared<InsAlgTemplate0>(param, resCtx.topoInfo.userRank, subCommRanks0);
-    std::shared_ptr<InsAlgTemplate1> algTemplateMesh
+    std::shared_ptr<InsAlgTemplate1> algTemplateClos
         = std::make_shared<InsAlgTemplate1>(param, resCtx.topoInfo.userRank, subCommRanks1);
 
     CHK_PRT_RET(
         SetAlltoAllLocalSendRecvInfo(param), HCCL_ERROR("[InitCommInfo] unable to init DataInfo."),
         HcclResult::HCCL_E_PARA);
 
-    A2ASendRecvInfo sendRecvInfoTempClos;
     A2ASendRecvInfo sendRecvInfoTempMesh;
-    CHK_RET(SplitA2ASendRecvInfo(param, sendRecvInfoTempClos, sendRecvInfoTempMesh));
-    algTemplateClos->SetA2ASendRecvInfo(sendRecvInfoTempClos);
+    A2ASendRecvInfo sendRecvInfoTempClos;
+    CHK_RET(SplitA2ASendRecvInfo(param, sendRecvInfoTempMesh, sendRecvInfoTempClos));
     algTemplateMesh->SetA2ASendRecvInfo(sendRecvInfoTempMesh);
+    algTemplateClos->SetA2ASendRecvInfo(sendRecvInfoTempClos);
 
     // 准备资源
-    TemplateResource templateAlgResClos;
+    TemplateResource templateAlgResMesh;
     CHK_PRT_RET(
         resCtx.threads.size() < MIN_SUBGROUP_NUM || resCtx.ccuKernels.size() < MIN_SUBGROUP_NUM,
         HCCL_ERROR(
             "[%s] resCtx resource not enough. threads.size[%zu], ccuKernels.size[%zu].", __func__,
             resCtx.threads.size(), resCtx.ccuKernels.size()),
         HcclResult::HCCL_E_INTERNAL);
-    templateAlgResClos.threads.push_back(resCtx.threads[0]);
-    templateAlgResClos.ccuKernels.push_back(resCtx.ccuKernels[0]);
+    templateAlgResMesh.threads.push_back(resCtx.threads[0]);
+    templateAlgResMesh.ccuKernels.push_back(resCtx.ccuKernels[0]);
 
-    TemplateResource templateAlgResMesh;
-    templateAlgResMesh.threads.push_back(resCtx.threads[1]);
-    templateAlgResMesh.ccuKernels.push_back(resCtx.ccuKernels[1]);
+    TemplateResource templateAlgResClos;
+    templateAlgResClos.threads.push_back(resCtx.threads[1]);
+    templateAlgResClos.ccuKernels.push_back(resCtx.ccuKernels[1]);
 
     // 准备数据
-    TemplateDataParams tempAlgParamsClos;
-    tempAlgParamsClos.buffInfo.inputPtr = param.inputPtr;
-    tempAlgParamsClos.buffInfo.outputPtr = param.outputPtr;
-    tempAlgParamsClos.buffInfo.inBuffType = BufferType::INPUT;
-    tempAlgParamsClos.buffInfo.outBuffType = BufferType::OUTPUT;
-    tempAlgParamsClos.buffInfo.inputSize = param.inputSize;
-    tempAlgParamsClos.buffInfo.outputSize = param.outputSize;
-    tempAlgParamsClos.buffInfo.inBuffBaseOff = 0;
-    tempAlgParamsClos.buffInfo.outBuffBaseOff = 0;
-
     TemplateDataParams tempAlgParamsMesh;
     tempAlgParamsMesh.buffInfo.inputPtr = param.inputPtr;
     tempAlgParamsMesh.buffInfo.outputPtr = param.outputPtr;
@@ -343,6 +330,16 @@ HcclResult InsV2AllToAllVConcurrentExecutor<AlgTopoMatch, InsAlgTemplate0, InsAl
     tempAlgParamsMesh.buffInfo.inBuffBaseOff = 0;
     tempAlgParamsMesh.buffInfo.outBuffBaseOff = 0;
 
+    TemplateDataParams tempAlgParamsClos;
+    tempAlgParamsClos.buffInfo.inputPtr = param.inputPtr;
+    tempAlgParamsClos.buffInfo.outputPtr = param.outputPtr;
+    tempAlgParamsClos.buffInfo.inBuffType = BufferType::INPUT;
+    tempAlgParamsClos.buffInfo.outBuffType = BufferType::OUTPUT;
+    tempAlgParamsClos.buffInfo.inputSize = param.inputSize;
+    tempAlgParamsClos.buffInfo.outputSize = param.outputSize;
+    tempAlgParamsClos.buffInfo.inBuffBaseOff = 0;
+    tempAlgParamsClos.buffInfo.outBuffBaseOff = 0;
+
     ThreadHandle mainThread = resCtx.threads[0];
     std::vector<ThreadHandle> subThreads = {resCtx.threads[1]};
     std::vector<u32> notifyIdxMainToSub = {0};
@@ -350,7 +347,7 @@ HcclResult InsV2AllToAllVConcurrentExecutor<AlgTopoMatch, InsAlgTemplate0, InsAl
 
     CHK_RET(PreSyncInterThreads(mainThread, subThreads, notifyIdxMainToSub));
 
-    ret = algTemplateClos->KernelRun(param, tempAlgParamsClos, templateAlgResClos);
+    ret = algTemplateMesh->KernelRun(param, tempAlgParamsMesh, templateAlgResMesh);
     CHK_PRT_RET(
         ret != HCCL_SUCCESS,
         HCCL_ERROR(
@@ -359,7 +356,7 @@ HcclResult InsV2AllToAllVConcurrentExecutor<AlgTopoMatch, InsAlgTemplate0, InsAl
             HCCL_ERROR_CODE(ret)),
         ret);
 
-    ret = algTemplateMesh->KernelRun(param, tempAlgParamsMesh, templateAlgResMesh);
+    ret = algTemplateClos->KernelRun(param, tempAlgParamsClos, templateAlgResClos);
     CHK_PRT_RET(
         ret != HCCL_SUCCESS,
         HCCL_ERROR(
@@ -372,7 +369,7 @@ HcclResult InsV2AllToAllVConcurrentExecutor<AlgTopoMatch, InsAlgTemplate0, InsAl
 
 #ifndef AICPU_COMPILE
     if (param.engine == CommEngine::COMM_ENGINE_CCU && param.opMode != OpMode::OFFLOAD) {
-        CHK_RET(FastLaunchSaveCtx(param, templateAlgResClos, templateAlgResMesh, resCtx.notifyNumOnMainThread));
+        CHK_RET(FastLaunchSaveCtx(param, templateAlgResMesh, templateAlgResClos, resCtx.notifyNumOnMainThread));
     }
 #endif
 
