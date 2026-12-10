@@ -325,6 +325,17 @@ struct TopoInfo {
     u32 notifyNumOnMainThread = 0;                        // mainThread上创建的notify数量
 };
 
+constexpr u32 HOSTDPU_FEATURE_BIT_NDA = 1u << HOSTDPU_FEATURE_ID_NDA;
+constexpr u32 HOSTDPU_FEATURE_BIT_PROXY = 1u << HOSTDPU_FEATURE_ID_PROXY;
+constexpr u32 HOSTDPU_FEATURE_BIT_NDA_INLINE_REDUCE = 1u << HOSTDPU_FEATURE_ID_NDA_INLINE_REDUCE;
+constexpr u32 HOSTDPU_FEATURE_BIT_PROXY_INLINEREDUCE = 1u << HOSTDPU_FEATURE_ID_PROXY_INLINEREDUCE;
+// inline reduce（DPU传输带规约语义）判定位：任一 inline-reduce 特性位为1即视为支持
+constexpr u32 HOSTDPU_FEATURE_BIT_INLINE_REDUCE
+    = HOSTDPU_FEATURE_BIT_PROXY_INLINEREDUCE | HOSTDPU_FEATURE_BIT_NDA_INLINE_REDUCE;
+// 当前版本可查询的hostDPU特性位全集。新增特性位时在此扩展
+constexpr u32 HOSTDPU_FEATURE_ALL_BITS
+    = HOSTDPU_FEATURE_BIT_NDA | HOSTDPU_FEATURE_BIT_PROXY | HOSTDPU_FEATURE_BIT_INLINE_REDUCE;
+
 // 这个应该是公共的
 struct TopoInfoWithNetLayerDetails : public TopoInfo { // 通信域拓扑ctx
     u32 topoLevelNums = 0;
@@ -338,13 +349,10 @@ struct TopoInfoWithNetLayerDetails : public TopoInfo { // 通信域拓扑ctx
     bool topLevelUboe{false};
     bool level2UbRtp{false};
     bool hostDpuOnly{false};
-    // hostDPU组网下本端host侧代表端点（CalcHostDPUOnly落存），inline reduce能力协商时以它查询
     // per-endpoint特性；序列化流中的值仅为契约占位，未落存时保持全零(locType=DEVICE)安全降级
     EndpointDesc hostDpuEndpoint{};
-    // 通信域全部hostDPU是否支持inline reduce（DPU传输带规约语义）。
-    // per-comm静态能力：由Selector内独立协商阶段（公共协商机制聚合本端能力位）设置，
-    // 序列化流中的值仅为契约占位，真值来自per-comm协商缓存；cost model构建期topoCustomCheck可读
-    bool allDpuSupportInlineReduce{false};
+    // 通信域全部 hostDPU 的底层特性位图（bit 语义见 HOSTDPU_FEATURE_BIT_*）：bit=1 表全域均支持，
+    u32 allDpuSupportFeatures{0};
     bool level0Symmetric{false};
     bool level1Symmetric{false};
     u32 topoInstDetailsOfLayerSize = 0;
@@ -369,7 +377,7 @@ struct TopoInfoWithNetLayerDetails : public TopoInfo { // 通信域拓扑ctx
         ar & isHCCSSWNumEqualToTwiceSIONum & mainThread & notifyNumOnMainThread;
         ar & topoLevelNums & level0Topo & Level0Nhr & Level1Nhr & Level1Hd & is2DieFullMesh;
         ar & level0PcieMix & level0BigClosRange & topLevelUboe & level2UbRtp & hostDpuOnly;
-        ar & allDpuSupportInlineReduce & hostDpuEndpoint;
+        ar & allDpuSupportFeatures & hostDpuEndpoint;
         ar & level0Symmetric & level1Symmetric & topoInstDetailsOfLayerSize & isPod & isUBX & level0MeshType;
         ar & netLayerDetails.netLayerNum & netLayerDetails.netLayers & netLayerDetails.netInstNumOfLayer;
         ar & netLayerDetails.instSizeListOfLayer & netLayerDetails.localNetInsSizeOfLayer;
@@ -461,6 +469,13 @@ struct TopoInfoWithNetLayerDetails : public TopoInfo { // 通信域拓扑ctx
         return true;
     }
 };
+
+// 通信域全部hostDPU是否具备指定的底层特性位（featureBit取HOSTDPU_FEATURE_BIT_*，可多位同判）。
+// 结果位图在协商/读缓存时已与有效位掩码相与，此处直接判位即可
+inline bool IsHostDpuFeatureSupported(const TopoInfoWithNetLayerDetails& topoInfo, u32 featureBit)
+{
+    return (topoInfo.allDpuSupportFeatures & featureBit) != 0;
+}
 
 struct CcuKernelArgBase {
     ChannelHandle channels[CCU_MAX_RANK_SIZE];

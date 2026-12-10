@@ -55,9 +55,12 @@ add_cann_third_party(mockcpp)
 add_executable(ccu_resource_expansion_test
     ccu_resource_expansion_test.cc
     host_dpu_thread_flow_test.cc
+    hostdpu_nda_channel_test.cc
     stub/hcomm_stub.cc
     stub/op_common_stub.cc
+    stub/hostdpu_feature_negotiation_stub.cc
     ${PROJECT_SOURCE_DIR}/src/ops/op_common/op_common.cc
+    ${PROJECT_SOURCE_DIR}/src/ops/op_common/hostdpu_feature_negotiation.cc
     ${PROJECT_SOURCE_DIR}/src/ops/op_common/stream_capture.cc
     ${PROJECT_SOURCE_DIR}/src/ops/op_common/ccu_log.cc
     ${PROJECT_SOURCE_DIR}/src/common/log.cc

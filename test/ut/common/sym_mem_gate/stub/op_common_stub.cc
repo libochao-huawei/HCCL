@@ -15,6 +15,7 @@
 #include "auto_selector_base.h"
 #include "hccl_aiv_utils.h"
 #include "hccl_sym_win_dl.h"
+#include "hostdpu_feature_negotiation.h"
 
 // op_common.cc IsSymWinLsaCovered 引用，真实实现定义在 hccl_sym_win_dl.cc（本 UT 不链接）。
 // AIV 引擎分支会校验 LSA 覆盖：按旧版 hcomm（rank == memberId）视为已覆盖。
@@ -180,5 +181,29 @@ void RecordAivSymPeerTable(const void* commInfo, const AivSymSign& sign)
 {
     (void)commInfo;
     (void)sign;
+}
+
+// op_common.cc Selector 引用（hostDPU 独立协商阶段），真实实现在 hostdpu_feature_negotiation.cc
+// （本 UT 不链接，直编 op_common.cc 但未编该模块）；门禁用例不构造 hostDPU 拓扑，桩恒视为协商跳过。
+HcclResult
+NegotiateHostDpuFeatures(HcclComm comm, HcclCMDType opType, aclrtStream opStream, TopoInfoWithNetLayerDetails* topoInfo)
+{
+    (void)comm;
+    (void)opType;
+    (void)opStream;
+    (void)topoInfo;
+    return HCCL_SUCCESS;
+}
+
+// op_common.cc HcclGetChannel 引用（建链侧读协商终态缓存），真实实现同 hostdpu_feature_negotiation.cc
+// （本 UT 不链接）；门禁用例不构造 hostDPU 拓扑，桩恒返回空位图。
+HcclResult GetNegotiatedHostDpuFeatures(HcclComm comm, uint32_t* features, bool allowLocalOnlySnapshot)
+{
+    (void)comm;
+    (void)allowLocalOnlySnapshot;
+    if (features != nullptr) {
+        *features = 0;
+    }
+    return HCCL_SUCCESS;
 }
 } // namespace ops_hccl

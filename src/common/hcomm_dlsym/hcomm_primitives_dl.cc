@@ -163,31 +163,47 @@ bool IsHcommDefaultTimeoutSupported()
 }
 
 #if CANN_VERSION_NUM >= CANN_VERSION(9, 1, 0)
-bool IsHcommDpuInlineReduceSupported()
-{
-    // 复合判定：能力查询符号与write-reduce传输符号任一缺失（老版本HCOMM），按不支持处理
-    return HcommIsSupportHcommEndpointCheckFeature() && HcommIsSupportHcommWriteReduceWithNotifyOnThread();
-}
+// inline-reduce 特性复合判定所需的 write-reduce 传输符号：缺失时这些 bit 一律清零（bit序号=HostDpuFeatureId）
+constexpr uint32_t DPU_INLINE_REDUCE_FEATURE_BITS
+    = (1u << HOSTDPU_FEATURE_ID_NDA_INLINE_REDUCE) | (1u << HOSTDPU_FEATURE_ID_PROXY_INLINEREDUCE);
 
-HcclResult HcclCheckDpuInlineReduceLocal(const EndpointDesc& hostDpuEndpoint, bool* supported)
+HcclResult HcclCheckDpuFeatureLocal(const EndpointDesc& hostDpuEndpoint, uint32_t queryBits, uint32_t* featureBitmap)
 {
-    if (supported == nullptr) {
+    if (featureBitmap == nullptr) {
         return HCCL_E_PARA;
     }
-    *supported = false;
-    if (!IsHcommDpuInlineReduceSupported()) {
-        HCCL_LOG_PRINT(HCCL, HCCL_LOG_WARN, "[HcclWrapper] dpu inline reduce not supported: symbol missing");
+    *featureBitmap = 0;
+    // 老版本HCOMM无特性查询接口：按不支持降级，不调用查询
+    if (!HcommIsSupportHcommEndpointCheckFeature()) {
+        HCCL_LOG_PRINT(HCCL, HCCL_LOG_WARN, "[HcclWrapper] HcommEndpointCheckFeature not supported: symbol missing");
         return HCCL_SUCCESS;
     }
-    // 按HCOMM真实签名（hcomm_res.h）：以本端host侧EndpointDesc查询per-endpoint特性
-    HcclResult ret = static_cast<HcclResult>(HcommEndpointCheckFeature(
-        static_cast<HcommEndpointFeatureType>(HCCL_HCOMM_FEATURE_DPU_INLINE_REDUCE), &hostDpuEndpoint, supported));
-    if (ret != HCCL_SUCCESS) {
-        // 查询失败显式按不支持降级，禁止上抛（老HCOMM配新HCCL/未知featureType场景）
-        HCCL_LOG_PRINT(
-            HCCL, HCCL_LOG_WARN, "[HcclWrapper] HcommEndpointCheckFeature failed, ret[%d], fallback to not supported",
-            ret);
-        *supported = false;
+    // 按HCOMM真实签名（hcomm_res.h）：以本端host侧EndpointDesc逐特性查询per-endpoint特性，结果按bit聚合。
+    // 特性 ID 与 HCOMM 枚举逐值对齐（1=PROXY inline，HCOMM 以 INLINE_REDUCE 别名同值；3=PROXY）；
+    // 旧版本不认识的 ID 由 HCOMM 返回失败，按不支持降级，无需版本门禁。
+    for (int32_t featureId = HOSTDPU_FEATURE_ID_NDA; featureId < HOSTDPU_FEATURE_ID_MAX; featureId++) {
+        const uint32_t featureBit = 1u << featureId;
+        if ((queryBits & featureBit) == 0) {
+            continue;
+        }
+        bool supported = false;
+        HcclResult ret = static_cast<HcclResult>(
+            HcommEndpointCheckFeature(static_cast<HcommEndpointFeatureType>(featureId), &hostDpuEndpoint, &supported));
+        if (ret != HCCL_SUCCESS) {
+            // 查询失败显式按不支持降级，禁止上抛（老HCOMM配新HCCL/未知featureType场景）
+            HCCL_LOG_PRINT(
+                HCCL, HCCL_LOG_WARN,
+                "[HcclWrapper] HcommEndpointCheckFeature failed, featureId[%d], ret[%d], fallback to not supported",
+                featureId, ret);
+            continue;
+        }
+        if (supported) {
+            *featureBitmap |= featureBit;
+        }
+    }
+    // 复合判定：inline-reduce 特性还需 write-reduce 传输符号（老版本HCOMM缺失），任一缺失按不支持处理
+    if (!HcommIsSupportHcommWriteReduceWithNotifyOnThread()) {
+        *featureBitmap &= ~DPU_INLINE_REDUCE_FEATURE_BITS;
     }
     return HCCL_SUCCESS;
 }

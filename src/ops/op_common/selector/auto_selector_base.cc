@@ -26,21 +26,12 @@ AutoSelectorBase::Select(OpParam& opParam, TopoInfoWithNetLayerDetails* topoInfo
     }
     bool hostDPUOnly = false;
     if ((CheckHostDPUOnly(opParam.hcclComm, topoInfo, hostDPUOnly) == HCCL_SUCCESS) && hostDPUOnly) {
-        bool isSupportNda = false;
-        if ((CheckSupportNda(opParam.hcclComm, topoInfo, isSupportNda) == HCCL_SUCCESS) && isSupportNda) {
-            opParam.opExecuteConfig = OpExecuteConfig::AICPU_TS;
-            opParam.engine = CommEngine::COMM_ENGINE_AICPU_TS;
-            if (SelectNdaAlgo(topoInfo, opParam, configAlgMap, selectAlgName) == SelectorStatus::MATCH) {
-                HCCL_INFO(
-                    "[Algo][AutoSelectorBase] The selected algo is %s, OpExecuteConfig is %d.", selectAlgName.c_str(),
-                    opParam.opExecuteConfig);
-                return SelectorStatus::MATCH;
-            }
-            HCCL_INFO("[Algo][AutoSelectorBase] SelectNdaAlgo not match, fallback to SelectDPUAlgo.");
+        if (IsInlineReduceOpSupported(opParam.opType)
+            && IsHostDpuFeatureSupported(*topoInfo, HOSTDPU_FEATURE_BIT_INLINE_REDUCE)
+            && SelectHostDpuInlineAlgo(topoInfo, opParam, configAlgMap, selectAlgName) == SelectorStatus::MATCH) {
+            return SelectorStatus::MATCH;
         }
-        opParam.opExecuteConfig = OpExecuteConfig::HOSTCPU;
-        opParam.engine = CommEngine::COMM_ENGINE_CPU;
-        return SelectDPUAlgo(topoInfo, opParam, configAlgMap, selectAlgName);
+        return SelectHostDpuAlgo(topoInfo, opParam, configAlgMap, selectAlgName);
     }
     if (opParam.opExecuteConfig == OpExecuteConfig::CCU_MS) {
         ret = SelectCcuMsAlgo(topoInfo, opParam, configAlgMap, selectAlgName);
@@ -81,6 +72,53 @@ AutoSelectorBase::Select(OpParam& opParam, TopoInfoWithNetLayerDetails* topoInfo
         "[Algo][AutoSelectorBase] The selected algo is %s, OpExecuteConfig is %d.", selectAlgName.c_str(),
         opParam.opExecuteConfig);
     return ret;
+}
+
+SelectorStatus AutoSelectorBase::SelectHostDpuInlineAlgo(
+    const TopoInfoWithNetLayerDetails* topoInfo, OpParam& opParam,
+    const std::map<HcclCMDType, std::vector<HcclAlgoType>>& configAlgMap, std::string& selectAlgName) const
+{
+    bool isSupportNda = false;
+    if ((CheckSupportNda(opParam.hcclComm, topoInfo, isSupportNda) == HCCL_SUCCESS) && isSupportNda
+        && IsHostDpuFeatureSupported(*topoInfo, HOSTDPU_FEATURE_BIT_NDA_INLINE_REDUCE)) {
+        opParam.opExecuteConfig = OpExecuteConfig::AICPU_TS;
+        opParam.engine = CommEngine::COMM_ENGINE_AICPU_TS;
+        if (SelectInlineNdaAlgo(topoInfo, opParam, configAlgMap, selectAlgName) == SelectorStatus::MATCH) {
+            HCCL_INFO(
+                "[Algo][AutoSelectorBase] The selected algo is %s, OpExecuteConfig is %d.", selectAlgName.c_str(),
+                opParam.opExecuteConfig);
+            return SelectorStatus::MATCH;
+        }
+        HCCL_DEBUG("[Algo][AutoSelectorBase] SelectInlineNdaAlgo not match, fallback to inline DPU(proxy).");
+    }
+    if (!IsHostDpuFeatureSupported(*topoInfo, HOSTDPU_FEATURE_BIT_PROXY_INLINEREDUCE)) {
+        HCCL_DEBUG("[Algo][AutoSelectorBase] The proxy inline-reduce feature is not supported, skip.");
+        return SelectorStatus::NOT_MATCH;
+    }
+    opParam.opExecuteConfig = OpExecuteConfig::HOSTCPU;
+    opParam.engine = CommEngine::COMM_ENGINE_CPU;
+    return SelectInlineDpuAlgo(topoInfo, opParam, configAlgMap, selectAlgName);
+}
+
+SelectorStatus AutoSelectorBase::SelectHostDpuAlgo(
+    const TopoInfoWithNetLayerDetails* topoInfo, OpParam& opParam,
+    const std::map<HcclCMDType, std::vector<HcclAlgoType>>& configAlgMap, std::string& selectAlgName) const
+{
+    bool isSupportNda = false;
+    if ((CheckSupportNda(opParam.hcclComm, topoInfo, isSupportNda) == HCCL_SUCCESS) && isSupportNda) {
+        opParam.opExecuteConfig = OpExecuteConfig::AICPU_TS;
+        opParam.engine = CommEngine::COMM_ENGINE_AICPU_TS;
+        if (SelectNdaAlgo(topoInfo, opParam, configAlgMap, selectAlgName) == SelectorStatus::MATCH) {
+            HCCL_INFO(
+                "[Algo][AutoSelectorBase] The selected algo is %s, OpExecuteConfig is %d.", selectAlgName.c_str(),
+                opParam.opExecuteConfig);
+            return SelectorStatus::MATCH;
+        }
+        HCCL_INFO("[Algo][AutoSelectorBase] SelectNdaAlgo not match, fallback to SelectDPUAlgo.");
+    }
+    opParam.opExecuteConfig = OpExecuteConfig::HOSTCPU;
+    opParam.engine = CommEngine::COMM_ENGINE_CPU;
+    return SelectDPUAlgo(topoInfo, opParam, configAlgMap, selectAlgName);
 }
 
 bool AutoSelectorBase::IsRollBackAiv(OpParam& opParam, TopoInfoWithNetLayerDetails* topoInfo)

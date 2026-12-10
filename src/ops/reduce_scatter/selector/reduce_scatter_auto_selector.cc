@@ -22,12 +22,22 @@
 namespace ops_hccl {
 namespace {
 
-    void SelectDpuReduceScatterSequenceAlgo(
-        const OpParam& opParam, const TopoInfoWithNetLayerDetails* topoInfo, std::string& selectAlgName)
+    SelectorStatus SelectDpuReduceScatterSequenceAlgo(
+        const OpParam& opParam, const TopoInfoWithNetLayerDetails* topoInfo, std::string& selectAlgName,
+        bool isInlineReduce)
     {
-        selectAlgName = CanUseDpuInlineReduce(opParam, topoInfo) ? "DpuReduceScatterSequenceMeshNHR" :
-                                                                   "DpuReduceScatterSequenceMeshMesh";
+        if (!isInlineReduce) {
+            selectAlgName = "DpuReduceScatterSequenceMeshMesh";
+            HCCL_INFO("[ReduceScatterAutoSelector] Using algo %s", selectAlgName.c_str());
+            return SelectorStatus::MATCH;
+        }
+        if (!CanUseDpuInlineReduce(opParam, topoInfo)) {
+            HCCL_DEBUG("[ReduceScatterAutoSelector] inline reduce not usable, sequence NHR not match.");
+            return SelectorStatus::NOT_MATCH;
+        }
+        selectAlgName = "DpuReduceScatterSequenceMeshNHR";
         HCCL_INFO("[ReduceScatterAutoSelector] Using algo %s", selectAlgName.c_str());
+        return SelectorStatus::MATCH;
     }
 
 } // namespace
@@ -668,16 +678,14 @@ SelectorStatus ReduceScatterAutoSelector::SelectDPUAlgo(
     if (topoInfo->topoLevelNums > 1) {
         if ((topoInfo->netLayerDetails.localNetInsSizeOfLayer[0] == 1)
             || (topoInfo->level0Topo == Level0Shape::MESH_1D)) {
-            SelectDpuReduceScatterSequenceAlgo(opParam, topoInfo, selectAlgName);
-            return SelectorStatus::MATCH;
+            return SelectDpuReduceScatterSequenceAlgo(opParam, topoInfo, selectAlgName, false);
         } else if (topoInfo->level0Topo == Level0Shape::MESH_1D_CLOS) {
             if (!topoInfo->level0PcieMix && !IsDataTypeOrReduceTypeSpecial(opParam)) {
                 selectAlgName = "DpuReduceScatterPipeLineMeshNHRMesh";
                 HCCL_INFO("[ReduceScatterAutoSelector] Using algo DpuReduceScatterPipeLineMeshNHRMesh");
                 return SelectorStatus::MATCH;
             } else {
-                SelectDpuReduceScatterSequenceAlgo(opParam, topoInfo, selectAlgName);
-                return SelectorStatus::MATCH;
+                return SelectDpuReduceScatterSequenceAlgo(opParam, topoInfo, selectAlgName, false);
             }
         } else if (topoInfo->level0Topo == Level0Shape::CLOS) {
             if ((topoInfo->userRankSize >= RS_DPU_CLOS_SMALL_RANK_SIZE || dataSize >= RS_DPU_CLOS_SMALL_DATA_SIZE)
@@ -688,16 +696,37 @@ SelectorStatus ReduceScatterAutoSelector::SelectDPUAlgo(
                 HCCL_INFO("[ReduceScatterAutoSelector] Using algo %s", selectAlgName.c_str());
                 return SelectorStatus::MATCH;
             }
-            SelectDpuReduceScatterSequenceAlgo(opParam, topoInfo, selectAlgName);
-            HCCL_INFO("[ReduceScatterAutoSelector] Using algo %s", selectAlgName.c_str());
-            return SelectorStatus::MATCH;
+            // CLOS 小场景回退：inline 可用走 MeshNHR（与上方 NHRNHR 分支的 inline 判定同源），否则基线 MeshMesh
+            return SelectDpuReduceScatterSequenceAlgo(
+                opParam, topoInfo, selectAlgName, CanUseDpuInlineReduce(opParam, topoInfo));
         } else {
-            SelectDpuReduceScatterSequenceAlgo(opParam, topoInfo, selectAlgName);
-            return SelectorStatus::MATCH;
+            return SelectDpuReduceScatterSequenceAlgo(opParam, topoInfo, selectAlgName, false);
         }
     }
 
     return SelectorStatus::NOT_MATCH;
+}
+
+SelectorStatus ReduceScatterAutoSelector::SelectInlineDpuAlgo(
+    const TopoInfoWithNetLayerDetails* topoInfo, const OpParam& opParam,
+    const std::map<HcclCMDType, std::vector<HcclAlgoType>>& configAlgMap, std::string& selectAlgName) const
+{
+    (void)configAlgMap;
+    if (topoInfo->topoLevelNums <= 1) {
+        return SelectorStatus::NOT_MATCH;
+    }
+    // 三级 CLOS 大场景判据与 SelectDPUAlgo 的 NHRNHR 分支逐条对齐：命中时升级为 NHRNHR 而非
+    // MeshNHR；CanUseDpuInlineReduce 不满足时经下方 helper 返回 NOT_MATCH，回退基线选 NHRMesh
+    u64 dataSize = opParam.DataDes.count * DATATYPE_SIZE_TABLE[opParam.DataDes.dataType];
+    if (topoInfo->level0Topo == Level0Shape::CLOS
+        && (topoInfo->userRankSize >= RS_DPU_CLOS_SMALL_RANK_SIZE || dataSize >= RS_DPU_CLOS_SMALL_DATA_SIZE)
+        && !IsDataTypeOrReduceTypeSpecial(opParam) && topoInfo->topoLevelNums >= TOPO_LEVEL_NUM_3
+        && !topoInfo->level0PcieMix && CanUseDpuInlineReduce(opParam, topoInfo)) {
+        selectAlgName = "DpuReduceScatterSequenceNHRNHR";
+        HCCL_INFO("[ReduceScatterAutoSelector] Using algo %s", selectAlgName.c_str());
+        return SelectorStatus::MATCH;
+    }
+    return SelectDpuReduceScatterSequenceAlgo(opParam, topoInfo, selectAlgName, true);
 }
 
 SelectorStatus ReduceScatterAutoSelector::SelectNdaAlgo(

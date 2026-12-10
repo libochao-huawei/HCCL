@@ -95,6 +95,18 @@ public:
     virtual SelectorStatus SelectDPUAlgo(
         const TopoInfoWithNetLayerDetails* topoInfo, const OpParam& opParam,
         const std::map<HcclCMDType, std::vector<HcclAlgoType>>& configAlgMap, std::string& selectAlgName) const;
+    virtual SelectorStatus SelectInlineNdaAlgo(
+        const TopoInfoWithNetLayerDetails*, const OpParam&, const std::map<HcclCMDType, std::vector<HcclAlgoType>>&,
+        std::string&) const
+    {
+        return SelectorStatus::NOT_MATCH;
+    }
+    virtual SelectorStatus SelectInlineDpuAlgo(
+        const TopoInfoWithNetLayerDetails*, const OpParam&, const std::map<HcclCMDType, std::vector<HcclAlgoType>>&,
+        std::string&) const
+    {
+        return SelectorStatus::NOT_MATCH;
+    }
     virtual SelectorStatus SelectNdaAlgo(
         const TopoInfoWithNetLayerDetails* topoInfo, const OpParam& opParam,
         const std::map<HcclCMDType, std::vector<HcclAlgoType>>& configAlgMap, std::string& selectAlgName) const;
@@ -171,6 +183,17 @@ protected:
     }
 
 private:
+    static bool IsInlineReduceOpSupported(const HcclCMDType opType)
+    {
+        return opType == HcclCMDType::HCCL_CMD_ALLREDUCE || opType == HcclCMDType::HCCL_CMD_REDUCE
+               || opType == HcclCMDType::HCCL_CMD_REDUCE_SCATTER;
+    }
+    SelectorStatus SelectHostDpuInlineAlgo(
+        const TopoInfoWithNetLayerDetails* topoInfo, OpParam& opParam,
+        const std::map<HcclCMDType, std::vector<HcclAlgoType>>& configAlgMap, std::string& selectAlgName) const;
+    SelectorStatus SelectHostDpuAlgo(
+        const TopoInfoWithNetLayerDetails* topoInfo, OpParam& opParam,
+        const std::map<HcclCMDType, std::vector<HcclAlgoType>>& configAlgMap, std::string& selectAlgName) const;
     bool ProcessAivConfig(
         OpParam& opParam, TopoInfoWithNetLayerDetails* topoInfo,
         const std::map<HcclCMDType, std::vector<HcclAlgoType>>& configAlgMap, std::string& selectAlgName,

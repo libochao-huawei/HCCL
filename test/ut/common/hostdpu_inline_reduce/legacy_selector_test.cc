@@ -107,7 +107,7 @@ namespace {
             TopoInfoWithNetLayerDetails restored{};
             auto serialized = topo.Serialize();
             restored.DeSerialize(serialized);
-            EXPECT_EQ(restored.allDpuSupportInlineReduce, domain);
+            EXPECT_EQ(IsHostDpuFeatureSupported(restored, HOSTDPU_FEATURE_BIT_INLINE_REDUCE), domain);
             for (auto op : OPS) {
                 std::string name;
                 ASSERT_EQ(SelectLegacy(MakeParam(op), restored, name), SelectorStatus::MATCH);
@@ -122,7 +122,9 @@ namespace {
         }
     }
 
-    TEST_F(LegacySelectorTest, PreservesSequenceAndPipelineTopologyBoundaries)
+    // inline 域在 level0 全部组网形态下统一选序列 NHR inline 算法：write-reduce（inline reduce）
+    // 传输语义仅在序列 NHR 模板实现，MESH_1D_CLOS 非全连通场景不再回退基线 pipeline 分支
+    TEST_F(LegacySelectorTest, InlineDomainSelectsSequenceAlgoForAllLevel0Topologies)
     {
         for (auto op : OPS) {
             for (auto shape : {Level0Shape::MESH_1D, Level0Shape::CLOS, Level0Shape::MESH_1D_CLOS}) {
@@ -131,13 +133,7 @@ namespace {
                     topo.level0PcieMix = pcieMix;
                     std::string name;
                     ASSERT_EQ(SelectLegacy(MakeParam(op), topo, name), SelectorStatus::MATCH);
-                    const bool pipeline = shape == Level0Shape::MESH_1D_CLOS && !pcieMix;
-                    const std::string expected
-                        = pipeline ? (op == HcclCMDType::HCCL_CMD_ALLREDUCE ? "DpuAllReducePipeLineMeshNHRNHR" :
-                                      op == HcclCMDType::HCCL_CMD_REDUCE    ? "DpuReducePipeLineMeshNHRNHR" :
-                                                                              "DpuReduceScatterPipeLineMeshNHRMesh") :
-                                     AlgorithmName(op, true);
-                    EXPECT_EQ(name, expected);
+                    EXPECT_EQ(name, AlgorithmName(op, true));
                 }
             }
             auto topo = MakeTopo(Level0Shape::CLOS);

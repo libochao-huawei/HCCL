@@ -18,7 +18,7 @@
 #include "comm_negotiation_c.h"
 
 /*
- * 公共协商机制共享 UT 桩（消费方：ccu_fallback、hostdpu_inline_reduce 等策略层 UT）：
+ * 公共协商机制共享 UT 桩（消费方：ccu_fallback、hostdpu_feature_negotiation 等策略层 UT）：
  * - NegotiateCommC 以强符号覆盖产品 C 弱壳：符号名固定，不受 C++ 本体签名演进的
  *   mangled 漂移影响；
  * - IsNegotiationComm（C++本体）由桩提供同签名定义（消费方UT不链接 comm_negotiation.cc）；
@@ -34,16 +34,22 @@ struct NegCStubConfig {
 
     /* ---- NEGOTIATE_OP_ALL_REDUCE_MIN：全域 AND 聚合 ---- */
     HcclResult reduceMinRet = HCCL_SUCCESS; // 注入返回值（协商基础设施失败 / CommWorker 并发拒绝）
-    bool allRanksCapable = true;            // 注入全域能力位出参（false = 存在不支持的 rank）
-    int reduceMinCnt = 0;                   // 调用计数
-    bool lastLocalCapability = false;       // 观测：最近一次传入的本端能力位
+    bool allRanksCapable
+        = true; // 注入其余 rank 的能力位出参（false = 存在不支持的 rank）；桩内再与本端值相与（AllReduce-MIN 语义）
+    int reduceMinCnt = 0;             // 调用计数
+    bool lastLocalCapability = false; // 观测：最近一次传入的本端能力位
 
     /* ---- NEGOTIATE_OP_ALL_GATHER：全域收集 ---- */
     HcclResult gatherRet = HCCL_SUCCESS; // 注入返回值（协商基础设施失败）
     int gatherCnt = 0;                   // 调用计数
+    std::vector<uint8_t> lastGatherPayload; // 观测：最近一次发送的本端载荷副本（sendBuf前sendSize字节）
     // 保真回填的槽位内覆盖项（载荷内偏移, 覆盖字节），应用于每个 rank 槽位；
     // 空列表 = 全域同源（每个 rank 槽位均为本端载荷副本），覆盖项经 NegCAddGatherOverride 追加
     std::vector<std::pair<uint64_t, std::vector<uint8_t>>> gatherOverrides;
+    // 回填的 rank 槽数上限：模拟 comm 实际 rankSize 小于接收槽数（topo 侧 userRankSize 偏大）的
+    // 参数/拓扑错误场景——AllGather 仅回填实际 rank 数的槽位，其余槽位保持调用方缓冲原值；
+    // -1 = 按收发尺寸推导的槽位数全填（默认，保真正常路径），>0 = 只填前 N 槽
+    int64_t gatherFillRanks = -1;
 
     /* ---- 调用观测 ---- */
     NegotiateOpC lastOp = NEGOTIATE_OP_ALL_REDUCE_MIN; // 最近一次调用的协商算子

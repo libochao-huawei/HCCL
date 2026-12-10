@@ -566,7 +566,11 @@ HcclResult NegotiateAllGather(
     uint64_t totalSize = static_cast<uint64_t>(rankSize) * payloadSize;
     // 容量校验前置于rank分支：单rank（totalSize即payloadSize）与多rank统一按入参错误返回HCCL_E_PARA
     if (recvBufSize < totalSize) {
-        HCCL_ERROR("[%s] recvBufSize[%llu] < rankSize * payloadSize[%llu].", __func__, recvBufSize, totalSize);
+        HCCL_ERROR(
+            "[%s] recvBufSize[%llu] < rankSize[%u] * payloadSize[%llu] = [%llu]; caller buffer may be sized by a "
+            "rankSize inconsistent with the comm (e.g. topo userRankSize != comm rankSize).",
+            __func__, static_cast<unsigned long long>(recvBufSize), rankSize,
+            static_cast<unsigned long long>(payloadSize), static_cast<unsigned long long>(totalSize));
         return HCCL_E_PARA;
     }
     if (rankSize <= 1) {

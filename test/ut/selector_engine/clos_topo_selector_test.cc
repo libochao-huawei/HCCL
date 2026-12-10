@@ -30,7 +30,7 @@ TopoInfoWithNetLayerDetails MakeClosTopo(u32 rankSize = CLOS_RANK_SIZE, u32 clos
 {
     TopoInfoWithNetLayerDetails topo{};
     topo.deviceType = HcclDevType::DEV_TYPE_950;
-    topo.allDpuSupportInlineReduce = false;
+    topo.allDpuSupportFeatures = 0;
     topo.hostDpuOnly = false;
     topo.userRankSize = rankSize;
     topo.topoLevelNums = 1;

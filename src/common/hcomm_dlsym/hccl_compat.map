@@ -118,7 +118,7 @@
         */
         HcclChannelNotifyWaitDefault;
         HcclChannelNotifyWaitOnThreadDefault;
-        HcclCheckDpuInlineReduceLocal;
+        HcclCheckDpuFeatureLocal;
         HcclCommSymWinGet;
         HcclHcommBatchTransferOnThread;
         HcclSetNotifyWaitTimeOut;
@@ -201,7 +201,6 @@
         HcommWriteWithNotifyNbiOnThread;
         HcommWriteWithNotifyOnThread;
         IsHcommDefaultTimeoutSupported;
-        IsHcommDpuInlineReduceSupported;
 
     local:
         *;

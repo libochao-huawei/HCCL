@@ -8,21 +8,21 @@
 # See LICENSE in the root of the software repository for the full text of the License.
 # -----------------------------------------------------------------------------------------------------------
 
-# hostDPU inline reduce 能力协商功能 UT（Part2）：
+# hostDPU 底层特性协商功能 UT（Part2）：
 # 与公共协商模块UT（comm_negotiation）解耦——comm_negotiation C 接口由共享桩打桩
 # （test/ut/common/comm_negotiation_stub），不链接其实现与 CommWorker；
-# 被测真实源码 = 策略层（hostdpu_inline_reduce.cc）+ dlsym 能力查询层（hcomm_primitives_dl.cc）。
+# 被测真实源码 = 策略层（hostdpu_feature_negotiation.cc）+ dlsym 特性查询层（hcomm_primitives_dl.cc）。
 
 set(_repo_root ${CMAKE_CURRENT_SOURCE_DIR}/../../..)
 
 set(_ut_src_list
-    ${CMAKE_CURRENT_SOURCE_DIR}/hostdpu_inline_reduce_test.cc
-    ${CMAKE_CURRENT_SOURCE_DIR}/hostdpu_inline_reduce_stub.cc
+    ${CMAKE_CURRENT_SOURCE_DIR}/hostdpu_feature_negotiation_test.cc
+    ${CMAKE_CURRENT_SOURCE_DIR}/hostdpu_feature_negotiation_stub.cc
     ${CMAKE_CURRENT_SOURCE_DIR}/log_stub.cc
     # 公共协商 C 接口共享桩（强符号覆盖弱壳）
     ${_repo_root}/test/ut/common/comm_negotiation_stub/neg_c_stub.cc
     # 被测真实源码（含IsStreamInCaptureMode真实实现：桩下沉到ACL接口层，判空分支可被直接覆盖）
-    ${_repo_root}/src/ops/op_common/hostdpu_inline_reduce.cc
+    ${_repo_root}/src/ops/op_common/hostdpu_feature_negotiation.cc
     ${_repo_root}/src/ops/op_common/stream_capture.cc
     ${_repo_root}/src/common/hcomm_dlsym/hcomm_primitives_dl.cc
 )
@@ -88,17 +88,17 @@ macro(_detect_cann_version _target)
     endif()
 endmacro()
 
-add_executable(hostdpu_inline_reduce_test ${_ut_src_list})
+add_executable(hostdpu_feature_negotiation_test ${_ut_src_list})
 
-target_compile_options(hostdpu_inline_reduce_test PRIVATE
+target_compile_options(hostdpu_feature_negotiation_test PRIVATE
     -U_FORTIFY_SOURCE
 )
 
-target_include_directories(hostdpu_inline_reduce_test PRIVATE ${_ut_include_dirs})
+target_include_directories(hostdpu_feature_negotiation_test PRIVATE ${_ut_include_dirs})
 
-_detect_cann_version(hostdpu_inline_reduce_test)
+_detect_cann_version(hostdpu_feature_negotiation_test)
 
-target_link_libraries(hostdpu_inline_reduce_test PRIVATE
+target_link_libraries(hostdpu_feature_negotiation_test PRIVATE
     $<BUILD_INTERFACE:intf_llt_pub>
     GTest::gtest_main
     # 被测源码使用 memcpy_s/memset_s 等 securec 函数，与主构建一致链接 CANN 的 libc_sec.so
@@ -106,4 +106,4 @@ target_link_libraries(hostdpu_inline_reduce_test PRIVATE
     -lpthread
 )
 
-run_llt_test(TARGET hostdpu_inline_reduce_test TASK_NUM 1)
+run_llt_test(TARGET hostdpu_feature_negotiation_test TASK_NUM 1)

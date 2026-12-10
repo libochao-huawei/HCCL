@@ -20,12 +20,22 @@
 namespace ops_hccl {
 namespace {
 
-    void SelectDpuReduceSequenceAlgo(
-        const OpParam& opParam, const TopoInfoWithNetLayerDetails* topoInfo, std::string& selectAlgName)
+    SelectorStatus SelectDpuReduceSequenceAlgo(
+        const OpParam& opParam, const TopoInfoWithNetLayerDetails* topoInfo, std::string& selectAlgName,
+        bool isInlineReduce)
     {
-        selectAlgName
-            = CanUseDpuInlineReduce(opParam, topoInfo) ? "DpuReduceSequenceMeshNHR" : "DpuReduceSequenceMeshMesh";
+        if (!isInlineReduce) {
+            selectAlgName = "DpuReduceSequenceMeshMesh";
+            HCCL_INFO("[ReduceAutoSelector] Using algo %s", selectAlgName.c_str());
+            return SelectorStatus::MATCH;
+        }
+        if (!CanUseDpuInlineReduce(opParam, topoInfo)) {
+            HCCL_DEBUG("[ReduceAutoSelector] inline reduce not usable, sequence NHR not match.");
+            return SelectorStatus::NOT_MATCH;
+        }
+        selectAlgName = "DpuReduceSequenceMeshNHR";
         HCCL_INFO("[ReduceAutoSelector] Using algo %s", selectAlgName.c_str());
+        return SelectorStatus::MATCH;
     }
 
 } // namespace
@@ -516,12 +526,10 @@ SelectorStatus ReduceAutoSelector::SelectDPUAlgo(
 
     if (topoInfo->topoLevelNums > 1) {
         if ((topoInfo->deviceNumPerModule == 1) || (topoInfo->level0Topo == Level0Shape::MESH_1D)) {
-            SelectDpuReduceSequenceAlgo(opParam, topoInfo, selectAlgName);
-            return SelectorStatus::MATCH;
+            return SelectDpuReduceSequenceAlgo(opParam, topoInfo, selectAlgName, false);
         } else if (topoInfo->level0Topo == Level0Shape::MESH_1D_CLOS) {
             if (topoInfo->level0PcieMix) {
-                SelectDpuReduceSequenceAlgo(opParam, topoInfo, selectAlgName);
-                return SelectorStatus::MATCH;
+                return SelectDpuReduceSequenceAlgo(opParam, topoInfo, selectAlgName, false);
             } else {
                 if (!IsLayerAllConnetedWithTopo(topoInfo, 0, CommTopo::COMM_TOPO_1DMESH)
                     && !IsDataTypeOrReduceTypeSpecial(opParam)) {
@@ -529,16 +537,25 @@ SelectorStatus ReduceAutoSelector::SelectDPUAlgo(
                     HCCL_INFO("selectAlgName is DpuReducePipeLineMeshNHRNHR");
                     return SelectorStatus::MATCH;
                 } else {
-                    SelectDpuReduceSequenceAlgo(opParam, topoInfo, selectAlgName);
-                    return SelectorStatus::MATCH;
+                    return SelectDpuReduceSequenceAlgo(opParam, topoInfo, selectAlgName, false);
                 }
             }
         } else {
-            SelectDpuReduceSequenceAlgo(opParam, topoInfo, selectAlgName);
-            return SelectorStatus::MATCH;
+            return SelectDpuReduceSequenceAlgo(opParam, topoInfo, selectAlgName, false);
         }
     }
     return SelectorStatus::NOT_MATCH;
+}
+
+SelectorStatus ReduceAutoSelector::SelectInlineDpuAlgo(
+    const TopoInfoWithNetLayerDetails* topoInfo, const OpParam& opParam,
+    const std::map<HcclCMDType, std::vector<HcclAlgoType>>& configAlgMap, std::string& selectAlgName) const
+{
+    (void)configAlgMap;
+    if (topoInfo->topoLevelNums <= 1) {
+        return SelectorStatus::NOT_MATCH;
+    }
+    return SelectDpuReduceSequenceAlgo(opParam, topoInfo, selectAlgName, true);
 }
 
 SelectorStatus ReduceAutoSelector::SelectNdaAlgo(

@@ -59,7 +59,7 @@ const char* GetDpuInlineReduceDecisionReason(DpuInlineReduceDecisionReason reaso
 
 DpuInlineReduceDecision DpuInlineReduceCustomCheck(const TopoInfoWithNetLayerDetails* topoInfo)
 {
-    if (!topoInfo->allDpuSupportInlineReduce) {
+    if (!IsHostDpuFeatureSupported(*topoInfo, HOSTDPU_FEATURE_BIT_INLINE_REDUCE)) {
         return {false, DpuInlineReduceDecisionReason::CAPABILITY_NOT_SUPPORTED};
     }
     if (!HcommIsSupportHcommWriteReduceWithNotifyOnThread()) {

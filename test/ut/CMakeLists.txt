@@ -98,7 +98,7 @@ add_subdirectory(all_reduce_aiv)
 # allreduce_aiv: AllReduce TwoShot 写语义 kernel 的 CPU 桩级覆盖。
 add_subdirectory(allreduce_aiv)
 add_subdirectory(comm_negotiation)
-add_subdirectory(hostdpu_inline_reduce)
+add_subdirectory(hostdpu_feature_negotiation)
 # ccu_fallback: CCU 协商降级策略层覆盖（协商基础设施失败降级 aicpu / 资源不足回退 / 缓存命中路径）
 add_subdirectory(ccu_fallback)
 add_subdirectory(reduce)

@@ -14,6 +14,7 @@
  * 语义见 neg_c_stub.h 注释。
  */
 #include "neg_c_stub.h"
+#include <algorithm>
 #include "comm_negotiation.h"
 
 namespace ut {
@@ -49,10 +50,16 @@ HcclResult NegotiateCommC(
                 return HCCL_E_PARA;
             }
             g_negStub.lastLocalCapability = *static_cast<const bool*>(sendBuf);
-            *static_cast<bool*>(recvBuf) = g_negStub.allRanksCapable;
+            // 与 AllReduce-MIN 协议一致：本端参与 MIN，ret = 其余 rank 全支持 && 本端支持
+            *static_cast<bool*>(recvBuf) = g_negStub.allRanksCapable && g_negStub.lastLocalCapability;
             return g_negStub.reduceMinRet;
         case NEGOTIATE_OP_ALL_GATHER: {
             g_negStub.gatherCnt++;
+            g_negStub.lastGatherPayload.clear();
+            if (sendBuf != nullptr && sendSize > 0) {
+                const auto* payload = static_cast<const uint8_t*>(sendBuf);
+                g_negStub.lastGatherPayload.assign(payload, payload + sendSize);
+            }
             if (g_negStub.gatherRet != HCCL_SUCCESS) {
                 return g_negStub.gatherRet;
             }
@@ -61,8 +68,13 @@ HcclResult NegotiateCommC(
             }
             // rank 数由收发尺寸推导（消费方 recvBufSize = rankSize * sendSize），与被测方零共享配置
             const uint64_t rankNums = recvSize / sendSize;
+            // gatherFillRanks：模拟实际参与协商的 rank 数不足接收槽数（参数/拓扑错误场景），
+            // 未回填槽位保持调用方缓冲原值；默认 -1 = 全填
+            const uint64_t fillNums = (g_negStub.gatherFillRanks < 0) ?
+                                          rankNums :
+                                          std::min(static_cast<uint64_t>(g_negStub.gatherFillRanks), rankNums);
             const auto* src = static_cast<const uint8_t*>(sendBuf);
-            for (uint64_t rank = 0; rank < rankNums; rank++) {
+            for (uint64_t rank = 0; rank < fillNums; rank++) {
                 auto* slot = static_cast<uint8_t*>(recvBuf) + rank * sendSize;
                 // 保真 AllGather 语义：每个 rank 槽位先复制本端载荷（全域同源基线）
                 for (uint64_t i = 0; i < sendSize; i++) {

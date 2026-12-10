@@ -63,9 +63,10 @@ inline constexpr std::array<DeterministicCase, 12> DETERMINISTIC_CASES
 void ResetSelectorState();
 void SetPrimitiveAvailable(bool available);
 // Inject the result of whole-domain capability negotiation independently of dlsym.
+// 只注入 inline reduce 两bit（PROXY_INLINEREDUCE/NDA_INLINE_REDUCE）
 inline void SetDomainCapability(TopoInfoWithNetLayerDetails& topo, bool supported)
 {
-    topo.allDpuSupportInlineReduce = supported;
+    topo.allDpuSupportFeatures = supported ? HOSTDPU_FEATURE_BIT_INLINE_REDUCE : 0;
 }
 void SetDeterministicLevel(DeterministicEnableLevel level);
 void SetEnvironmentDeterministicLevel(DeterministicEnableLevel level);

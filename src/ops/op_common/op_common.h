@@ -101,6 +101,15 @@ HcclResult HcclGetChannel(
 HcclResult HcclGetChannelImpl(
     const u32 level, HcclComm comm, const OpParam& param, std::vector<HcclChannelDesc>& channelRequest,
     const CommEngine commEngine, AlgResourceCtxSerializable* resCtxHost, MemRegInfo& memRegInfo);
+// 按NDA支持性、执行引擎与端点类型把各层建链请求分堆：DEVICE端点恒归device队列；HOST端点在
+// isSupportNda、算子属于NDA建链白名单且本次执行引擎为AICPU直投(COMM_ENGINE_AICPU_TS)时归device队列，
+// 否则归host队列（未协商/位图不含NDA/非白名单算子/engine=CPU一律host建链：PROXY inline与基线DPU由
+// DPU线程在宿主侧下发，必须是HostCpuRoceChannel）。
+// hostDpuFeatures的NDA位消费经GetNegotiatedHostDpuFeatures(comm回读协商终态缓存)在HcclGetChannel内完成。
+HcclResult SplitChannelsByNdaSupport(
+    const OpParam& param, const AlgResourceRequest& resRequest, const bool isSupportNda,
+    std::vector<std::vector<HcclChannelDesc>>& deviceChannelRequests,
+    std::vector<std::vector<HcclChannelDesc>>& hostChannelRequests);
 HcclResult RegGraphModeBuffers(
     HcclComm comm, const OpParam& param, char* inputBuffTag, char* outputBuffTag,
     std::vector<HcclMemHandle>& memHandles);

@@ -15,6 +15,7 @@
 #include "hccl_aiv_utils.h"
 #include "hccl_sym_win_dl.h"
 #include "hcomm_stub.h"
+#include "hostdpu_nda_stub.h"
 
 // op_common.cc 的对端对称 VA 取址引用，真实实现定义在 hccl_sym_win_dl.cc（本 UT 不链接）；
 // CCU 资源申请用例不走 AIV 对称路径，此处恒视为已登记并按 identity 填充，避免影响用例。
@@ -54,13 +55,18 @@ HcclResult ClearAivTagCb(HcclComm, HcclCommStatePhase, void*)
     return HCCL_E_NOT_SUPPORT;
 }
 
-// op_common.cc CheckNdaMainboardSupported 引用，定义在 adapter_acl.cc（本 UT 不链接），按取不到主板信息处理
+// op_common.cc CheckNdaMainboardSupported/CheckDayuMainboard 引用，真实实现定义在 adapter_acl.cc（本 UT 不链接）；
+// 默认按取不到主板信息处理（NOT_SUPPORT，主板判定按不支持），NDA 判定用例经 ut::g_ndaStub 注入主板 id
+// 走真实判定分支
 HcclResult hcalrtGetDeviceInfo(u32 deviceId, aclrtDevAttr devAttr, s64& val, bool quiet)
 {
     (void)deviceId;
     (void)devAttr;
-    (void)val;
     (void)quiet;
+    if (ut::g_ndaStub.mainBoardQueryOk) {
+        val = ut::g_ndaStub.mockMainBoardId;
+        return HCCL_SUCCESS;
+    }
     return HCCL_E_NOT_SUPPORT;
 }
 

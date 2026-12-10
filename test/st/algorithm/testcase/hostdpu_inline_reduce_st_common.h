@@ -132,16 +132,24 @@ public:
             EXPECT_EQ(model->contextManager_->DestroyCommEngineCtx(&context_), HCCL_SUCCESS);
         }
     }
+    // 协商终态缓存条目布局（与 hostdpu_feature_negotiation.cc 内 HostDpuFeatureCapCache 逐字段锁定）：
+    // {int8_t state; bool degradeReported; uint32_t features}，state：NEGOTIATION_DEGRADED = 0 / NEGOTIATED = 1
+    // （仅 NEGOTIATED 的位图有效）
+    struct CapCacheEntry {
+        int8_t state;
+        bool degradeReported; // 降级告警已上报标记（每 comm 仅上报一次）
+        uint32_t features;
+    };
+    static constexpr int8_t CAP_NEGOTIATED = 1;
     HcclResult Set(bool supported)
     {
         void* address = nullptr;
         CHK_RET(HcclEngineCtxCreate(
-            comm_, "hostdpu_inline_reduce_cap", CommEngine::COMM_ENGINE_CPU_TS, sizeof(int8_t), &address));
+            comm_, "hostdpu_feature_cap", CommEngine::COMM_ENGINE_CPU_TS, sizeof(CapCacheEntry), &address));
         CHK_PTR_NULL(address);
-        context_ = {HCCL_MEM_TYPE_HOST, address, sizeof(int8_t)};
-        // InlineReduceCap（与 hostdpu_inline_reduce.cc 枚举逐值锁定）：
-        // NEGOTIATION_DEGRADED = 0，SOME_RANK_UNSUPPORTED = 1，ALL_RANKS_SUPPORTED = 2
-        *static_cast<int8_t*>(address) = supported ? 2 : 1;
+        context_ = {HCCL_MEM_TYPE_HOST, address, sizeof(CapCacheEntry)};
+        *static_cast<CapCacheEntry*>(address)
+            = CapCacheEntry{CAP_NEGOTIATED, false, supported ? HOSTDPU_FEATURE_BIT_INLINE_REDUCE : 0};
         return HCCL_SUCCESS;
     }
 
@@ -204,7 +212,8 @@ HcclResult TopologyContext(HcclComm comm, HcclCMDType op, const FlowCase& test, 
         topology.DeSerialize(bytes);
         // Supply the aggregated capability through the topology consumed by both selectors.
         // Endpoint queries and real capability negotiation are outside these model STs.
-        topology.allDpuSupportInlineReduce = test.capability;
+        // 只注入 inline reduce 两bit（PROXY_INLINEREDUCE/NDA_INLINE_REDUCE）
+        topology.allDpuSupportFeatures = test.capability ? HOSTDPU_FEATURE_BIT_INLINE_REDUCE : 0;
         if (test.legacy) {
             // Keep real model ranks/channels/slices while reaching the legacy execution entry.
             topology.level0Topo = Level0Shape::CLOS;

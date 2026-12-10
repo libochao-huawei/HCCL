@@ -350,7 +350,8 @@ SelectorEngine::InitCostModel(HcclComm comm, TopoInfoWithNetLayerDetails* topoIn
     uint64_t flatSize = paramOffset + paramsBytes;
 
     void* ctxPtr = nullptr;
-    std::string costModelTag = MakeCostModelTag(param.opExecuteConfig, topoInfo->allDpuSupportInlineReduce);
+    std::string costModelTag = MakeCostModelTag(
+        param.opExecuteConfig, IsHostDpuFeatureSupported(*topoInfo, HOSTDPU_FEATURE_BIT_INLINE_REDUCE));
     CHK_RET(HcclEngineCtxCreate(comm, costModelTag.c_str(), CommEngine::COMM_ENGINE_CPU, flatSize, &ctxPtr));
 
     CostModel* storedCm = static_cast<CostModel*>(ctxPtr);
@@ -447,7 +448,8 @@ SelectorEngine::Run(HcclComm comm, OpParam& param, TopoInfoWithNetLayerDetails* 
     CostModel* cm = nullptr;
     void* ctxPtr = nullptr;
     uint64_t ctxSize = 0;
-    std::string costModelTag = MakeCostModelTag(param.opExecuteConfig, topoInfo->allDpuSupportInlineReduce);
+    std::string costModelTag = MakeCostModelTag(
+        param.opExecuteConfig, IsHostDpuFeatureSupported(*topoInfo, HOSTDPU_FEATURE_BIT_INLINE_REDUCE));
     if (HcclEngineCtxGet(comm, costModelTag.c_str(), CommEngine::COMM_ENGINE_CPU, &ctxPtr, &ctxSize) == HCCL_SUCCESS) {
         cm = static_cast<CostModel*>(ctxPtr);
         HCCL_INFO("[SelectorEngine] costModel found in comm ctx, count=%d.", cm->count);

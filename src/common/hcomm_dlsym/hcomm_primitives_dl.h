@@ -79,14 +79,16 @@ typedef struct {
     } transferInfo;
 } HcclHcommBatchTransferDesc;
 
-/* HcommEndpointCheckFeature 的 featureType 取值。
- * 与 HCOMM 仓 include/hcomm_res_defs.h 的 HcommEndpointFeatureType 逐值锁定对齐（跨仓协议，勿单侧改动）；
- * HCOMM 侧该枚举为 C enum（ABI 上 4 字节 int），此处以同值枚举独立声明，经 dlsym 符号跨仓传递。
- * 注: HCOMM 侧对应成员名为 HCOMM_ENDPOINT_FEATURE_INLINE_REDUCE（无DPU_前缀），成员名可不同, 数值必须一致 */
-enum HcclHcommFeatureId {
-    HCCL_HCOMM_FEATURE_INVALID = -1,
-    HCCL_HCOMM_FEATURE_NDA = 0,               /* NPU Direct RDMA Async 特性 */
-    HCCL_HCOMM_FEATURE_DPU_INLINE_REDUCE = 1, /* 本端 hostDPU 是否支持 inline reduce（传输带规约语义） */
+/* hostDPU 特性 ID：数值即 HcommEndpointCheckFeature 的 featureType，同时是 hostDPU 特性位图的
+ * bit 序号（alg_param.h HOSTDPU_FEATURE_BIT_*），只增不改、不复用。
+ * 取值与 HCOMM 侧 HcommEndpointFeatureType 对齐：0=NDA、1=PROXY inline-reduce（HCOMM 以
+ * INLINE_REDUCE 别名同值兼容）、2=NDA inline-reduce、3=PROXY。*/
+enum HostDpuFeatureId : int32_t {
+    HOSTDPU_FEATURE_ID_NDA = 0,                /* NPU Direct RDMA Async 特性 */
+    HOSTDPU_FEATURE_ID_PROXY_INLINEREDUCE = 1, /* Host proxy 路径 Inline-Reduce（HCOMM INLINE_REDUCE 别名同值） */
+    HOSTDPU_FEATURE_ID_NDA_INLINE_REDUCE = 2, /* Host 网卡 NDA Inline-Reduce 特性 */
+    HOSTDPU_FEATURE_ID_PROXY = 3,             /* Proxy 特性 */
+    HOSTDPU_FEATURE_ID_MAX                    /* 遍历上界哨兵，不作为特性位图 bit */
 };
 
 #ifdef __cplusplus
@@ -152,13 +154,12 @@ DECL_WEAK_FUNC(
     bool* value);
 DECL_SUPPORT_FLAG(HcommEndpointCheckFeature);
 
-/* DPU inline reduce 复合支持判定：能力查询符号 + write-reduce 传输符号，任一缺失按不支持处理
- * （HcommIsSupportCcuV2 复合判定先例） */
-bool IsHcommDpuInlineReduceSupported();
-/* 本端 hostDPU inline reduce 能力查询（本端语义，无跨rank交换）：
- * 按HCOMM真实签名以本端host侧EndpointDesc查询；符号缺失/查询失败一律按不支持降级、禁止上抛；
+/* 本端 hostDPU 底层特性查询（本端语义，无跨rank交换）：按HCOMM真实签名以本端host侧EndpointDesc逐特性查询，
+ * queryBits 内每个有效bit（bit序号=HostDpuFeatureId枚举值）对应一次 HcommEndpointCheckFeature 调用，
+ * 结果按bit写入 *featureBitmap（bit=1 本端支持）；符号缺失/查询失败一律按不支持降级（对应bit清零）、禁止上抛；
+ * inline-reduce 特性为复合判定：能力查询符号 + write-reduce 传输符号任一缺失按不支持处理。
  * 全域聚合由 HCCL 公共协商机制完成 */
-HcclResult HcclCheckDpuInlineReduceLocal(const EndpointDesc& hostDpuEndpoint, bool* supported);
+HcclResult HcclCheckDpuFeatureLocal(const EndpointDesc& hostDpuEndpoint, uint32_t queryBits, uint32_t* featureBitmap);
 #endif
 
 DECL_WEAK_FUNC(

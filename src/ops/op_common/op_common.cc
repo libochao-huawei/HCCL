@@ -52,7 +52,7 @@
 #include "comm_negotiation.h" // NEGOTIATION_COMM_SUFFIX唯一来源收敛于协商模块（生成方/识别方同源）
 #include "ccu_fallback.h"
 #include "ccu_fallback_c.h"
-#include "hostdpu_inline_reduce.h"
+#include "hostdpu_feature_negotiation.h"
 #include "stuck_detect_counter_helper.h"
 #include "ccu_stuck_counter_emit.h"
 #include "aicpu_timeout.h"
@@ -241,11 +241,12 @@ Selector(HcclComm comm, OpParam& param, std::unique_ptr<TopoInfoWithNetLayerDeta
     HCCL_ALGO_PLUGIN_SELECTOR_FAST_PATH(comm, param, topoInfo.get(), algName);
 #endif
 
-    // 【独立协商阶段】hostDPU inline reduce 全域能力聚合（topoInfo计算后、路由前，
-    // per-comm一次性）：设置topoInfo->allDpuSupportInlineReduce，cost model构建期/legacy分支可读。
-    // opType/捕获态门控统一在协商入口实施（见hostdpu_inline_reduce.h）：P2P算子（子集调用语义）
-    // 与图模式录制态不参与全rank集合协商，防分叉放大为全域挂死
-    CHK_RET(NegotiateHostDpuInlineReduceCapability(comm, param.opType, param.stream, topoInfo.get()));
+    // 【独立协商阶段】hostDPU 底层特性全域聚合（topoInfo计算后、路由前，per-comm一次性）：
+    // 设置topoInfo->allDpuSupportFeatures 特性位图（NDA/inline reduce等，按bit区分），
+    // cost
+    // model构建期/legacy分支/建链路径可读。opType/捕获态门控统一在协商入口实施（见hostdpu_feature_negotiation.h）：
+    // P2P算子（子集调用语义）不参与全rank集合协商，防分叉放大为全域挂死
+    CHK_RET(NegotiateHostDpuFeatures(comm, param.opType, param.stream, topoInfo.get()));
     // host DPU 场景、NDA 机型且支持 NDA 时，走 collAlgSelector 分支，由 AutoSelectorBase::Select 的 NDA 分支选择
     // NDA 算法
     bool hostDPUOnly = false;
@@ -2750,36 +2751,23 @@ static HcclResult CheckDayuMainboard(bool& isDayu)
     return HCCL_SUCCESS;
 }
 
-HcclResult HcclGetChannel(
-    HcclComm comm, const OpParam& param, AlgResourceRequest& resRequest, AlgResourceCtxSerializable* resCtxHost)
+HcclResult SplitChannelsByNdaSupport(
+    const OpParam& param, const AlgResourceRequest& resRequest, const bool isSupportNda,
+    std::vector<std::vector<HcclChannelDesc>>& deviceChannelRequests,
+    std::vector<std::vector<HcclChannelDesc>>& hostChannelRequests)
 {
-    MemRegInfo memRegInfo;
-    if (param.opMode == OpMode::OFFLOAD) {
-        HCCL_INFO("[HcclGetChannelImpl] start to RegGraphModeBuffers");
-        CHK_RET(
-            RegGraphModeBuffers(comm, param, memRegInfo.inputBuffTag, memRegInfo.outputBuffTag, memRegInfo.memHandles));
-    }
-    resCtxHost->channels.resize(resRequest.channels.size());
-    bool isNdaBoard = false;
-    CHK_RET(CheckNdaMainboardSupported(isNdaBoard));
+    // "NDA 可用"只回答能否让 AICPU 直投，不回答本次是否让 AICPU 直投，后者由 param.engine 决定。
+    const bool isAicpuDirectExec = (param.engine == CommEngine::COMM_ENGINE_AICPU_TS);
+    deviceChannelRequests.resize(resRequest.channels.size());
+    hostChannelRequests.resize(resRequest.channels.size());
     for (u32 level = 0; level < resRequest.channels.size(); level++) {
         // 获取子通信域的建链请求
-        std::vector<HcclChannelDesc>& levelNChannelRequest = resRequest.channels[level];
-        std::vector<HcclChannelDesc> deviceChannelRequest;
-        std::vector<HcclChannelDesc> hostChannelRequest;
+        const std::vector<HcclChannelDesc>& levelNChannelRequest = resRequest.channels[level];
         for (auto& channelRequest : levelNChannelRequest) {
             if (channelRequest.localEndpoint.loc.locType == ENDPOINT_LOC_TYPE_DEVICE) {
-                deviceChannelRequest.emplace_back(channelRequest);
+                deviceChannelRequests[level].emplace_back(channelRequest);
             } else if (channelRequest.localEndpoint.loc.locType == ENDPOINT_LOC_TYPE_HOST) {
-                bool isSupportNda = false;
-#if CANN_VERSION_NUM >= CANN_VERSION(9, 1, 0)
-                if (isNdaBoard && HcommIsSupportHcommEndpointCheckFeature()) {
-                    CHK_RET(static_cast<HcclResult>(HcommEndpointCheckFeature(
-                        HcommEndpointFeatureType::HCOMM_ENDPOINT_FEATURE_NDA, &channelRequest.localEndpoint,
-                        &isSupportNda)));
-                }
-#endif
-                // NDA 建链仅支持白名单算子，其余算子走 host 建链
+                // NDA 建链仅支持白名单算子，且要求本次执行引擎为 AICPU 直投；其余一律 host 建链
                 bool isNdaSupportedOp
                     = (param.opType == HcclCMDType::HCCL_CMD_ALLGATHER
                        || param.opType == HcclCMDType::HCCL_CMD_ALLREDUCE
@@ -2792,18 +2780,99 @@ HcclResult HcclGetChannel(
                        || param.opType == HcclCMDType::HCCL_CMD_ALLTOALLV
                        || param.opType == HcclCMDType::HCCL_CMD_ALLTOALLVC
                        || param.opType == HcclCMDType::HCCL_CMD_BATCH_SEND_RECV);
-                if (isSupportNda && isNdaBoard && isNdaSupportedOp) {
-                    deviceChannelRequest.emplace_back(channelRequest);
+                if (isSupportNda && isNdaSupportedOp && isAicpuDirectExec) {
+                    deviceChannelRequests[level].emplace_back(channelRequest);
                 } else {
-                    hostChannelRequest.emplace_back(channelRequest);
+                    hostChannelRequests[level].emplace_back(channelRequest);
                 }
             }
         }
-        // device建链
+    }
+    return HCCL_SUCCESS;
+}
+
+// 建链前准备：解析 NDA 可用性（主板白名单 + per-comm 协商位图），按执行引擎把各层请求分为
+// device/host 两堆，并校验 engine=CPU 时 host 端点不能落入空 host 队列（错配会在 DPU 侧等满超时）。
+static HcclResult PrepareChannelRequests(
+    HcclComm comm, const OpParam& param, const AlgResourceRequest& resRequest,
+    std::vector<std::vector<HcclChannelDesc>>& deviceChannelRequests,
+    std::vector<std::vector<HcclChannelDesc>>& hostChannelRequests)
+{
+    bool isNdaBoard = false;
+    CHK_RET(CheckNdaMainboardSupported(isNdaBoard));
+    uint32_t hostDpuFeatures = 0;
+    (void)GetNegotiatedHostDpuFeatures(comm, &hostDpuFeatures, IsHostDpuP2POpType(param.opType));
+    const bool isSupportNda = isNdaBoard && (hostDpuFeatures & HOSTDPU_FEATURE_BIT_NDA) != 0;
+
+    CHK_RET(SplitChannelsByNdaSupport(param, resRequest, isSupportNda, deviceChannelRequests, hostChannelRequests));
+
+    // 归堆结果汇总：按 level 统计 device/host channel 数，供现场排查"NDA 还是 host 建链"争议点
+    auto formatLevelCounts = [](const std::vector<std::vector<HcclChannelDesc>>& perLevel) {
+        std::string s = "[";
+        for (size_t level = 0; level < perLevel.size(); ++level) {
+            if (level > 0) {
+                s += ",";
+            }
+            s += std::to_string(level) + ":" + std::to_string(perLevel[level].size());
+        }
+        s += "]";
+        return s;
+    };
+    HCCL_INFO(
+        "[HcclGetChannel] isNdaBoard[%d] hostDpuFeatures[%s] isSupportNda[%d] opType[%d] "
+        "deviceLevels[%s] hostLevels[%s].",
+        static_cast<int>(isNdaBoard), ops_hccl::FormatHostDpuFeatureBits(hostDpuFeatures).c_str(),
+        static_cast<int>(isSupportNda), static_cast<int>(param.opType),
+        formatLevelCounts(deviceChannelRequests).c_str(), formatLevelCounts(hostChannelRequests).c_str());
+
+    // 不变量：engine=CPU（DPU 线程/宿主侧下发）时，HOST 端点必须建成 HostCpuRoceChannel。
+    // 若 host 队列为空而实际存在 HOST 端点，说明分堆与执行引擎错配（如 NDA 位误报时把 host 端点
+    // 建成 AICPU_TS 设备通道，该通道类无 NotifyRecord/WriteReduce 数据面），在建链前快速失败，
+    // 避免拖到 DPU 侧 HCCL_E_NOT_SUPPORT 后等待 HCCL_EXEC_TIMEOUT（默认1836s）
+    if (param.engine == CommEngine::COMM_ENGINE_CPU) {
+        u32 hostEndpointNum = 0;
+        u32 totalHostChannels = 0;
+        for (const auto& levelRequests : resRequest.channels) {
+            for (const auto& channelRequest : levelRequests) {
+                if (channelRequest.localEndpoint.loc.locType == ENDPOINT_LOC_TYPE_HOST) {
+                    ++hostEndpointNum;
+                }
+            }
+        }
+        for (const auto& perLevel : hostChannelRequests) {
+            totalHostChannels += static_cast<u32>(perLevel.size());
+        }
+        CHK_PRT_RET(
+            hostEndpointNum > 0 && totalHostChannels == 0,
+            HCCL_ERROR(
+                "[HcclGetChannel] engine[CPU] requires host channels, but hostLevels is empty. "
+                "ndaLocType split mismatch, opType[%d], isSupportNda[%d], hostEndpointNum[%u].",
+                static_cast<int>(param.opType), static_cast<int>(isSupportNda), hostEndpointNum),
+            HCCL_E_INTERNAL);
+    }
+    return HCCL_SUCCESS;
+}
+
+HcclResult HcclGetChannel(
+    HcclComm comm, const OpParam& param, AlgResourceRequest& resRequest, AlgResourceCtxSerializable* resCtxHost)
+{
+    MemRegInfo memRegInfo;
+    if (param.opMode == OpMode::OFFLOAD) {
+        HCCL_INFO("[HcclGetChannelImpl] start to RegGraphModeBuffers");
         CHK_RET(
-            HcclGetChannelImpl(level, comm, param, deviceChannelRequest, COMM_ENGINE_AICPU_TS, resCtxHost, memRegInfo));
+            RegGraphModeBuffers(comm, param, memRegInfo.inputBuffTag, memRegInfo.outputBuffTag, memRegInfo.memHandles));
+    }
+    resCtxHost->channels.resize(resRequest.channels.size());
+    std::vector<std::vector<HcclChannelDesc>> deviceChannelRequests;
+    std::vector<std::vector<HcclChannelDesc>> hostChannelRequests;
+    CHK_RET(PrepareChannelRequests(comm, param, resRequest, deviceChannelRequests, hostChannelRequests));
+    for (u32 level = 0; level < resRequest.channels.size(); level++) {
+        // device建链
+        CHK_RET(HcclGetChannelImpl(
+            level, comm, param, deviceChannelRequests[level], COMM_ENGINE_AICPU_TS, resCtxHost, memRegInfo));
         // host建链
-        CHK_RET(HcclGetChannelImpl(level, comm, param, hostChannelRequest, COMM_ENGINE_CPU, resCtxHost, memRegInfo));
+        CHK_RET(HcclGetChannelImpl(
+            level, comm, param, hostChannelRequests[level], COMM_ENGINE_CPU, resCtxHost, memRegInfo));
     }
     return HCCL_SUCCESS;
 }
@@ -5337,6 +5406,7 @@ HcclResult CheckHostDPUOnly(const HcclComm comm, const TopoInfoWithNetLayerDetai
 
 HcclResult CheckSupportNda(const HcclComm comm, const TopoInfoWithNetLayerDetails* topoInfo, bool& isSupportNda)
 {
+    (void)comm;
     isSupportNda = false;
     HCCL_INFO("Start CheckSupportNda");
 
@@ -5352,67 +5422,14 @@ HcclResult CheckSupportNda(const HcclComm comm, const TopoInfoWithNetLayerDetail
         return HCCL_SUCCESS;
     }
 
-    uint32_t* netLayers = nullptr;
-    uint32_t netLayerNum = 0;
-    CHK_RET(HcclRankGraphGetLayers(comm, &netLayers, &netLayerNum));
-    if ((netLayers == nullptr) || (netLayerNum == 0)) {
-        HCCL_WARNING("HcclRankGraphGetLayers fail");
-        return HCCL_E_INTERNAL;
-    }
-
-    for (uint32_t layerIdx = 0; layerIdx < netLayerNum; layerIdx++) {
-        uint32_t netLayer = netLayers[layerIdx];
-        if (netLayer < (topoInfo->topoLevelNums - 1)) {
-            HCCL_INFO("Skip checking layer[%u], topoLevelNums is [%u]", netLayer, topoInfo->topoLevelNums);
-            continue;
-        }
-        uint32_t* topoInsts = nullptr;
-        uint32_t topoInsNum = 0;
-        CHK_RET(HcclRankGraphGetTopoInstsByLayer(comm, netLayer, &topoInsts, &topoInsNum));
-        if ((topoInsts == nullptr) || (topoInsNum == 0)) {
-            HCCL_WARNING("HcclRankGraphGetTopoInstsByLayer fail, netLayer[%u]", netLayer);
-            return HCCL_E_INTERNAL;
-        }
-        for (uint32_t topoInsIdx = 0; topoInsIdx < topoInsNum; topoInsIdx++) {
-            uint32_t topoInstId = topoInsts[topoInsIdx];
-            CommTopo topoType;
-            CHK_RET(HcclRankGraphGetTopoType(comm, netLayer, topoInstId, &topoType));
-            if (topoType != COMM_TOPO_CLOS) {
-                continue;
-            }
-            uint32_t* ranks = nullptr;
-            uint32_t rankNum = 0;
-            CHK_RET(HcclRankGraphGetRanksByTopoInst(comm, netLayer, topoInstId, &ranks, &rankNum));
-            if (rankNum != topoInfo->userRankSize) {
-                continue;
-            }
-            uint32_t endPointNums = 0;
-            CHK_RET(HcclRankGraphGetEndpointNum(comm, netLayer, topoInstId, &endPointNums));
-            std::vector<EndpointDesc> endPointDescs(endPointNums);
-            CHK_RET(HcclRankGraphGetEndpointDesc(comm, netLayer, topoInstId, &endPointNums, endPointDescs.data()));
-            for (uint32_t endPointIdx = 0; endPointIdx < endPointNums; endPointIdx++) {
-                if (endPointDescs[endPointIdx].loc.locType == ENDPOINT_LOC_TYPE_HOST) {
-                    bool supportNda = false;
-                    // 9.1.0 以下版本或当前 HCOMM 无 NDA 特性查询接口，按不支持处理，回落 DPU
-#if CANN_VERSION_NUM >= CANN_VERSION(9, 1, 0)
-                    if (HcommIsSupportHcommEndpointCheckFeature()) {
-                        CHK_RET(static_cast<HcclResult>(HcommEndpointCheckFeature(
-                            HcommEndpointFeatureType::HCOMM_ENDPOINT_FEATURE_NDA, &endPointDescs[endPointIdx],
-                            &supportNda)));
-                    }
-#endif
-                    if (supportNda) {
-                        HCCL_INFO(
-                            "Support NDA in netLayer[%u] topoInstId[%u] endPointIdx[%u]", netLayer, topoInstId,
-                            endPointIdx);
-                        isSupportNda = true;
-                        return HCCL_SUCCESS;
-                    }
-                }
-            }
-        }
-    }
-    HCCL_INFO("Not support NDA after checking all endpoints in last level");
+    // NDA 特性由 hostDPU 特性协商阶段（NegotiateHostDpuFeatures）单次 AllGather 收集各rank本端位图后
+    // 本地逐bit与（=逐bit全域AND）聚合为 topoInfo 位图
+    // （本端以host侧代表端点调用一次 HcommEndpointCheckFeature(ALL)
+    // 获取位图并纳入协商输入；未协商/全域任一rank本端不支持即bit=0），此处按bit读取；
+    // NDA 建链（HcclGetChannel）经 GetNegotiatedHostDpuFeatures 读同一缓存
+    isSupportNda = IsHostDpuFeatureSupported(*topoInfo, HOSTDPU_FEATURE_BIT_NDA);
+    HCCL_INFO(
+        "CheckSupportNda result[%d], allDpuSupportFeatures[0x%x].", isSupportNda, topoInfo->allDpuSupportFeatures);
     return HCCL_SUCCESS;
 }
 
