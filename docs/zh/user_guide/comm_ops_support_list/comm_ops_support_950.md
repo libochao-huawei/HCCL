@@ -119,7 +119,7 @@
 </td>
 <td><p>√</p>
 </td>
-<td><p>×</p>
+<td><p>√</p>
 </td>
 </tr>
 <tr><td><p>图模式Ascend IR</p>
@@ -132,7 +132,7 @@
 </td>
 <td><p>√</p>
 </td>
-<td><p>×</p>
+<td><p>√</p>
 </td>
 </tr>
 <tr><td><p>图捕获模式aclgraph</p>
@@ -145,7 +145,7 @@
 </td>
 <td><p>√</p>
 </td>
-<td><p>×</p>
+<td><p>√</p>
 </td>
 </tr>
 <tr><td rowspan="3"><p>Reduce</p>
@@ -324,7 +324,7 @@
 </td>
 <td><p>√</p>
 </td>
-<td><p>×</p>
+<td><p>√</p>
 </td>
 </tr>
 <tr><td><p>图模式Ascend IR</p>
@@ -337,7 +337,7 @@
 </td>
 <td><p>√</p>
 </td>
-<td><p>×</p>
+<td><p>√</p>
 </td>
 </tr>
 <tr><td><p>图捕获模式aclgraph</p>
@@ -350,7 +350,7 @@
 </td>
 <td><p>√</p>
 </td>
-<td><p>×</p>
+<td><p>√</p>
 </td>
 </tr>
 <tr><td rowspan="3"><p>AlltoAll</p>
