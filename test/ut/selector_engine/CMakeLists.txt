@@ -96,7 +96,8 @@ endmacro()
 
 # SelectorEngine 回退语义 UT: 真实编译 selector_engine.cc/auto_selector_base.cc,
 # costModel/costTable/tuner/HCOMM ctx 依赖由本目录桩提供, 不依赖硬件。
-# 另编入 AllReduce/Reduce/ReduceScatter 三个算子 selector, 覆盖 IsDataTypeOrReduceTypeSpecial
+# 另编入 AllGather/AllReduce/Reduce/ReduceScatter 四个算子 selector: AllGather 覆盖
+# 纯 CLOS NDA 选路用例, AllReduce/Reduce/ReduceScatter 覆盖 IsDataTypeOrReduceTypeSpecial
 # 的 pipeline 选路守护(见 selector_dpu_guard_test.cc)。
 # ReduceAutoSelector 门禁口径 UT(Issue #1030): INT8+SUM 拦截回退 AICPU 回归锁
 set(ut_src_list
@@ -108,6 +109,7 @@ set(ut_src_list
     ${_repo_root}/src/ops/op_common/selector/selector_engine.cc
     ${_repo_root}/src/ops/op_common/selector/auto_selector_base.cc
     ${_repo_root}/src/ops/op_common/selector/selector_registry.cc
+    ${_repo_root}/src/ops/all_gather/selector/all_gather_auto_selector.cc
     ${_repo_root}/src/ops/all_reduce/selector/all_reduce_auto_selector.cc
     ${_repo_root}/src/ops/reduce/selector/reduce_auto_selector.cc
     ${_repo_root}/src/ops/reduce_scatter/selector/reduce_scatter_auto_selector.cc

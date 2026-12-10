@@ -32,6 +32,10 @@ constexpr u32 OMNI_UBX_AG_DATA_SIZE = 16 * 1024 * 1024;
 constexpr u64 AG_CCU_UBX_SOLE_BASE_DATA_SIZE = 64ULL * 1024 * 1024 * 1024;
 constexpr u64 AG_AICPU_UBX_PIPELINE_BASE_DATA_SIZE = 64ULL * 1024;
 constexpr u64 AG_NDA_PIPELINE_MIN_DATA_SIZE = 4 * 1024 * 1024;
+constexpr u32 AG_NDA_MESH_8P_RANK_SIZE = 8;
+constexpr u64 AG_NDA_MESH_8P_MIN_TOTAL_DATA_SIZE = 8 * 1024 * 1024;
+constexpr u32 AG_NDA_MESH_16P_RANK_SIZE = 16;
+constexpr u64 AG_NDA_MESH_16P_MIN_TOTAL_DATA_SIZE = 32 * 1024 * 1024;
 constexpr u32 DEVICE_NUM_PER_MODULE_8 = 8;
 constexpr u32 AG_CCU_MAX_RANK_SIZE = 64;
 constexpr u32 AG_CCU_RANK_SIZE = 32;
@@ -570,6 +574,18 @@ SelectorStatus AllGatherAutoSelector::SelectNdaAlgo(
                     selectAlgName.c_str(), AG_NDA_PIPELINE_MIN_DATA_SIZE);
                 return SelectorStatus::MATCH;
             }
+        } else if (topoInfo->level0Topo == Level0Shape::CLOS) {
+            const u64 totalDataSize = dataSize * topoInfo->userRankSize;
+            const bool useMeshNhrNda = (topoInfo->userRankSize == AG_NDA_MESH_8P_RANK_SIZE
+                                        && totalDataSize >= AG_NDA_MESH_8P_MIN_TOTAL_DATA_SIZE)
+                                       || (topoInfo->userRankSize == AG_NDA_MESH_16P_RANK_SIZE
+                                           && totalDataSize >= AG_NDA_MESH_16P_MIN_TOTAL_DATA_SIZE);
+            selectAlgName = useMeshNhrNda ? "DpuAllGatherSequenceMeshNHRNDA" : "DpuAllGatherSequenceNHRNHRNDA";
+            HCCL_INFO(
+                "[AllGatherAutoSelector][%s] Algo match [%s], branch[level0-clos], userRankSize[%u], "
+                "dataSize[%llu], totalDataSize[%llu]",
+                __func__, selectAlgName.c_str(), topoInfo->userRankSize, dataSize, totalDataSize);
+            return SelectorStatus::MATCH;
         } else {
             selectAlgName = "DpuAllGatherSequenceMeshNHRNDA";
             HCCL_INFO(

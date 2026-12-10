@@ -58,6 +58,8 @@ constexpr u64 AR_AIV_BOARD_SIZE = 8;
 constexpr u32 DEVICE_NUM_PER_MODULE_8 = 8;
 constexpr u64 AR_2P_DETOUR_DATA_SIZE = 8 * 1024 * 1024;
 constexpr u32 AR_MORE_64P_SEQ_MAX_DATA_SIZE = 32 * 1024 * 1024;
+constexpr u32 AR_NDA_NHR_MESH_MAX_RANK_SIZE = 16;
+constexpr u64 AR_NDA_NHR_MESH_MAX_DATA_SIZE = 8 * 1024 * 1024;
 constexpr u32 AR_CCU_MAX_RANK_SIZE = 64;
 constexpr u64 AR_CCU_SEQ_MAX_DATA_SIZE = 64 * 1024 * 1024;
 constexpr u64 AR_DPU_CLOS_SMALL_DATA_SIZE = 32 * 1024 * 1024;
@@ -796,6 +798,15 @@ SelectorStatus AllReduceAutoSelector::SelectNdaAlgo(
                     AR_NDA_PIPELINE_MIN_DATA_SIZE);
                 return SelectorStatus::MATCH;
             }
+        } else if (topoInfo->level0Topo == Level0Shape::CLOS) {
+            const bool useMeshNhrNda
+                = (topoInfo->userRankSize <= AR_NDA_NHR_MESH_MAX_RANK_SIZE && dataSize <= AR_NDA_NHR_MESH_MAX_DATA_SIZE)
+                  || IsDataTypeOrReduceTypeSpecial(opParam);
+            selectAlgName = useMeshNhrNda ? "DpuAllReduceSequenceMeshNHRNDA" : "DpuAllReduceSequenceNHRNHRNDA";
+            HCCL_INFO(
+                "[AllReduceAutoSelector] Using algo %s, branch[level0-clos], userRankSize[%u], dataSize[%llu]",
+                selectAlgName.c_str(), topoInfo->userRankSize, dataSize);
+            return SelectorStatus::MATCH;
         } else {
             selectAlgName = "DpuAllReduceSequenceMeshNHRNDA";
             HCCL_INFO("[AllReduceAutoSelector] Using algo DpuAllReduceSequenceMeshNHRNDA, branch[other-level0topo]");

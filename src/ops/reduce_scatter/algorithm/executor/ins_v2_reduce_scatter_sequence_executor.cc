@@ -513,4 +513,13 @@ REGISTER_ALG_ATTRS(
         return true;
     };
     op.isSupportProd = false; op.unsupportedDataTypes = UNSUPPORTED_64BIT;);
+
+// CLOS 两级 NDA：L0 走 NHR，L1 走 hostdpu Mesh NDA。
+REGISTER_EXECUTOR_BY_TWO_TEMPS(
+    HcclCMDType::HCCL_CMD_REDUCE_SCATTER, DpuReduceScatterSequenceNHRMeshNDA, InsV2ReduceScatterSequenceExecutor,
+    TopoMatchTwoLevel, InsTempReduceScatterNHR, InsTempReduceScatterMesh1DNDA);
+REGISTER_ALG_ATTRS(DpuReduceScatterSequenceNHRMeshNDA, topo.supportLevel0Topos = LEVEL0_TOPO_CLOS;
+                   topo.minTopoLevelNum = TOPO_LEVEL_NUM_2; topo.maxTopoLevelNum = TOPO_LEVEL_NUM_3;
+                   topo.isHostDpuOnly = true; topo.isSupportLevel1Nhr = true; topo.isSupportLevel0PcieMix = false;
+                   op.isSupportProd = false; op.unsupportedDataTypes = UNSUPPORTED_64BIT;);
 } // namespace ops_hccl

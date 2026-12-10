@@ -14,8 +14,10 @@
 #include "ins_temp_reduce_scatter_nhr.h"
 #include "ins_temp_reduce_scatter_nhr_dpu.h"
 #include "ins_temp_reduce_scatter_mesh_1D_dpu_inter.h"
+#include "ins_temp_reduce_scatter_mesh_1D_nda_inter.h"
 #include "ins_temp_all_gather_nhr.h"
 #include "ins_temp_all_gather_nhr_dpu_inter.h"
+#include "ins_temp_all_gather_nhr_nda_inter.h"
 #include "alg_attrs_registry.h"
 #include "auto_selector_base.h"
 #include "dpu_inline_reduce_selector.h"
@@ -618,6 +620,22 @@ REGISTER_ALG_ATTRS(
             return true;
         }
         return topo->Level1Nhr;
+    };
+    op.isSupportProd = false; op.unsupportedDataTypes = UNSUPPORTED_64BIT;);
+
+// 纯CLOS组网 NDA 场景：框内 NHR，框间走 NDA 传输
+REGISTER_EXECUTOR_BY_FOUR_TEMPS(
+    HcclCMDType::HCCL_CMD_ALLREDUCE, DpuAllReduceSequenceNHRNHRNDA, InsV2AllReduceSequenceExecutorClos,
+    TopoMatchTwoLevel,
+    InsTempReduceScatterNHR,            // T0=RSL0: 框内 Clos NHR ReduceScatter
+    InsTempReduceScatterMesh1dNdaInter, // T1=RSL2: 框间 NDA ReduceScatter
+    InsTempAllGatherNhrNdaInter,        // T2=AGL2: 框间 NDA AllGather
+    InsTempAllGatherNHR);               // T3=AGL0: 框内 Clos NHR AllGather
+REGISTER_ALG_ATTRS(
+    DpuAllReduceSequenceNHRNHRNDA, topo.supportLevel0Topos = LEVEL0_TOPO_CLOS; topo.minTopoLevelNum = TOPO_LEVEL_NUM_2;
+    topo.maxTopoLevelNum = TOPO_LEVEL_NUM_3; topo.isHostDpuOnly = true; topo.isSupportLevel1Nhr = true;
+    topo.isSupportLevel0PcieMix = false; topo.topoPrecondCheck = [](const TopoInfoWithNetLayerDetails* topo) -> bool {
+        return !topo->level0PcieMix;
     };
     op.isSupportProd = false; op.unsupportedDataTypes = UNSUPPORTED_64BIT;);
 
