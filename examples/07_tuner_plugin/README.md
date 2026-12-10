@@ -88,7 +88,7 @@ python3 perf_test.py --op-types allreduce,allgather --engines aicpu,ccusched --n
 | `--op-types` | 是 | — | 采集的算子，逗号分隔，支持 `all`；支持值见下方[支持的 op_type](#支持的-op_type) |
 | `--np-total` | 是 | — | 总 rank 数，即 `mpirun -n` 的值 |
 | `--npus` | 否 | 自动推导 | 每台服务器的 NPU 数，透传给 hccl_test `-p`。缺省自动推导：`np-total ÷ 服务器行数`（hostfile 非注释行数），如 `--np-total 16` + 2 行 hostfile → 每机 8；单机即 `np-total`；除不尽时启动报错，需显式指定 |
-| `--hostfile` | 否 | 不传则单机（servers=1） | 多机 hostfile 文件，单机不用传。MPICH 语法：每行写一条 `IP:每机NPU数`（如 `10.10.130.22:8`）或纯 `IP`，`#` 开头的注释行和空行忽略；两种格式不可混用。Open MPI 语法：每行 `IP slots=每机NPU数`（如 `10.10.130.22 slots=8`） |
+| `--hostfile` | 否 | 不传则单机（servers=1） | 多机 hostfile 文件，须为不带BOM的UTF-8编码。不传该参数时按单机运行（servers=1）；显式传空字符串，或文件仅含空行和注释时启动报错。MPICH 语法：每行写一条 `IP:每机NPU数`（如 `10.10.130.22:8`）或纯 `IP`，`#` 开头的注释行和空行忽略；两种格式不可混用。Open MPI 语法：每行 `IP slots=每机NPU数`（如 `10.10.130.22 slots=8`） |
 | `--minbytes` / `--maxbytes` | 否 | 不传则不限定区间 | 数据量区间，对应 `-b` / `-e`；两者必须同时给。单位：纯数字按字节，`K`/`M`/`G` 后缀按 1024 进制（1K=1024B，1M=1024K），支持小数（如 `1.5K`） |
 | `--stepbytes` | 否 | 不传则 hccl_test 默认序列 | 线性步进（字节），正整数，对应 `-i`，与 `--stepfactor` 互斥；显式区间最多 100000 个档位；两者都不传时由 hccl_test 按默认序列扫点 |
 | `--stepfactor` | 否 | 不传则 hccl_test 默认序列 | 等比步进因子，对应 `-f`，须为大于 1 的有限浮点数（典型值 2，即 1K→2K→4K…）；与 `--stepbytes` 互斥；显式区间最多 100000 个档位 |

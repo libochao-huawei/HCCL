@@ -271,18 +271,28 @@ def count_hostfile_lines(hostfile):
 
     同时校验均质组网：各行可识别的 NPU 数（MPICH 的 IP:N / OpenMPI 的 slots=N）
     互不一致时启动即报错——异构组网会静默推导出错误 -p，产出整批无效数据。
+    含 UTF-8 BOM 的文件抛出 ValueError，避免原文件被 MPI 错误解析。
+    非 UTF-8 文件抛出带路径的 OSError，由 main 归入 hostfile read error。
     """
     servers = 0
     counts = []
-    with open(hostfile, "r", encoding="utf-8") as handle:
-        for line in handle:
-            line = line.strip()
-            if not line or line.startswith("#"):
-                continue
-            servers += 1
-            npus = _hostfile_npus_of(line)
-            if npus is not None:
-                counts.append((servers, npus))
+    try:
+        with open(hostfile, "r", encoding="utf-8") as handle:
+            for line_no, line in enumerate(handle):
+                if line_no == 0 and line.startswith("\ufeff"):
+                    raise ValueError(
+                        "hostfile {} contains a UTF-8 BOM; save as UTF-8 without BOM".format(hostfile))
+                line = line.strip()
+                if not line or line.startswith("#"):
+                    continue
+                servers += 1
+                npus = _hostfile_npus_of(line)
+                if npus is not None:
+                    counts.append((servers, npus))
+    except UnicodeDecodeError as err:
+        raise OSError(
+            "hostfile {} is not valid UTF-8: {}".format(hostfile, err)) from err
+
     if len({npus for _, npus in counts}) > 1:
         detail = ", ".join("line {}: {} NPUs".format(no, npus) for no, npus in counts)
         raise ValueError(
@@ -295,9 +305,13 @@ def derive_topo(np_total, npus, hostfile, pods, super_pods):
     """派生 ranks.* 拓扑 5 字段：ranks / npus_per_server / servers / pods / super_pods。
 
     npus 未指定时按均质组网推导 np_total // servers（servers 来自 hostfile 行数，
-    单机为 1）；除不尽时无法确定每 server 卡数，要求显式指定 --npus。
+    单机为 1）；除不尽时要求显式指定 --npus。空路径或无有效主机行时报错。
     """
+    if hostfile == "":
+        raise ValueError("hostfile path is empty")
     servers = count_hostfile_lines(hostfile) if hostfile else 1
+    if servers == 0:
+        raise ValueError("hostfile {} has no hosts".format(hostfile))
     if npus is None:
         if np_total % servers != 0:
             raise ValueError(
@@ -634,6 +648,8 @@ def validate_args(args):
             minbytes, maxbytes, args.stepbytes, args.stepfactor, "--")
     else:
         _validate_steps(args.stepbytes, args.stepfactor, "--")
+    if args.hostfile == "":
+        raise ValueError("hostfile path is empty")
     if args.hostfile and not os.path.isfile(args.hostfile):
         raise ValueError("hostfile not found: {}".format(args.hostfile))
     return op_types, engines, data_types, reduce_ops
@@ -1472,15 +1488,17 @@ def main(argv=None):
         return 1
 
     try:
+        topo = derive_topo(args.np_total, args.npus, args.hostfile, args.pods, args.super_pods)
+    except OSError as err:
+        logger.error("[perf_test] hostfile read error: {}".format(err))
+        return 1
+    except ValueError as err:
+        logger.error("[perf_test] argument error: {}".format(err))
+        return 1
+    try:
         mpi_flavor = preflight(op_types, args.bin_dir)
     except PreflightError as err:
         logger.error("[perf_test] preflight failed: {}".format(err))
-        return 1
-
-    try:
-        topo = derive_topo(args.np_total, args.npus, args.hostfile, args.pods, args.super_pods)
-    except ValueError as err:
-        logger.error("[perf_test] argument error: {}".format(err))
         return 1
     exe_paths = {op_type: exe_path_of(op_type, args.bin_dir).replace("\\", "/")
                  for op_type in op_types}

@@ -308,6 +308,157 @@ class ProfBuildMpirunCmdTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 perf_test.derive_topo(16, None, hostfile, 0, 0)
 
+    def test_empty_hostfile_rejected_with_or_without_explicit_npus(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            hostfile = os.path.join(tmp, "hostfile")
+            for contents in ("", "# comment only\n\n", "   \n\t\n"):
+                with open(hostfile, "w", encoding="utf-8") as handle:
+                    handle.write(contents)
+                for npus in (None, 8):
+                    with self.subTest(contents=contents, npus=npus):
+                        with self.assertRaisesRegex(ValueError, "hostfile.*no hosts"):
+                            perf_test.derive_topo(8, npus, hostfile, 0, 0)
+
+    def test_explicit_empty_hostfile_path_is_rejected(self):
+        with self.assertRaisesRegex(ValueError, "hostfile.*empty"):
+            perf_test.derive_topo(8, None, "", 0, 0)
+        with mock.patch.object(perf_test, "preflight") as preflight:
+            with mock.patch.object(perf_test, "load_or_run_probe") as probe:
+                with self.assertLogs(perf_test.logger, level="ERROR") as logs:
+                    result = perf_test.main(["--op-types", "allreduce", "--np-total", "8", "--hostfile", ""])
+        self.assertEqual(result, 1)
+        self.assertIn("hostfile path is empty", " ".join(logs.output))
+        preflight.assert_not_called()
+        probe.assert_not_called()
+
+    def test_empty_hostfile_stops_before_probe(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            hostfile = os.path.join(tmp, "hostfile")
+            with open(hostfile, "w", encoding="utf-8") as handle:
+                handle.write("# no hosts\n")
+            for extra in ([], ["--npus", "8"]):
+                with self.subTest(extra=extra):
+                    with mock.patch.object(perf_test, "preflight", return_value="mpich") as preflight:
+                        with mock.patch.object(perf_test, "load_or_run_probe") as probe:
+                            with self.assertLogs(perf_test.logger, level="ERROR") as logs:
+                                result = perf_test.main(
+                                    ["--op-types", "allreduce", "--np-total", "8", "--hostfile", hostfile] + extra
+                                )
+                    self.assertEqual(result, 1)
+                    self.assertTrue(any("hostfile" in line and "no hosts" in line for line in logs.output))
+                    preflight.assert_not_called()
+                    probe.assert_not_called()
+
+    def test_hostfile_removed_after_validation_stops_before_preflight(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            hostfile = os.path.join(tmp, "hosts")
+            with open(hostfile, "w", encoding="utf-8") as handle:
+                handle.write("host1:8\n")
+            validate = perf_test.validate_args
+
+            def validate_then_remove(args):
+                result = validate(args)
+                os.remove(args.hostfile)
+                return result
+
+            with mock.patch.object(perf_test, "validate_args", side_effect=validate_then_remove):
+                with mock.patch.object(perf_test, "preflight") as preflight:
+                    with mock.patch.object(perf_test, "load_or_run_probe") as probe:
+                        with self.assertLogs(perf_test.logger, level="ERROR") as logs:
+                            result = perf_test.main(["--op-types", "allreduce", "--np-total", "8",
+                                                     "--hostfile", hostfile])
+            self.assertEqual(result, 1)
+            self.assertIn("hostfile read error", " ".join(logs.output))
+            self.assertIn(repr(hostfile), " ".join(logs.output))
+            preflight.assert_not_called()
+            probe.assert_not_called()
+
+    def test_hostfile_permission_error_stops_before_preflight(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            hostfile = os.path.join(tmp, "hosts")
+            with open(hostfile, "w", encoding="utf-8") as handle:
+                handle.write("host1:8\n")
+            denied = PermissionError(13, "Permission denied", hostfile)
+            with mock.patch.object(perf_test, "open", side_effect=denied, create=True):
+                with mock.patch.object(perf_test, "preflight") as preflight:
+                    with mock.patch.object(perf_test, "load_or_run_probe") as probe:
+                        with self.assertLogs(perf_test.logger, level="ERROR") as logs:
+                            result = perf_test.main(["--op-types", "allreduce", "--np-total", "8",
+                                                     "--hostfile", hostfile])
+            self.assertEqual(result, 1)
+            self.assertIn("hostfile read error", " ".join(logs.output))
+            self.assertIn(repr(hostfile), " ".join(logs.output))
+            preflight.assert_not_called()
+            probe.assert_not_called()
+
+    def test_bom_only_or_comment_only_hostfile_rejected(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            hostfile = os.path.join(tmp, "hosts")
+            for contents in (b"\xef\xbb\xbf", b"\xef\xbb\xbf# only comment\n\n"):
+                with open(hostfile, "wb") as handle:
+                    handle.write(contents)
+                for npus in (None, 8):
+                    with self.subTest(contents=contents, npus=npus):
+                        with self.assertRaisesRegex(ValueError, "hostfile.*BOM"):
+                            perf_test.derive_topo(8, npus, hostfile, 0, 0)
+
+    def test_bom_hostfile_stops_before_preflight(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            hostfile = os.path.join(tmp, "hosts")
+            for contents in ("host1:8\n", "# hosts\nhost1:8\n"):
+                with self.subTest(contents=contents):
+                    with open(hostfile, "w", encoding="utf-8-sig") as handle:
+                        handle.write(contents)
+                    with self.assertRaisesRegex(ValueError, "hostfile.*BOM"):
+                        perf_test.count_hostfile_lines(hostfile)
+                    with mock.patch.object(perf_test, "preflight") as preflight:
+                        with mock.patch.object(perf_test, "load_or_run_probe") as probe:
+                            with self.assertLogs(perf_test.logger, level="ERROR") as logs:
+                                result = perf_test.main(["--op-types", "allreduce", "--np-total", "8",
+                                                         "--hostfile", hostfile])
+                    self.assertEqual(result, 1)
+                    self.assertIn("BOM", " ".join(logs.output))
+                    preflight.assert_not_called()
+                    probe.assert_not_called()
+
+    def test_bom_hostfile_rejected_before_reading_tail(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            hostfile = os.path.join(tmp, "hosts")
+            with open(hostfile, "wb") as handle:
+                handle.write(b"\xef\xbb\xbfhost1:8\n")
+                handle.write(b"host2:8\n" * 16384)
+                handle.write(b"\xff")
+            with self.assertRaisesRegex(ValueError, "hostfile.*BOM"):
+                perf_test.count_hostfile_lines(hostfile)
+
+    def test_non_utf8_hostfile_preserves_decode_cause(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            hostfile = os.path.join(tmp, "hosts")
+            with open(hostfile, "wb") as handle:
+                handle.write(b"\xff\xfe")
+            with self.assertRaises(OSError) as result:
+                perf_test.count_hostfile_lines(hostfile)
+            self.assertIsInstance(result.exception.__cause__, UnicodeDecodeError)
+
+    def test_non_utf8_hostfile_rejected_as_read_error(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            hostfile = os.path.join(tmp, "hosts")
+            with open(hostfile, "wb") as handle:
+                handle.write(b"\xff\xfe10.0.0.1:8\n")
+            with mock.patch.object(perf_test, "preflight") as preflight:
+                with mock.patch.object(perf_test, "load_or_run_probe") as probe:
+                    with self.assertLogs(perf_test.logger, level="ERROR") as logs:
+                        result = perf_test.main(["--op-types", "allreduce", "--np-total", "8",
+                                                 "--hostfile", hostfile])
+            self.assertEqual(result, 1)
+            message = " ".join(logs.output)
+            self.assertIn("hostfile read error", message)
+            self.assertIn(hostfile, message)
+            self.assertIn("not valid UTF-8", message)
+            self.assertEqual(message.count(hostfile), 1)
+            preflight.assert_not_called()
+            probe.assert_not_called()
+
     def test_heterogeneous_hostfile_rejected(self):
         # 各机 NPU 数不一致（异构）→ 启动即报错，MPICH 与 OpenMPI 语法同校验
         with tempfile.TemporaryDirectory() as tmp:
