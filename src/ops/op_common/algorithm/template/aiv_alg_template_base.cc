@@ -135,7 +135,7 @@ HcclResult AivAlgTemplateBase::PostSync(const u32 queIdx, const std::vector<Thre
         // Semaphore Wait
         for (u32 qidx = 0; qidx < threads.size() - 1; qidx++) {
             // 主流等待所有从流通知
-            CHK_RET(static_cast<HcclResult>(HcommThreadNotifyWaitOnThread(threads[qidx], qidx, CUSTOM_TIMEOUT)));
+            CHK_RET(static_cast<HcclResult>(HcommThreadNotifyWaitOnThread(currThread, qidx, CUSTOM_TIMEOUT)));
         }
     } else {
         // Semaphore Post
