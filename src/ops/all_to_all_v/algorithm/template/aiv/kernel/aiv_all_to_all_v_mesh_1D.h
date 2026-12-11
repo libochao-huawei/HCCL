@@ -109,17 +109,25 @@ public:
         PipeBarrier<PIPE_ALL>();
     }
 
+    // loop ack的握手值： 0 = 对端已读走， 非0 = 轮次计数（loop + 1）
+    static constexpr int32_t LOOP_ACK_IDLE = 0;
+
+    __aicore__ inline uint64_t LoopAckWriteSlot() const { return rank_ * coreNumPerRank_ + coreIndex_; }
+
     __aicore__ inline void WaitLoopAck(uint64_t loop)
     {
         WaitFlag(rank_, blockIdx_, (loop == 0) ? static_cast<uint32_t>(curTag_) : static_cast<uint32_t>(loop));
+        Record(rank_, blockIdx_, LOOP_ACK_IDLE);
     }
 
     __aicore__ inline void RecordLoopAck(uint64_t loop)
     {
-        Record(targetRank_, rank_ * coreNumPerRank_ + coreIndex_, loop + 1);
+        const uint64_t slot = LoopAckWriteSlot();
+        WaitFlag(targetRank_, slot, LOOP_ACK_IDLE);
+        Record(targetRank_, slot, loop + 1);
     }
 
-    // 控核初始化：一核多 rank 映射 + per-rank 初始握手（参考多核 :117-125 的 2 Record + 1 Wait）
+    // 控核初始化：一核多 rank 映射 + per-rank 初始握手
     // 顺序：先初始化对端 C 区(data-ready)为 curTag_ → 等对端初始化本 rank 的 C 区 → 再初始化对端 P 区(ack)。
     // C 区必须先就绪为非0：CONSUME 的 WaitFlag(tag=loop=0) 会被残留0误匹配。
     // P 区由 PRODUCE 的 WaitFlag(tag=curTag_, per-op唯一) 保证，无需单独 Wait。
