@@ -1458,10 +1458,11 @@ HcclResult HcclExecOp(
     CHK_RET(ConstructHcclDfxOpInfo(param, param.algTag, ALG_TAG_LENGTH, hcclDfxOpInfo, cpuTsThread, isAclGraph));
     param.dataCount = hcclDfxOpInfo.dataCount;
     // 字段至此均已定稿: isCapture为DFX构造时的流捕获探测值; 在DFX注册前打, 保留注册失败路径的现场
+    param.isCapture = isAclGraph;
     HCCL_CONFIG_INFO(
         HCCL_ALG, "resourceReuse[%d] algName[%s] engine[%s] algTag[%s] isCapture[%d]",
         static_cast<int>(param.cacheValid), param.algName, ENGINE_STR_MAP.at(param.opExecuteConfig), param.algTag,
-        static_cast<int>(isAclGraph));
+        static_cast<int>(param.isCapture));
     CHK_RET(HcclDfxRegOpInfoByCommId(param.commName, reinterpret_cast<void*>(&hcclDfxOpInfo)));
 
     ThreadHandle exportedCpuTsThread;

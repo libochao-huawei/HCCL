@@ -112,6 +112,7 @@ HcclResult AivTempAlltoAllVMesh1D::KernelRun(
     aivAlltoAllVArgs.hcclComm = static_cast<HcclComm>(param.hcclComm);
     aivAlltoAllVArgs.isOpBase = (param.opMode == OpMode::OPBASE);
     aivAlltoAllVArgs.isGeGraphMode = (!param.isCapture && param.opMode == OpMode::OFFLOAD);
+    aivAlltoAllVArgs.isCapture = param.isCapture;
 
     size_t count = tempRankSize_;
     // 混合传参判据: URMA按其专属阈值, 其余按常规阈值

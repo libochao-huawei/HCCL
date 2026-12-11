@@ -214,6 +214,7 @@ struct AivOpArgs {
     u64 outputRepeatStride = 0;
     bool isOpBase = false;
     bool isGeGraphMode = false; // GE图模式执行(非捕获且OFFLOAD): ring事件建法随首用执行模式定
+    bool isCapture = false; // aclgraph捕获态(流捕获探测值): 混合链走捕获池一次性槽, 不触eager环
     ExtraArgs extraArgs = {};
     // 仅alltoallv大规格分支(rankSize>256)使用且该分支写入前先整体赋值ExtraArgsLarge{};
     // 不带默认初始化, 避免所有算子的AivOpArgs构造与指令录制/回放额外清零24KB

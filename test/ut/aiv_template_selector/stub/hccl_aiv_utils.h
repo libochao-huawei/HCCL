@@ -55,6 +55,7 @@ struct AivOpArgs {
     HcclComm hcclComm = nullptr;
     bool isOpBase = false;
     bool isGeGraphMode = false;
+    bool isCapture = false;
     const u64* sendCountsPtr = nullptr;
     const u64* sendDisplsPtr = nullptr;
     const u64* recvCountsPtr = nullptr;
