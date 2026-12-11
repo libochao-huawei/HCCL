@@ -245,7 +245,14 @@ static CcuResult DoRepeatReduceScatter(ReduceScatterNhrMem2Mem1DMultiJettyContex
         CCU_IF(ctx.sliceSize == 0) { ccu::EventRecord(ctx.event, 1); }
         CCU_IF(ctx.sliceSize != 0)
         {
-            CCU_CHK_RET(GroupCopy(ctx, ctx.localDst, ctx.localSrc, ctx.goSize, GetCcuVersion()));
+            // GroupCopy形参与本对象共享addr handle，内部会就地+=，必须先独立LocalAddr
+            ccu::LocalAddr localDst;
+            localDst.addr = ctx.localDst.addr;
+            localDst.token = ctx.localDst.token;
+            ccu::LocalAddr localSrc;
+            localSrc.addr = ctx.localSrc.addr;
+            localSrc.token = ctx.localSrc.token;
+            CCU_CHK_RET(GroupCopy(ctx, localDst, localSrc, ctx.goSize, GetCcuVersion()));
             CCU_CHK_RET(ccu::EventRecord(ctx.event, 1));
         }
         ccu::EventWait(ctx.event, 1);
