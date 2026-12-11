@@ -6,7 +6,7 @@
 # THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
 # INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
 # See LICENSE in the root of the software repository for the full text of the License.
-# ---------------------------------------------------------------------------
+# -----------------------------------------------------------------------------------------------------------
 
 # AlltoAllAutoSelector::SelectNdaAlgo 生产实现 UT：
 # 覆盖 NDA 选路的空拓扑 / 层级边界（TOPO_LEVEL_NUM_2~3）/ 输入输出重叠 / level0Topo 形状守卫。
