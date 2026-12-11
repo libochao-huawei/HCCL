@@ -33,6 +33,13 @@ int32_t HcommWriteWithNotifyNbiOnThread(
         {StubApi::WRITE, channel, dst, src, len, HCOMM_DATA_TYPE_RESERVED, HCOMM_REDUCE_RESERVED, remoteNotifyIdx});
 }
 
+/* CANN 头文件对 WriteNbi 为强声明，DpuBatchTransfer 直接调用，UT 未链接 dlsym 层须提供定义；
+ * 能力桩返回 false 时该路径不会被执行，仅为满足链接。 */
+int32_t HcommWriteNbiOnThread(ThreadHandle, ChannelHandle channel, void* dst, const void* src, uint64_t len)
+{
+    return RecordCall({StubApi::WRITE, channel, dst, src, len, HCOMM_DATA_TYPE_RESERVED, HCOMM_REDUCE_RESERVED, 0});
+}
+
 int32_t HcommWriteReduceWithNotifyOnThread(
     ThreadHandle, ChannelHandle channel, void* dst, const void* src, uint64_t count, HcommDataType dataType,
     HcommReduceOp reduceOp, uint32_t remoteNotifyIdx)
@@ -115,6 +122,10 @@ int32_t HcommWaitResponse(uint64_t, void*, size_t, uint32_t* msgId)
     return HCCL_SUCCESS;
 }
 
+/* UT 未链接 hcomm_primitives_dl.cc（dlsym 层），能力查询符号需显式提供桩：
+ * 默认 false 走逐片带 notify 回退路径；置 true 覆盖末片 notify 优化分支（wrapper_test_common.h 定义）。 */
+bool HcommIsSupportHcommWriteNbiOnThread(void) { return g_writeNbiSupportFlag; }
+
 } // extern "C"
 
 namespace ops_hccl {
@@ -177,5 +188,9 @@ void CostModelManager::CalcDpuLatencyParams(int stepNum, int syncNum, int channe
     g_dpuSndRcvNum = sndRcvNum;
     C = g_dpuLatencyC;
 }
+
+/* UT 未编译 dpu_alg_data_trans_wrapper.cc（探测函数实现所在文件），按能力开关提供探测桩：
+ * 默认 false 时 DpuBatchTransfer 回退逐片带 notify，既有断言不受影响。 */
+bool DpuProbeWriteNbiUsable(ChannelHandle channel) { return channel != 0 && g_writeNbiSupportFlag; }
 
 } // namespace ops_hccl

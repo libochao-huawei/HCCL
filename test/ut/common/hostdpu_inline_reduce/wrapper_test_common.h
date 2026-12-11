@@ -52,6 +52,10 @@ inline StubApi g_failureApi = StubApi::FENCE;
 inline u32 g_failureOccurrence = 0;
 inline HcclResult g_failureCode = HCCL_SUCCESS;
 
+// 末片 notify 优化能力开关：默认 false 走逐片带 notify 回退路径，
+// 置 true 时探测桩放行，覆盖“前 n-1 片普通写 + 仅末片带 notify + 单次等待”分支。
+inline bool g_writeNbiSupportFlag = false;
+
 // host 侧 KernelRun 路径的调用捕获：host 原语不进入 g_calls，避免影响 DPU write-reduce 的时序断言。
 inline u32 g_batchModeStartCount = 0;
 inline u32 g_batchModeEndCount = 0;
@@ -307,6 +311,7 @@ protected:
         g_failureApi = StubApi::FENCE;
         g_failureOccurrence = 0;
         g_failureCode = HCCL_SUCCESS;
+        g_writeNbiSupportFlag = false;
     }
     void TearDown() override
     {
@@ -315,6 +320,7 @@ protected:
         ResetHostPathCapture();
         g_failureOccurrence = 0;
         g_failureCode = HCCL_SUCCESS;
+        g_writeNbiSupportFlag = false;
     }
 
 private:

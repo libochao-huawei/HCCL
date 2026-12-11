@@ -268,6 +268,33 @@ int32_t HcommFenceOnThread(ThreadHandle thread)
 }
 
 // HCOMM 数据面原语家族（CANN hcomm_primitives.h 强声明；模板/包装层编译进闭包但 UT 不执行）
+/* UT 未链接 hcomm_primitives_dl.cc（dlsym 层），WriteNbi 家族为弱声明、能力查询无定义：
+ * 能力桩返回 false 关闭末片 notify 优化，本 UT 仅覆盖逐片带 notify 回退路径；
+ * 优化分支由 hostdpu_inline_reduce/dpu_wrapper_test 置能力开关为 true 覆盖。 */
+bool HcommIsSupportHcommWriteNbiOnThread(void) { return false; }
+
+int32_t HcommWriteNbiOnThread(ThreadHandle thread, ChannelHandle channel, void* dst, const void* src, uint64_t len)
+{
+    (void)thread;
+    (void)channel;
+    (void)dst;
+    (void)src;
+    (void)len;
+    return 0;
+}
+
+int32_t HcommWriteWithNotifyNbiOnThread(
+    ThreadHandle thread, ChannelHandle channel, void* dst, const void* src, uint64_t len, uint32_t remoteNotifyIdx)
+{
+    (void)thread;
+    (void)channel;
+    (void)dst;
+    (void)src;
+    (void)len;
+    (void)remoteNotifyIdx;
+    return 0;
+}
+
 // LocalCopy 实参录制口（wrapper 层已合成 addr+offset）：供 PostLocalCopy 契约 UT 反推
 // DataSlice 偏移。单线程 UT 无需加锁。定义与测试文件中的声明保持一致（ODR）。
 struct UtLocalCopyCall {

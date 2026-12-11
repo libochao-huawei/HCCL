@@ -1157,4 +1157,69 @@ TEST_F(DpuWriteReduceTest, NhrTemplateStopsAtFailedStepAndDoesNotRunLaterSteps)
         1);
 }
 
+TEST_F(DpuWriteReduceTest, BatchTransferPlainWriteKeepsNotifyOnlyOnLastSlice)
+{
+    g_writeNbiSupportFlag = true;
+    std::array<char, 64> localBuf{};
+    std::array<char, 64> remoteBuf{};
+    ChannelInfo sendChannel = MakeDpuChannel(0x71, remoteBuf.data());
+    ChannelInfo recvChannel = MakeDpuChannel(0x72, remoteBuf.data());
+    DpuTransferCtx transfer{&sendChannel, &recvChannel};
+    AddSendSlice(transfer, localBuf.data(), 0, remoteBuf.data(), 0, 8, 8);
+    AddSendSlice(transfer, localBuf.data(), 8, remoteBuf.data(), 8, 8, 8);
+    AddSendSlice(transfer, localBuf.data(), 16, remoteBuf.data(), 16, 8, 8);
+    AddRecvSlice(transfer, remoteBuf.data(), localBuf.data(), 8, 8);
+    AddRecvSlice(transfer, remoteBuf.data(), localBuf.data(), 8, 8);
+    std::vector<DpuTransferCtx> pairs;
+    pairs.push_back(std::move(transfer));
+
+    ASSERT_EQ(DpuBatchTransfer(pairs), HCCL_SUCCESS);
+
+    const std::vector<StubApi> expected{StubApi::RECORD, StubApi::WAIT,  StubApi::WRITE, StubApi::WRITE,
+                                        StubApi::DRAIN,  StubApi::WRITE, StubApi::DRAIN, StubApi::DRAIN,
+                                        StubApi::WAIT,   StubApi::FENCE};
+    ASSERT_EQ(g_calls.size(), expected.size());
+    for (size_t index = 0; index < expected.size(); ++index) {
+        EXPECT_EQ(g_calls[index].api, expected[index]) << "index " << index;
+    }
+    // 3 个 tx 切片：前 2 片普通写、末片 notify 写前 drain 冲刷在途 WQE，仅末片带 notify；
+    // 接收侧每对端仅等待 1 次 DATA_SIGNAL（与发送侧镜像）
+    EXPECT_EQ(g_calls[2].notifyIdx, 0);
+    EXPECT_EQ(g_calls[3].notifyIdx, 0);
+    EXPECT_EQ(g_calls[4].api, StubApi::DRAIN);
+    EXPECT_EQ(g_calls[4].channel, sendChannel.handle);
+    EXPECT_EQ(g_calls[5].notifyIdx, NOTIFY_IDX_DATA_SIGNAL);
+    EXPECT_EQ(g_calls[5].channel, sendChannel.handle);
+    EXPECT_EQ(g_calls[8].notifyIdx, NOTIFY_IDX_DATA_SIGNAL);
+    EXPECT_EQ(g_calls[8].channel, recvChannel.handle);
+    EXPECT_EQ(g_calls[9].api, StubApi::FENCE);
+}
+
+TEST_F(DpuWriteReduceTest, BatchTransferPlainWriteSingleSliceStillCarriesNotify)
+{
+    g_writeNbiSupportFlag = true;
+    std::array<char, 64> localBuf{};
+    std::array<char, 64> remoteBuf{};
+    ChannelInfo sendChannel = MakeDpuChannel(0x71, remoteBuf.data());
+    ChannelInfo recvChannel = MakeDpuChannel(0x72, remoteBuf.data());
+    DpuTransferCtx transfer{&sendChannel, &recvChannel};
+    AddSendSlice(transfer, localBuf.data(), 0, remoteBuf.data(), 0, 8, 8);
+    AddRecvSlice(transfer, remoteBuf.data(), localBuf.data(), 8, 8);
+    std::vector<DpuTransferCtx> pairs;
+    pairs.push_back(std::move(transfer));
+
+    ASSERT_EQ(DpuBatchTransfer(pairs), HCCL_SUCCESS);
+
+    const std::vector<StubApi> expected{StubApi::RECORD, StubApi::WAIT, StubApi::WRITE, StubApi::DRAIN,
+                                        StubApi::DRAIN,  StubApi::WAIT, StubApi::FENCE};
+    ASSERT_EQ(g_calls.size(), expected.size());
+    for (size_t index = 0; index < expected.size(); ++index) {
+        EXPECT_EQ(g_calls[index].api, expected[index]) << "index " << index;
+    }
+    // sliceNum==1 时唯一 tx 切片即末片，必须带 notify；接收侧等待 1 次
+    EXPECT_EQ(g_calls[2].notifyIdx, NOTIFY_IDX_DATA_SIGNAL);
+    EXPECT_EQ(g_calls[5].notifyIdx, NOTIFY_IDX_DATA_SIGNAL);
+    EXPECT_EQ(g_calls[5].channel, recvChannel.handle);
+}
+
 } // namespace wrapper_ut

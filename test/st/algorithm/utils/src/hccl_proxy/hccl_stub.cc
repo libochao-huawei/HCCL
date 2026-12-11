@@ -888,8 +888,8 @@ int32_t HcommWriteWithNotifyNbiOnThread(
 
 int32_t HcommWriteNbiOnThread(ThreadHandle thread, ChannelHandle channel, void* dst, const void* src, uint64_t len)
 {
+    thread = (thread == 0) ? curThread : thread;
     return HcommWriteOnThread(thread, channel, dst, src, len);
-    return 0;
 }
 
 HcclResult HcclDevMemAcquire(HcclComm comm, const char* memTag, uint64_t* size, void** addr, bool* newCreated)

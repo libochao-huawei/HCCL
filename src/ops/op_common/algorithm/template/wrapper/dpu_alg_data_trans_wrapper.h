@@ -18,6 +18,9 @@
 
 namespace ops_hccl {
 
+// 无 notify 单边写能力判定（设备代际门控 + dlsym 符号支持标志，与 thread/channel 形态无关），
+// 为 false 时调用方回退逐片带 notify
+bool DpuProbeWriteNbiUsable(ChannelHandle channel);
 HcclResult
 HcommChannelDrainOnThreadWithCompat(ThreadHandle thread, ChannelHandle channel, bool isDrainSupported = false);
 HcclResult DpuSendWrite(const DataInfo& sendInfo, ThreadHandle thread = 0, bool isDrainSupported = false);

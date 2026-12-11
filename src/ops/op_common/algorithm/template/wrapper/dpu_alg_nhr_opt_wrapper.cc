@@ -321,6 +321,7 @@ HcclResult BatchTransferNHR(
         }
     }
     std::vector<DpuTransferCtx> pairs = {ctx};
+    // NHR 路径开启末片notify优化：每 step 每对端仅末片携带 notify，将对端 RQE/notify 消耗由 sliceNum 降为 1
     CHK_RET(DpuBatchTransfer(pairs, thread, isDrainSupported));
     return HCCL_SUCCESS;
 }
@@ -381,6 +382,23 @@ HcclResult DpuBatchTransfer(std::vector<DpuTransferCtx>& pairs, ThreadHandle thr
     }
     const u32 execTimeout = ExecTimeoutManager::Instance().GetExecTimeout();
 
+    // ====== Phase 0: 末片notify优化能力判定（能力缺失回退逐片带 notify）======
+    bool plainWriteSupported = false;
+    for (auto& p : pairs) {
+        if (p.hasSend() && p.txCh != nullptr && p.txCh->handle != 0) {
+            plainWriteSupported = DpuProbeWriteNbiUsable(p.txCh->handle);
+            break;
+        }
+    }
+    if (!plainWriteSupported) {
+        for (auto& p : pairs) {
+            if (p.hasRecv() && p.rxCh != nullptr && p.rxCh->handle != 0) {
+                plainWriteSupported = DpuProbeWriteNbiUsable(p.rxCh->handle);
+                break;
+            }
+        }
+    }
+
     // ====== Phase 1: 前同步 — 批量 rx Record + tx Wait ======
     for (auto& p : pairs) {
         if (p.hasRecv()) {
@@ -395,19 +413,29 @@ HcclResult DpuBatchTransfer(std::vector<DpuTransferCtx>& pairs, ThreadHandle thr
         }
     }
 
-    // ====== Phase 2: 批量写数据（HcommWriteNbiOnThread，不混入 Record）======
+    // ====== Phase 2: 批量写数据（同 QP 保序，仅末片携带 notify，不混入 Record）======
     for (auto& p : pairs) {
         if (p.hasSend()) {
-            for (u32 i = 0; i < p.txSrcSlices.size(); i++) {
+            const u32 sliceNum = static_cast<u32>(p.txSrcSlices.size());
+            for (u32 i = 0; i < sliceNum; i++) {
                 void* dst = static_cast<s8*>(p.txDstSlices[i].addr_) + p.txDstSlices[i].offset_;
                 void* src = static_cast<s8*>(p.txSrcSlices[i].addr_) + p.txSrcSlices[i].offset_;
-                CHK_RET(static_cast<HcclResult>(HcommWriteWithNotifyNbiOnThread(
-                    thread, p.txCh->handle, dst, src, p.txSrcSlices[i].size_, NOTIFY_IDX_DATA_SIGNAL)));
+                if (plainWriteSupported && (i + 1 < sliceNum)) {
+                    CHK_RET(static_cast<HcclResult>(
+                        HcommWriteNbiOnThread(thread, p.txCh->handle, dst, src, p.txSrcSlices[i].size_)));
+                    if (i + 2 == sliceNum) {
+                        // 前 n-1 片普通写完成后、末片 notify 写之前 drain，冲刷该通道在途 WQE
+                        CHK_RET(HcommChannelDrainOnThreadWithCompat(thread, p.txCh->handle, isDrainSupported));
+                    }
+                } else {
+                    CHK_RET(static_cast<HcclResult>(HcommWriteWithNotifyNbiOnThread(
+                        thread, p.txCh->handle, dst, src, p.txSrcSlices[i].size_, NOTIFY_IDX_DATA_SIGNAL)));
+                }
             }
         }
     }
 
-    // ====== Phase 3: 后同步 — Drain/Fence → NotifyWait(DATA_SIGNAL) ======
+    // ====== Phase 3: 后同步 — Drain → NotifyWait(DATA_SIGNAL) → Fence ======
     // Drain：发送通道 + 接收通道（去重，samePeer 时仅一次）
     for (auto& p : pairs) {
         bool txDrained = false;
@@ -420,13 +448,21 @@ HcclResult DpuBatchTransfer(std::vector<DpuTransferCtx>& pairs, ThreadHandle thr
         }
     }
     for (auto& p : pairs) {
-        if (p.hasRecv()) {
+        if (!p.hasRecv()) {
+            continue;
+        }
+        if (plainWriteSupported) {
+            // 发送端仅末片携带 notify，接收端每对端仅等待一次（与对端镜像，notify 收支平衡）
+            CHK_RET(static_cast<HcclResult>(
+                HcommChannelNotifyWaitOnThread(thread, p.rxCh->handle, NOTIFY_IDX_DATA_SIGNAL, execTimeout)));
+        } else {
             for (u32 i = 0; i < p.rxSrcSlices.size(); i++) {
                 CHK_RET(static_cast<HcclResult>(
                     HcommChannelNotifyWaitOnThread(thread, p.rxCh->handle, NOTIFY_IDX_DATA_SIGNAL, execTimeout)));
             }
         }
     }
+    // fence 必须在 NotifyWait 之后：先补挂 RQE 再 flush，避免对端在途 notify 写因 RQE 耗尽互等超时
     CHK_RET(static_cast<HcclResult>(HcommFenceOnThread(thread)));
     return HCCL_SUCCESS;
 }

@@ -85,6 +85,7 @@ HcclResult CheckWriteReduceTransfer(const DpuTransferCtx& transfer, HcclDataType
  * @brief 三阶段批量传输：前同步 → 写数据 → 后同步
  *        调用方负责填充 DpuTransferCtx 列表（含正确的 txDst/txSrc 偏移），
  *        本函数批量执行 Phase 1（step sync）/ Phase 2（HcommWriteNbi）/ Phase 3（data sync + Drain）。
+ *        末片notify优化：仅末片携带 notify，接收端每对端只等待一次；能力缺失回退逐片带 notify。
  */
 HcclResult DpuBatchTransfer(std::vector<DpuTransferCtx>& pairs, ThreadHandle thread = 0, bool isDrainSupported = false);
 
