@@ -77,9 +77,18 @@ std::vector<CostModelParam> InsV2BroadcastSoleExecutor<AlgTopoMatch, InsAlgTempl
         "[InsV2BroadcastSoleExecutor][CalcCostCoeff] algName=%s rankSize=%d isPod=%d netType=%d portNumSize=%zu",
         algName, rankSize, isPod, static_cast<int>(netTypeLevel0), portNumLevel0.size());
     // broadcast是in-place操作，output==input，故outputBuffer=INPUT；scratch=HCCL_BUFFER
+    // 逐物理层下传类型与端口数；单来源的 CLOS 锚点补齐同层平行平面，供 NHR 模板聚合端口
+    std::vector<PhysicalLevelIndex> phyLevelIdxs = algHierarchyInfo.physicalIdxForAlgoLevels[0];
+    std::vector<CommTopo> phyLevelNetTypes;
+    std::vector<std::vector<u32>> phyLevelPortNums;
+    for (PhysicalLevelIndex phyIdx : phyLevelIdxs) {
+        phyLevelNetTypes.push_back(GetPhysicalLevelTopoType(topoInfo, static_cast<u32>(phyIdx)));
+        phyLevelPortNums.push_back(GetPhysicalLevelPortNums(topoInfo, static_cast<u32>(phyIdx)));
+    }
+    AppendParallelPlaneInfo(topoInfo, algName, phyLevelIdxs, phyLevelNetTypes, phyLevelPortNums);
     return InsAlgTemplate::CalcCostCoeff(CalcCostCoeffParam{
         rankSize, 1.0f, netTypeLevel0, BufferType::INPUT, BufferType::INPUT, BufferType::HCCL_BUFFER, portNumLevel0,
-        isPod, algName, comm, topoInfo});
+        isPod, algName, comm, topoInfo, 1u, phyLevelIdxs, phyLevelNetTypes, phyLevelPortNums});
 }
 
 template <typename AlgTopoMatch, typename InsAlgTemplate>

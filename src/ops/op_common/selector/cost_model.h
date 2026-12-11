@@ -244,6 +244,9 @@ struct CalcCostCoeffParam {
     // 匹配层链路是否含 PCIe(read 模式): PreCopy 的 B/D 口径按其分流
     // (read: root 铺 R 份进 CCL 供对端拉取; write: 源侧直读只搬自留份)
     bool isDmaRead = false;
+    // 是否由 Sole 执行器单独执行（而非两级组合算法复用模板算其中一段）：NHR 模板的本地拷贝份数按单独执行时
+    // kernel 实际拷贝的份数计算；组合算法没有核对过，保持原有口径
+    bool isSoleExec = false;
 };
 
 } // namespace ops_hccl

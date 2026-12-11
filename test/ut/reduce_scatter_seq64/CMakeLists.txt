@@ -38,6 +38,20 @@ set(_ut_include_dirs
     ${_repo_root}/src/common/hcomm_dlsym
     ${_repo_root}/src/common/hcomm_dlsym/ccu
     ${_repo_root}/src/common/tuner
+    # CCU NHR 模板（仅静态 CalcCostCoeff 被测）
+    ${_repo_root}/src/ops/op_common/algorithm/template/ccu
+    ${_repo_root}/src/ops/all_gather/algorithm/template/ccu
+    ${_repo_root}/src/ops/all_gather/algorithm/template/ccu/kernel
+    ${_repo_root}/src/ops/all_reduce/algorithm/template/ccu
+    ${_repo_root}/src/ops/all_reduce/algorithm/template/ccu/kernel
+    ${_repo_root}/src/ops/reduce_scatter/algorithm/template/ccu
+    ${_repo_root}/src/ops/reduce_scatter/algorithm/template/ccu/kernel
+    ${_repo_root}/src/ops/reduce/algorithm/template/ccu
+    ${_repo_root}/src/ops/reduce/algorithm/template/ccu/kernel
+    ${_repo_root}/src/ops/broadcast/algorithm/template/ccu
+    ${_repo_root}/src/ops/broadcast/algorithm/template/ccu/kernel
+    # Broadcast 的模板源文件按 "ccu/…" 前缀包含头文件
+    ${_repo_root}/src/ops/broadcast/algorithm/template
 )
 
 # CANN 版本探测宏（与 all_reduce_biar/recursive_executor 保持一致）：
@@ -106,6 +120,12 @@ set(_ut_src
     ${_repo_root}/src/ops/all_gather/algorithm/template/aicpu/ins_temp_all_gather_mesh_1D.cc
     ${_repo_root}/src/ops/all_gather/algorithm/template/aicpu/ins_temp_all_gather_mesh_1D_Z_axis_detour.cc
     ${_repo_root}/src/ops/reduce_scatter/algorithm/template/aicpu/ins_temp_reduce_scatter_mesh_1D.cc
+    # CCU NHR 模板: 仅静态 CalcCostCoeff 被测, 同样按 function/data-section 编译交由 --gc-sections 裁掉
+    ${_repo_root}/src/ops/all_gather/algorithm/template/ccu/ccu_temp_all_gather_nhr_1D_mem2mem.cc
+    ${_repo_root}/src/ops/all_reduce/algorithm/template/ccu/ccu_temp_all_reduce_nhr_1D_mem2mem.cc
+    ${_repo_root}/src/ops/reduce_scatter/algorithm/template/ccu/ccu_temp_reduce_scatter_nhr_1D_mem2mem.cc
+    ${_repo_root}/src/ops/reduce/algorithm/template/ccu/ccu_temp_reduce_nhr_1D_mem2mem.cc
+    ${_repo_root}/src/ops/broadcast/algorithm/template/ccu/ccu_temp_broadcast_nhr_1D_mem2mem.cc
     ${_repo_root}/src/ops/op_common/algorithm/template/alg_v2_template_base.cc
     ${_repo_root}/src/ops/op_common/algorithm/template/template_utils.cc
     ${_repo_root}/src/ops/op_common/algorithm/template/wrapper/alg_data_trans_wrapper.cc
@@ -119,11 +139,16 @@ set(_ut_src
     ${_repo_root}/src/common/alg_parse.cc
 )
 
-# Mesh1D 基类与 ZAxisDetour 模板按 function/data-section 编译: 本目标只保留被测的 cost 方法,
+# Mesh1D 基类、ZAxisDetour 与 CCU NHR 模板按 function/data-section 编译: 本目标只保留被测的 cost 方法,
 # 其余方法(ctor/CalcRes/通道等)引用的符号不必全部闭合, 依赖 --gc-sections 按节裁掉
 set_source_files_properties(
     ${_repo_root}/src/ops/all_gather/algorithm/template/aicpu/ins_temp_all_gather_mesh_1D.cc
     ${_repo_root}/src/ops/all_gather/algorithm/template/aicpu/ins_temp_all_gather_mesh_1D_Z_axis_detour.cc
+    ${_repo_root}/src/ops/all_gather/algorithm/template/ccu/ccu_temp_all_gather_nhr_1D_mem2mem.cc
+    ${_repo_root}/src/ops/all_reduce/algorithm/template/ccu/ccu_temp_all_reduce_nhr_1D_mem2mem.cc
+    ${_repo_root}/src/ops/reduce_scatter/algorithm/template/ccu/ccu_temp_reduce_scatter_nhr_1D_mem2mem.cc
+    ${_repo_root}/src/ops/reduce/algorithm/template/ccu/ccu_temp_reduce_nhr_1D_mem2mem.cc
+    ${_repo_root}/src/ops/broadcast/algorithm/template/ccu/ccu_temp_broadcast_nhr_1D_mem2mem.cc
     PROPERTIES COMPILE_OPTIONS "-ffunction-sections;-fdata-sections"
 )
 
@@ -159,6 +184,7 @@ add_executable(reduce_scatter_seq64_test
     ${CMAKE_CURRENT_SOURCE_DIR}/all_reduce_nhr_cost_test.cc
     ${CMAKE_CURRENT_SOURCE_DIR}/all_gather_nhr_cost_test.cc
     ${CMAKE_CURRENT_SOURCE_DIR}/scatter_nhr_cost_test.cc
+    ${CMAKE_CURRENT_SOURCE_DIR}/ccu_nhr_cost_test.cc
     ${CMAKE_CURRENT_SOURCE_DIR}/pipeline_alg_attrs_test.cc
     ${_ut_src}
     $<TARGET_OBJECTS:pipeline_alg_attrs_registration>

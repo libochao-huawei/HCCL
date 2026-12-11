@@ -27,6 +27,10 @@ std::vector<CostModelParam> CcuTempBroadcastNHR1DMem2Mem::CalcCostCoeff(CalcCost
     if (portNum <= 0) {
         portNum = DEFAULT_PORT_NUM;
     }
+    // 双 die 双平面 CLOS 上两个 die 同时搬运：CLOS 时按执行器传入的各平行平面端口数求和
+    if (param.netType == CommTopo::COMM_TOPO_CLOS) {
+        UpdateNhrMultiLinkPortNum(param.phyLevelPortNums, portNum);
+    }
     // NHR步数=2*ceil(log2(rankSize))(Scatter+AllGather两轮)，加5是固定开销
     int nhrSteps = 0;
     for (u32 tmp = param.rankSize - 1; tmp != 0; tmp >>= 1, nhrSteps++) {

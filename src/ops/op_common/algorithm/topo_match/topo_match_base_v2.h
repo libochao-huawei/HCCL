@@ -51,6 +51,11 @@ HcclResult ValidateGroup(const std::vector<u32>& group, u32 dim, u32 myRank, con
 // 引擎过滤：非 hostdpu 排除 HOST 层，AIV 排除含 UBG 链路的层
 std::vector<u32> CollectEffectiveIndices(const std::vector<PhysicalLevelInfo>& physicalLevels, OpExecuteConfig engine);
 
+// 以 anchorIdx 为锚点的平行平面来源（含锚点自身），供执行器为算 cost 的入参补齐同层平行平面。
+// 锚点不是 CLOS 拓扑实例或不在该引擎的有效物理层中时只返回 {锚点}；否则追加同 netLayer 且结构等价的平面。
+std::vector<PhysicalLevelIndex>
+CollectParallelPlaneIdxs(const std::vector<PhysicalLevelInfo>& physicalLevels, OpExecuteConfig engine, u32 anchorIdx);
+
 // 最高可用DEVICE层须有覆盖全域的TopoInstance。Server/Pod层全域且Layer2多实例时按rank范围恢复层次。
 bool HasGlobalDeviceSourceOnHighestLayer(
     const std::vector<PhysicalLevelInfo>& physicalLevels, OpExecuteConfig engine, u32 userRankSize);

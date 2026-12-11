@@ -19,9 +19,14 @@ constexpr u32 DIE_NUM_2 = 2;
 
 std::vector<CostModelParam> CcuTempReduceScatterNHR1DMem2Mem::CalcCostCoeff(CalcCostCoeffParam param)
 {
+    // CLOS 上端口列表有多个端口时取前两项之和（同一物理层内两个 die 各自出交换机的口数），保持原有口径
     int portNum = (param.netType == CommTopo::COMM_TOPO_CLOS && param.portNum.size() >= 2) ?
                       (param.portNum[0] + param.portNum[1]) :
                       param.portNum[0];
+    // 双 die 双平面 CLOS 上两个 die 位于不同的平行平面：CLOS 时再按执行器传入的各平行平面端口数求和
+    if (param.netType == CommTopo::COMM_TOPO_CLOS) {
+        UpdateNhrMultiLinkPortNum(param.phyLevelPortNums, portNum);
+    }
     int RTT1 = 2;
     int kernelNum = (0.6 * param.rankSize + log2(param.rankSize) * 3 * RTT1 + log2(param.rankSize) * 2 + 2) / 2;
     int log2R = 0;
@@ -34,7 +39,10 @@ std::vector<CostModelParam> CcuTempReduceScatterNHR1DMem2Mem::CalcCostCoeff(Calc
     float D = 0.0f;
 
     CostModelManager::Global()->CalcNHRParams(param.dataRatio, param.netType, portNum, param.rankSize, A, param.isPod);
-    CostModelManager::Global()->CalcLocalCopyParams(param.dataRatio * param.rankSize, EngineType::CCU, B);
+    // Sole 执行器单独执行时，kernel 收尾只把本卡结果份（dataSize）从 input 拷到 output，即 1 份；
+    // 被两级组合算法复用算 cost 时，本地拷贝份数保持原有口径
+    const float copyRatio = param.isSoleExec ? param.dataRatio : param.dataRatio * param.rankSize;
+    CostModelManager::Global()->CalcLocalCopyParams(copyRatio, EngineType::CCU, B);
     CostModelManager::Global()->CalcLatencyParams(kernelNum, EngineType::CCU, C);
 
     std::vector<CostModelParam> params;

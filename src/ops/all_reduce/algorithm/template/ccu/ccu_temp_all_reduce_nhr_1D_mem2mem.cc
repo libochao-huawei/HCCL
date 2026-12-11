@@ -19,9 +19,14 @@ constexpr u32 DIE_NUM_2 = 2;
 std::vector<CostModelParam> CcuTempAllReduceNHRMem2Mem1D::CalcCostCoeff(CalcCostCoeffParam param)
 {
     HCCL_DEBUG("[CcuTempAllReduceNHRMem2Mem1D] CalcCostCoeff.");
+    // CLOS 上端口列表有多个端口时取前两项之和（同一物理层内两个 die 各自出交换机的口数），保持原有口径
     int portNum = (param.netType == CommTopo::COMM_TOPO_CLOS && param.portNum.size() >= 2) ?
                       (param.portNum[0] + param.portNum[1]) :
                       param.portNum[0];
+    // 双 die 双平面 CLOS 上两个 die 位于不同的平行平面：CLOS 时再按执行器传入的各平行平面端口数求和
+    if (param.netType == CommTopo::COMM_TOPO_CLOS) {
+        UpdateNhrMultiLinkPortNum(param.phyLevelPortNums, portNum);
+    }
     int kernelNum = 2 * param.rankSize;
     int log2R = 0;
     for (u32 r = param.rankSize; r > 1; r >>= 1) {
@@ -34,7 +39,8 @@ std::vector<CostModelParam> CcuTempAllReduceNHRMem2Mem1D::CalcCostCoeff(CalcCost
 
     CostModelManager::Global()->CalcNHRParams(
         param.dataRatio * 2, param.netType, portNum, param.rankSize, A, param.isPod);
-    CostModelManager::Global()->CalcLocalCopyParams(param.dataRatio * param.rankSize * 2, EngineType::CCU, B);
+    // kernel 收尾只把第 0 步未写出的 rankSize/2 个分片从 input 拷到 output，即整条向量的 0.5 份
+    CostModelManager::Global()->CalcLocalCopyParams(param.dataRatio * param.rankSize / 2, EngineType::CCU, B);
     CostModelManager::Global()->CalcLatencyParams(kernelNum, EngineType::CCU, C);
 
     std::vector<CostModelParam> params;

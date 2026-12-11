@@ -18,9 +18,14 @@ namespace ops_hccl {
 
 std::vector<CostModelParam> CcuTempReduceNHR1DMem2Mem::CalcCostCoeff(CalcCostCoeffParam param)
 {
+    // CLOS 上端口列表有多个端口时取前两项之和（同一物理层内两个 die 各自出交换机的口数），保持原有口径
     int portNum = (param.netType == CommTopo::COMM_TOPO_CLOS && param.portNum.size() >= 2) ?
                       (param.portNum[0] + param.portNum[1]) :
                       param.portNum[0];
+    // 双 die 双平面 CLOS 上两个 die 位于不同的平行平面：CLOS 时再按执行器传入的各平行平面端口数求和
+    if (param.netType == CommTopo::COMM_TOPO_CLOS) {
+        UpdateNhrMultiLinkPortNum(param.phyLevelPortNums, portNum);
+    }
     int log2R = 0;
     for (u32 r = param.rankSize; r > 1; r >>= 1) {
         log2R++;

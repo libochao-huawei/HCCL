@@ -31,6 +31,11 @@
 
 namespace ops_hccl {
 
+// topo_match_base_v2.h：以 anchorIdx 为锚点的平行平面来源（含锚点自身）。
+// 该头文件经 alg_parse.h 依赖本头文件，形成循环，故此处只做声明、不直接包含。
+std::vector<PhysicalLevelIndex>
+CollectParallelPlaneIdxs(const std::vector<PhysicalLevelInfo>& physicalLevels, OpExecuteConfig engine, u32 anchorIdx);
+
 class InsCollAlgBase {
 public:
     InsCollAlgBase();
@@ -237,6 +242,44 @@ protected:
                 phyLevelPortNums[lvl].push_back(GetPhysicalLevelPortNums(topoInfo, static_cast<u32>(phyIdx)));
             }
         }
+    }
+
+    /*
+     * 算 cost 的入参若只有锚点一个物理层，且锚点是 CLOS 拓扑实例，则按拓扑匹配的平行平面规则
+     * 补齐同层平行平面的下标、互联类型、端口数（不求和，由模板按算法类型决定是否聚合）。
+     * 多通道 NHR 的平行平面已由拓扑匹配写入 physicalIdxForAlgoLevels，入参不止一项时保持原样。
+     * 只扩展传给模板的入参，不改动拓扑匹配结果，建链与执行不受影响。
+     */
+    void AppendParallelPlaneInfo(
+        const TopoInfoWithNetLayerDetails* topoInfo, const char* algName, std::vector<PhysicalLevelIndex>& phyLevelIdxs,
+        std::vector<CommTopo>& phyLevelNetTypes, std::vector<std::vector<u32>>& phyLevelPortNums) const
+    {
+        if (topoInfo == nullptr || algName == nullptr || phyLevelIdxs.size() != 1 || phyLevelNetTypes.size() != 1
+            || phyLevelPortNums.size() != 1) {
+            return;
+        }
+        const u32 anchorIdx = static_cast<u32>(phyLevelIdxs[0]);
+        if (anchorIdx >= topoInfo->physicalLevels.size()) {
+            return;
+        }
+        const PhysicalLevelInfo& anchor = topoInfo->physicalLevels[anchorIdx];
+        if (!anchor.hasTopoInst || anchor.topoType != CommTopo::COMM_TOPO_CLOS) {
+            return;
+        }
+        const AlgAttrs* algAttrs = ResolveProbeAlgAttrs(algName);
+        if (algAttrs == nullptr) {
+            return;
+        }
+        // sources 的首项即锚点，已在入参中，其余为平行平面
+        const std::vector<PhysicalLevelIndex> sources
+            = CollectParallelPlaneIdxs(topoInfo->physicalLevels, algAttrs->engine, anchorIdx);
+        for (size_t i = 1; i < sources.size(); i++) {
+            phyLevelIdxs.push_back(sources[i]);
+            phyLevelNetTypes.push_back(GetPhysicalLevelTopoType(topoInfo, static_cast<u32>(sources[i])));
+            phyLevelPortNums.push_back(GetPhysicalLevelPortNums(topoInfo, static_cast<u32>(sources[i])));
+        }
+        HCCL_INFO(
+            "[AppendParallelPlaneInfo] algName=%s, anchorIdx=%u, planeCount=%zu.", algName, anchorIdx, sources.size());
     }
 
     // 不修改devType_，供原本只初始化rank和数据描述的路径使用。

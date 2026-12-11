@@ -244,6 +244,17 @@ std::vector<PhysicalLevelIndex> CollectParallelPlaneSources(
     return sources;
 }
 
+std::vector<PhysicalLevelIndex>
+CollectParallelPlaneIdxs(const std::vector<PhysicalLevelInfo>& physicalLevels, OpExecuteConfig engine, u32 anchorIdx)
+{
+    const std::vector<u32> effIdx = CollectEffectiveIndices(physicalLevels, engine);
+    const auto anchorPos = std::find(effIdx.begin(), effIdx.end(), anchorIdx);
+    if (anchorPos == effIdx.end()) {
+        return {static_cast<PhysicalLevelIndex>(anchorIdx)};
+    }
+    return CollectParallelPlaneSources(physicalLevels, effIdx, static_cast<u32>(anchorPos - effIdx.begin()));
+}
+
 // 段内匹配：算法 [algoLow..algoHigh] ↔ 物理 [physLow..physHigh]，低层一一 + 最高层压缩多余
 static void MatchLayerIdxBySegment(u32 algoLow, u32 algoHigh, u32 physLow, u32 physHigh, std::vector<u32>& pIndices)
 {

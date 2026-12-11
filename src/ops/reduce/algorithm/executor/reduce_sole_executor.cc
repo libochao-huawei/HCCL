@@ -62,9 +62,18 @@ std::vector<CostModelParam> ReduceSoleExecutor<AlgTopoMatch, AlgTemplate>::CalcC
     HCCL_INFO(
         "[ReduceSoleExecutor][CalcCostCoeff] rankSize=%d, portNumLevel0=%u, netTypeLevel0=%d", myTRankSize,
         portNumLevel0[0], static_cast<int>(netTypeLevel0));
+    // 逐物理层下传类型与端口数；单来源的 CLOS 锚点补齐同层平行平面，供 NHR 模板聚合端口
+    std::vector<PhysicalLevelIndex> phyLevelIdxs = algHierarchyInfo.physicalIdxForAlgoLevels[0];
+    std::vector<CommTopo> phyLevelNetTypes;
+    std::vector<std::vector<u32>> phyLevelPortNums;
+    for (PhysicalLevelIndex phyIdx : phyLevelIdxs) {
+        phyLevelNetTypes.push_back(GetPhysicalLevelTopoType(topoInfo, static_cast<u32>(phyIdx)));
+        phyLevelPortNums.push_back(GetPhysicalLevelPortNums(topoInfo, static_cast<u32>(phyIdx)));
+    }
+    AppendParallelPlaneInfo(topoInfo, algName, phyLevelIdxs, phyLevelNetTypes, phyLevelPortNums);
     return AlgTemplate::CalcCostCoeff(CalcCostCoeffParam{
         myTRankSize, 1.0f / myTRankSize, netTypeLevel0, BufferType::INPUT, BufferType::OUTPUT, BufferType::HCCL_BUFFER,
-        portNumLevel0, isPod, algName, comm, topoInfo});
+        portNumLevel0, isPod, algName, comm, topoInfo, 1u, phyLevelIdxs, phyLevelNetTypes, phyLevelPortNums});
 }
 
 template <typename AlgTopoMatch, typename AlgTemplate>

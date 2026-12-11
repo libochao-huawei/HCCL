@@ -75,13 +75,15 @@ std::vector<CostModelParam> InsV2ReduceScatterSoleExecutor<AlgTopoMatch, InsAlgT
     CHK_PRT_RET(
         algHierarchyInfo.physicalIdxForAlgoLevels.empty(),
         HCCL_WARNING("[InsV2ReduceScatterSoleExecutor][CalcCostCoeff] physicalIdxForAlgoLevels is empty."), {});
-    const std::vector<PhysicalLevelIndex>& phyLevelIdxs = algHierarchyInfo.physicalIdxForAlgoLevels[0];
+    std::vector<PhysicalLevelIndex> phyLevelIdxs = algHierarchyInfo.physicalIdxForAlgoLevels[0];
     std::vector<CommTopo> phyLevelNetTypes;
     std::vector<std::vector<u32>> phyLevelPortNums;
     for (PhysicalLevelIndex phyIdx : phyLevelIdxs) {
         phyLevelNetTypes.push_back(GetPhysicalLevelTopoType(topoInfo, static_cast<u32>(phyIdx)));
         phyLevelPortNums.push_back(GetPhysicalLevelPortNums(topoInfo, static_cast<u32>(phyIdx)));
     }
+    // 单来源的 CLOS 锚点补齐同层平行平面，供 NHR 模板聚合端口；只扩展 cost 入参，不改动匹配结果
+    AppendParallelPlaneInfo(topoInfo, algName, phyLevelIdxs, phyLevelNetTypes, phyLevelPortNums);
     CommTopo netTypeLevel0 = phyLevelNetTypes[0];
     const std::vector<u32>& portNumLevel0 = phyLevelPortNums[0];
     if (portNumLevel0.empty()) {
@@ -92,9 +94,24 @@ std::vector<CostModelParam> InsV2ReduceScatterSoleExecutor<AlgTopoMatch, InsAlgT
         "[InsV2ReduceScatterSoleExecutor][CalcCostCoeff] rankSize=%d, rankSizeLevel0=%d, portNumLevel0=%d, "
         "netTypeLevel0=%d",
         rankSize, rankSizeLevel0, portNumLevel0[0], static_cast<int>(netTypeLevel0));
-    return InsAlgTemplate::CalcCostCoeff(CalcCostCoeffParam{
-        rankSize, 1.0f, netTypeLevel0, BufferType::INPUT, BufferType::HCCL_BUFFER, BufferType::HCCL_BUFFER,
-        portNumLevel0, isPod, algName, comm, nullptr, 1u, phyLevelIdxs, phyLevelNetTypes, phyLevelPortNums});
+    CalcCostCoeffParam coeffParam{
+        rankSize,
+        1.0f,
+        netTypeLevel0,
+        BufferType::INPUT,
+        BufferType::HCCL_BUFFER,
+        BufferType::HCCL_BUFFER,
+        portNumLevel0,
+        isPod,
+        algName,
+        comm,
+        nullptr,
+        1u,
+        phyLevelIdxs,
+        phyLevelNetTypes,
+        phyLevelPortNums};
+    coeffParam.isSoleExec = true; // 单独执行，本地拷贝份数按 kernel 实际拷贝的份数计算
+    return InsAlgTemplate::CalcCostCoeff(coeffParam);
 }
 
 template <typename AlgTopoMatch, typename InsAlgTemplate>
