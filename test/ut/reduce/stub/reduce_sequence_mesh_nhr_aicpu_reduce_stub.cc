@@ -38,13 +38,23 @@ struct StubDataPlaneCall {
     const char* op;
     const void* srcBuff;
     u64 srcOff;
+    u64 srcSize;
     const void* dstBuff;
     u64 dstOff;
+    u64 dstSize;
 };
 std::vector<StubDataPlaneCall> g_stubDataPlaneCalls;
+// SendRecv 原语计数：sym 终局"框内不单侧切 Rx"的锁定判据（BatchRead 必须为 0）
+size_t g_stubBatchReadCalls = 0;
+size_t g_stubBatchWriteCalls = 0;
 } // namespace
 
-void StubResetDataPlaneCalls() { g_stubDataPlaneCalls.clear(); }
+void StubResetDataPlaneCalls()
+{
+    g_stubDataPlaneCalls.clear();
+    g_stubBatchReadCalls = 0;
+    g_stubBatchWriteCalls = 0;
+}
 
 size_t StubFirstCallIdxWithSrcBuff(const void* buff)
 {
@@ -86,6 +96,25 @@ size_t StubCountCallsWithDstBuff(const void* buff)
     }
     return n;
 }
+
+// 终局回拷精确形状：src==ccl+0 → dst==userOut+loopBase、size==intra 片字节数
+// （模板内部另有中转 copy，不能按 LocalCopy 总数断言，须按 src/dst 基址+偏移+尺寸过滤）
+size_t StubCountLocalCopiesExact(const void* srcBuff, u64 srcOff, const void* dstBuff, u64 dstOff, u64 size)
+{
+    size_t cnt = 0;
+    for (const auto& call : g_stubDataPlaneCalls) {
+        if (std::strcmp(call.op, "LocalCopy") == 0 && call.srcBuff == srcBuff && call.srcOff == srcOff
+            && call.dstBuff == dstBuff && call.dstOff == dstOff && call.srcSize == size && call.dstSize == size) {
+            cnt++;
+        }
+    }
+    return cnt;
+}
+
+// sym 终局框内单侧 Rx(BatchRead) 计数: 修复后恒为 0(终局不再单侧切 LAST_STEP_READ)
+size_t StubCountSendRecvBatchRead() { return g_stubBatchReadCalls; }
+
+size_t StubCountSendRecvBatchWrite() { return g_stubBatchWriteCalls; }
 
 // in-place 逐 slice 时序：多轮循环下读写交错，按偏移配对证明写不覆盖未读输入
 bool StubInplaceReadsBeforeWritesPerSlice(const void* buff)
@@ -263,6 +292,7 @@ HcclResult SendRecvBatchWrite(const SendRecvInfo& sendRecvInfo, const ThreadHand
 {
     (void)sendRecvInfo;
     (void)thread;
+    g_stubBatchWriteCalls++;
     return HCCL_SUCCESS;
 }
 
@@ -270,6 +300,7 @@ HcclResult SendRecvBatchRead(const SendRecvInfo& sendRecvInfo, const ThreadHandl
 {
     (void)sendRecvInfo;
     (void)thread;
+    g_stubBatchReadCalls++;
     return HCCL_SUCCESS;
 }
 
@@ -297,7 +328,9 @@ HcclResult SendRecvBatchReadReduce(const SendRecvReduceInfo& sendRecvInfo, const
 HcclResult LocalCopy(const ThreadHandle& thread, const DataSlice& srcSlice, const DataSlice& dstSlice)
 {
     (void)thread;
-    g_stubDataPlaneCalls.push_back({"LocalCopy", srcSlice.addr_, srcSlice.offset_, dstSlice.addr_, dstSlice.offset_});
+    g_stubDataPlaneCalls.push_back(
+        {"LocalCopy", srcSlice.addr_, srcSlice.offset_, srcSlice.size_, dstSlice.addr_, dstSlice.offset_,
+         dstSlice.size_});
     return HCCL_SUCCESS;
 }
 
@@ -308,7 +341,9 @@ HcclResult LocalReduce(
     (void)thread;
     (void)dataType;
     (void)reduceOp;
-    g_stubDataPlaneCalls.push_back({"LocalReduce", srcSlice.addr_, srcSlice.offset_, dstSlice.addr_, dstSlice.offset_});
+    g_stubDataPlaneCalls.push_back(
+        {"LocalReduce", srcSlice.addr_, srcSlice.offset_, srcSlice.size_, dstSlice.addr_, dstSlice.offset_,
+         dstSlice.size_});
     return HCCL_SUCCESS;
 }
 
@@ -448,11 +483,15 @@ u32 GetNHRStepNum(u32 rankSize)
 HcclResult FillChannelSymWinPeerAddrs(
     void* inputSymWindow, u64 inputOffset, void* outputSymWindow, u64 outputOffset, ChannelInfo& channel)
 {
-    (void)inputSymWindow;
+    // 与生产语义一致：单侧窗口为空则跳过该侧；仅回填 addr（生产 template_utils 不写 size）
     (void)inputOffset;
-    (void)outputSymWindow;
     (void)outputOffset;
-    (void)channel;
+    if (inputSymWindow != nullptr) {
+        channel.remoteInputGraphMode.addr = inputSymWindow;
+    }
+    if (outputSymWindow != nullptr) {
+        channel.remoteOutputGraphMode.addr = outputSymWindow;
+    }
     return HCCL_SUCCESS;
 }
 

@@ -142,18 +142,20 @@ ReduceParallelExecutor<AlgTopoMatch, AlgTemplate0, AlgTemplate1, AlgTemplate2, A
             }
             // 非对称终局 AG 结束后, executor 在 root 上统一做一次全量 CCL→userOut 回拷
             // (见 OrchestrateLoop 结尾的 LocalCopy); 模板系数原先只用 p6 的 output=OUTPUT 代理了
-            // 部分量, 这里改回 CCL 输出后按 1 份全量补 B。对称路径由 rootOutputWritten_ 跳过该回拷,
-            // 同量记 savedB。
+            // 部分量, 这里改回 CCL 输出后按 1 份全量补 B。B 恒按非对称口径固化(消费侧 cost_table
+            // 约定); 对称实跑 root 仅按片回拷 intra 片(ratio 份)、inter 片直写旁路, savedB 按
+            // inter 片占比 (1-ratio) 折算。CalcLocalCopyParams 线性, 乘系数即等价按份重算。
             // 依赖 GetAlgNetMeta 的 groupSizes={2,2,2,2}/intraGroupMode=MAX: p6/p7 同属第 4 组,
             // 两段各加一次等价于 MAX 后只加一次; 调整 group 配置时必须同步维护这里。
             // 仅对注册了 sym 的算法生效: MultiJetty/CCU 等未注册变体沿用旧标定保持冻结(运行时同样
             // 有该回拷, 是否补正需另行评估)。
             float finalCopyB = 0.0f;
             CostModelManager::Global()->CalcLocalCopyParams(1.0f, EngineType::AICPU, finalCopyB);
+            const float symSavedB = finalCopyB * (1.0f - ratio);
             for (auto* vec : {&p6, &p7}) {
                 for (auto& p : *vec) {
                     p.B += finalCopyB;
-                    p.savedB = finalCopyB;
+                    p.savedB = symSavedB;
                 }
             }
         }
@@ -620,18 +622,13 @@ ReduceParallelExecutor<AlgTopoMatch, AlgTemplate0, AlgTemplate1, AlgTemplate2, A
 {
     TemplateDataParams dataParams;
     bool isFirstStep = (stageIdx == 0 && stepIdx == 0);
-    // 对称路径：最终 AllGather 阶段在 root 上直接落到 userOut，省去 root 终局 LocalCopy。
-    // OrchestrateLoop 中 stageNum 固定为 2，stage1 的 stepIdx 按 0→1 顺序执行，
-    // 因此当前实现的最后一次 AG 子步骤为 (1,1)；若后续扩展 stageNum 需同步维护该判定。
-    const bool rootOutputStage = param_.supportSymmetricMemory && myRank_ == root_
-                                 && stageIdx == REDUCE_FINAL_AG_STAGE_IDX && stepIdx == REDUCE_FINAL_AG_STEP_IDX;
-    // (1,1) 的 inter AG NHR 子步全 rank 启用远端直访：AG NHR 模板内按 Reduce root-only 规则分派——
-    // 非 root 对端直写 root 的 userOut（remoteOutputGraphMode + root 布局偏移）、root 每步直收 userOut，
-    // root 侧不经 CCL 中转（旁路 LAST_STEP_READ 与并行 PostLocalCopy）。
-    // intra AG Mesh1D（isInter=false）维持 read 直落 userOut，不启用；
-    // (1,0) 子步（每片数据的第一段 AG）为中转数据，同样不启用。
+    // 对称终局 (1,1)：仅 inter 子步 root 直落 userOut；intra 子步 root 必须回落 CCL——NHR 模板的
+    // LAST_STEP_READ 为 root 单侧切 Rx，与同组 Tx 的 ACK/DATA_SIGNAL 槽位错配会形成跨卡 notify 死锁。
     const bool enableRootDirectWrite = param_.supportSymmetricMemory && stageIdx == REDUCE_FINAL_AG_STAGE_IDX
                                        && stepIdx == REDUCE_FINAL_AG_STEP_IDX && isInter;
+    const bool rootOutputStage = enableRootDirectWrite && myRank_ == root_;
+    // inter 子步全 rank 启用远端直访：非 root 对端直写 root userOut、root 直收，不经 CCL 中转；
+    // (1,0) 子步为中转数据，不启用。
 
     dataParams.buffInfo.inBuffType = isFirstStep ? BufferType::INPUT : BufferType::HCCL_BUFFER;
     dataParams.buffInfo.outBuffType = rootOutputStage ? BufferType::OUTPUT : BufferType::HCCL_BUFFER;
@@ -661,14 +658,9 @@ ReduceParallelExecutor<AlgTopoMatch, AlgTemplate0, AlgTemplate1, AlgTemplate2, A
 
     dataParams.buffInfo.inputPtr = isFirstStep ? param_.inputPtr : resCtx_.cclMem.addr;
     dataParams.buffInfo.inputSize = isFirstStep ? param_.inputSize : resCtx_.cclMem.size;
-    // Mesh1D intra 组（rootOutputStage 且非 inter）维持折指针编址（root 为 read 直落，无远端编址）；
-    // inter NHR 组改由下方 enableRootDirectWrite 统一为「偏移含 loop 进度、指针不折」编址，
-    // 使非 root 的远端直写偏移与 root 本地落点严格一致（多轮 loop 下不错位）。
-    dataParams.buffInfo.outputPtr = (rootOutputStage && !isInter) ?
-                                        static_cast<void*>(static_cast<u8*>(param_.outputPtr) + outputLoopBaseOff_) :
-                                        resCtx_.cclMem.addr;
-    dataParams.buffInfo.outputSize
-        = (rootOutputStage && !isInter) ? (param_.outputSize - outputLoopBaseOff_) : resCtx_.cclMem.size;
+    // intra 子步 root 不直落，输出统一回 CCL（见 rootOutputStage 注释）。
+    dataParams.buffInfo.outputPtr = resCtx_.cclMem.addr;
+    dataParams.buffInfo.outputSize = resCtx_.cclMem.size;
     dataParams.buffInfo.hcclBuff = resCtx_.cclMem;
     dataParams.buffInfo.hcclBuffSize = resCtx_.cclMem.size;
 
@@ -865,10 +857,21 @@ ReduceParallelExecutor<AlgTopoMatch, AlgTemplate0, AlgTemplate1, AlgTemplate2, A
 #endif
             }
         }
-        // 对称最终 AG 的两个模板都以 outputPtr 为落点：Mesh1D 走 Read 写回 output；
-        // NHR 启用 root-only 直写——对端 push 直写 root userOut、root 每步直收，均不再经 root CCL。
+        // 对称终局：inter 片已直写 userOut（rootOutputWritten_ 置位），root 仅按片回拷 intra 片
+        // （(1,1) 处 slice0 恒为 intra）；不得全量回拷——root 的 CCL inter 片是直写旁路后的陈旧数据。
         if (myRank_ == root_ && param_.supportSymmetricMemory && rootOutputWritten_) {
-            HCCL_INFO("[ReduceParallelExecutor][OrchestrateLoop] symmetric root skips final LocalCopy");
+            if (dataCountPerLoop_.at(INT_0) > 0) {
+                const DataSlice srcSlice(resCtx_.cclMem.addr, 0, dataCountPerLoop_.at(INT_0) * dataTypeSize_);
+                const DataSlice dstSlice(
+                    param_.outputPtr, outputLoopBaseOff_, dataCountPerLoop_.at(INT_0) * dataTypeSize_);
+                CHK_RET(LocalCopy(threads_.at(0), srcSlice, dstSlice));
+                HCCL_INFO(
+                    "[ReduceParallelExecutor][OrchestrateLoop] symmetric root partial final LocalCopy, count[%llu]",
+                    dataCountPerLoop_.at(INT_0));
+            } else {
+                HCCL_INFO("[ReduceParallelExecutor][OrchestrateLoop] symmetric root skips final LocalCopy, intra slice "
+                          "empty");
+            }
         }
         if (myRank_ == root_ && !(param_.supportSymmetricMemory && rootOutputWritten_)) {
             const DataSlice srcSlice(resCtx_.cclMem.addr, 0, currProcessedCount * dataTypeSize_);

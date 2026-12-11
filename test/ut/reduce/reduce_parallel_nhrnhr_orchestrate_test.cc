@@ -43,6 +43,14 @@ extern template class ops_hccl::ReduceParallelExecutor<
     ops_hccl::TopoMatchTwoLevel, ops_hccl::InsTempReduceScatterNHR, ops_hccl::InsTempReduceScatterNHR,
     ops_hccl::InsTempAllGatherNHR, ops_hccl::InsTempAllGatherNHR>;
 
+// 数据面桩记录访问（定义在 stub/reduce_sequence_mesh_nhr_aicpu_reduce_stub.cc）
+void StubResetDataPlaneCalls();
+size_t StubCountLocalCopiesExact(const void* srcBuff, u64 srcOff, const void* dstBuff, u64 dstOff, u64 size);
+size_t StubCountSendRecvBatchRead();
+size_t StubCountSendRecvBatchWrite();
+
+using ops_hccl::MultipleDimensionSplitRatioSource;
+
 namespace {
 
 using ops_hccl::AlgResourceCtxSerializable;
@@ -60,16 +68,18 @@ struct NhrNhrCtx {
     std::vector<uint8_t> cclBuff;
 };
 
-// myRank=0, root=3：非 0 root 覆盖 CalcLocalRoot 的非平凡分支。
+// myRank=0；root/sym/splitRatio 可选参数：root=0 构造 root 实例（覆盖终局回拷分支），
+// sym=true 时对齐 Reduce 生产语义——仅注册 output 侧对称窗口（NeedSymMemInputSide(REDUCE)=false）。
 // 堆上构造后以 unique_ptr 返回：结构体按值返回会深拷贝 buffer, 使 param.inputPtr/resCtx.cclMem.addr
 // 悬垂指向被销毁的临时对象; unique_ptr 保证指针域与 buffer 生命周期一致。
-std::unique_ptr<NhrNhrCtx> MakeOrchestrateCtx(u32 intraChannelNum, size_t threadNum)
+std::unique_ptr<NhrNhrCtx> MakeOrchestrateCtx(
+    u32 intraChannelNum, size_t threadNum, bool sym = false, u32 root = 3, double splitRatio = 0.5,
+    size_t cclMemSize = 4 * 1024 * 1024)
 {
     const u32 groupSize = 4; // intra 组 4 卡（NHR 连接集 ±2^k 在 4 卡组内即全员）
     const u32 groupNum = 4;  // inter 代表组 4 成员
     const u32 rankSize = groupSize * groupNum;
     const u32 myRank = 0;
-    const u32 root = 3;
 
     auto ctx = std::make_unique<NhrNhrCtx>();
     ctx->param.engine = CommEngine::COMM_ENGINE_AICPU_TS; // 进入框内 intra 刷新分支的外层条件
@@ -78,13 +88,24 @@ std::unique_ptr<NhrNhrCtx> MakeOrchestrateCtx(u32 intraChannelNum, size_t thread
     ctx->param.reduceType = HcclReduceOp::HCCL_REDUCE_SUM;
     ctx->param.DataDes.count = 1024;
     ctx->param.DataDes.dataType = HcclDataType::HCCL_DATA_TYPE_FP32; // NHRNHR 不支持 64bit
-    ctx->param.opConfig.multipleDimensionSplitRatio = 0.5; // 两片均衡, 保证 KernelRun 主路径非零片
+    ctx->param.opConfig.multipleDimensionSplitRatio = splitRatio; // 两片均衡, 保证 KernelRun 主路径非零片
+    // 显式走通信域配置口径: 默认 BUILTIN_FORMULA 下 CalcParallelDataSplitRatio 因 UT topo 不满足
+    // SupportsParallelAdaptiveSplit 而恒返回固定 0.5, 上面设置的 splitRatio 会形同虚设
+    ctx->param.opConfig.multipleDimensionSplitRatioSource = MultipleDimensionSplitRatioSource::COMM_CONFIG;
     ctx->inputBuf.resize(1024 * sizeof(float) + 64, 0);
     ctx->outputBuf.resize(1024 * sizeof(float) + 64, 0);
+    if (sym) {
+        ctx->param.supportSymmetricMemory = true;
+        // 仅 output 侧窗口, input 侧保持空; 取址必须在 outputBuf.resize 之后(空 vector 的 data() 为
+        // nullptr 且 resize 会重分配, 先取址会使窗口指针悬垂, sym 用例退化成无远端编址的空窗口配置)
+        ctx->param.outputSymWindow = ctx->outputBuf.data();
+    }
     ctx->param.inputPtr = ctx->inputBuf.data();
     ctx->param.outputPtr = ctx->outputBuf.data();
+    ctx->param.inputSize = ctx->inputBuf.size();
+    ctx->param.outputSize = 1024 * sizeof(float); // sym 路径终局直写/回拷按 outputSize 做越界校验
 
-    ctx->cclBuff.assign(4 * 1024 * 1024, 0);
+    ctx->cclBuff.assign(cclMemSize, 0);
     ctx->resCtx.cclMem.addr = ctx->cclBuff.data();
     ctx->resCtx.cclMem.size = ctx->cclBuff.size();
     ctx->resCtx.topoInfo.userRank = myRank;
@@ -162,6 +183,80 @@ TEST(ReduceParallelNhrNhrOrchestrate, SingleChannelNeedleControl)
     auto ctx = MakeOrchestrateCtx(1, 7);
     HcclResult ret = RunOrchestrate(*ctx);
     EXPECT_EQ(ret, HcclResult::HCCL_SUCCESS) << "单通道口径 expectedThreadsNum=7, 7 条线程应恰好够用";
+}
+
+// ---- 对称终局按片回拷（检视意见：核心行为变更需 UT 锁定）----
+// root 实例 + sym：终局 (1,1) intra 片 root 回落 CCL，仅按片回拷 count0（ratio=0.5 → 512 元素×4B）；
+// 全程零 SendRecvBatchRead——锁定"框内终局不再单侧切 LAST_STEP_READ(Rx)"（修复前此处必现 BatchRead）。
+TEST(ReduceParallelNhrNhrOrchestrate, SymmetricRootPartialFinalLocalCopy)
+{
+    auto ctx = MakeOrchestrateCtx(2, 16, true, 0, 0.5);
+    StubResetDataPlaneCalls();
+    HcclResult ret = RunOrchestrate(*ctx);
+    ASSERT_EQ(ret, HcclResult::HCCL_SUCCESS) << "sym 满额线程下编排应完整跑通";
+    EXPECT_EQ(StubCountSendRecvBatchRead(), 0u) << "修复后 sym 终局不得出现单侧 Rx(BatchRead)";
+    EXPECT_GT(StubCountSendRecvBatchWrite(), 0u);
+    // 终局按片回拷精确形状：src==CCL+0 → dst==userOut+0、size==intra 片字节数(count0=512 → 2048B)。
+    // userOut 上另有 inter 子步 root 本地落位一条(设计内)，故按形状而非总数锁定。
+    EXPECT_EQ(StubCountLocalCopiesExact(ctx->cclBuff.data(), 0u, ctx->param.outputPtr, 0u, 2048u), 1u)
+        << "sym 下 root 终局应按片回拷 intra 片到 userOut";
+}
+
+// 阴性对照：非 sym 的 root 实例仍走全量回拷（count0+count1 整段），按片化只影响 sym 路径。
+TEST(ReduceParallelNhrNhrOrchestrate, NonSymmetricRootFullFinalLocalCopy)
+{
+    auto ctx = MakeOrchestrateCtx(2, 16, false, 0, 0.5);
+    StubResetDataPlaneCalls();
+    HcclResult ret = RunOrchestrate(*ctx);
+    ASSERT_EQ(ret, HcclResult::HCCL_SUCCESS);
+    EXPECT_EQ(StubCountLocalCopiesExact(ctx->cclBuff.data(), 0u, ctx->param.outputPtr, 0u, 4096u), 1u)
+        << "非 sym 全量回拷 = 1024×4B";
+}
+
+// 退化比例：ratio=0 → intra 片为零，inter 直写覆盖全部输出，root 不做任何终局回拷
+// （生产侧该分支打 "skips final LocalCopy" 日志，见 OrchestrateLoop）。
+TEST(ReduceParallelNhrNhrOrchestrate, SymmetricRootDegenerateRatioSkipsFinalLocalCopy)
+{
+    auto ctx = MakeOrchestrateCtx(2, 16, true, 0, 0.0);
+    StubResetDataPlaneCalls();
+    HcclResult ret = RunOrchestrate(*ctx);
+    ASSERT_EQ(ret, HcclResult::HCCL_SUCCESS);
+    // count0=0 时终局回拷分支(if dataCountPerLoop_[0] > 0)被跳过：不存在 intra 片形状的回拷
+    EXPECT_EQ(StubCountLocalCopiesExact(ctx->cclBuff.data(), 0u, ctx->param.outputPtr, 0u, 2048u), 0u)
+        << "intra 片为零时不应有终局回拷";
+    EXPECT_EQ(StubCountSendRecvBatchRead(), 0u);
+}
+
+// 非 root 实例 + sym：终局两个回拷分支均以 myRank_ == root_ 门控，非 root 不做终局回拷；
+// inter 直写路径（依赖 FillChannelSymWinPeerAddrs 桩填充的远端 output 地址）完整走通。
+TEST(ReduceParallelNhrNhrOrchestrate, SymmetricNonRootNoFinalLocalCopy)
+{
+    auto ctx = MakeOrchestrateCtx(2, 16, true, 3, 0.5);
+    StubResetDataPlaneCalls();
+    HcclResult ret = RunOrchestrate(*ctx);
+    ASSERT_EQ(ret, HcclResult::HCCL_SUCCESS);
+    EXPECT_EQ(StubCountLocalCopiesExact(ctx->cclBuff.data(), 0u, ctx->param.outputPtr, 0u, 2048u), 0u)
+        << "非 root 无终局回拷";
+    EXPECT_EQ(StubCountSendRecvBatchRead(), 0u);
+}
+
+// 多 loop（检视意见：outputLoopBaseOff_ 非零编址需 UT 锁定）：缩 cclMem 到 4608B 使
+// maxCountPerLoop = 4608/1.5/4 = 768 元素 < 1024 → loopTimes=2，OrchestrateLoop 按
+// remainingLoopTimes 均分每 loop 512 元素（count0=count1=256，1KB 均不足 4096B 对齐档
+// 保持原值）。loop1 回拷 256×4=1024B@dst+0，loop2 回拷 1024B@dst+2048（=loop1
+// processedCount 512×4，即 outputLoopBaseOff_ 推进）；按片回拷若漏加 loop 基址偏移或
+// 误用 processedCount 口径，两个精确形状断言必失败其一。
+TEST(ReduceParallelNhrNhrOrchestrate, SymmetricRootMultiLoopOffsetsFinalLocalCopy)
+{
+    auto ctx = MakeOrchestrateCtx(2, 16, true, 0, 0.5, 4608);
+    StubResetDataPlaneCalls();
+    HcclResult ret = RunOrchestrate(*ctx);
+    ASSERT_EQ(ret, HcclResult::HCCL_SUCCESS) << "缩 cclMem 双 loop 下编排应完整跑通";
+    EXPECT_EQ(StubCountLocalCopiesExact(ctx->cclBuff.data(), 0u, ctx->param.outputPtr, 0u, 1024u), 1u)
+        << "loop1 intra 片 256 元素回拷应落在 dst+0";
+    EXPECT_EQ(StubCountLocalCopiesExact(ctx->cclBuff.data(), 0u, ctx->param.outputPtr, 2048u, 1024u), 1u)
+        << "loop2 intra 片 256 元素回拷应落在 dst+outputLoopBaseOff_(2048B)";
+    EXPECT_EQ(StubCountSendRecvBatchRead(), 0u);
 }
 
 } // namespace
