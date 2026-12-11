@@ -22,8 +22,8 @@ namespace bsr_host_test {
     inline std::vector<std::vector<u32>> channelRequestRanks;
     inline u32 meshChannelRequests = 0;
     inline u32 meshClosChannelRequests = 0;
-    // CLOS 分支返回的通道协议序列，用例可注入非 UB_MEM 项验证过滤
-    inline std::vector<u32> closProtocolsReturned;
+    // Mesh1D 桩返回的通道协议序列，用于校验描述符传递。
+    inline std::vector<u32> meshProtocolsReturned;
 } // namespace bsr_host_test
 
 inline HcclResult CalcChannelRequestMeshClosMultiJetty(
@@ -33,11 +33,6 @@ inline HcclResult CalcChannelRequestMeshClosMultiJetty(
     bsr_host_test::channelRequestRanks = subCommRanks;
     ++bsr_host_test::meshClosChannelRequests;
     channelDescs.clear();
-    for (u32 protocol : bsr_host_test::closProtocolsReturned) {
-        HcclChannelDesc desc;
-        desc.channelProtocol = protocol;
-        channelDescs.push_back(desc);
-    }
     return HcclResult::HCCL_SUCCESS;
 }
 
@@ -48,8 +43,10 @@ inline HcclResult CalcChannelRequestMesh1D(
     bsr_host_test::channelRequestRanks = subCommRanks;
     ++bsr_host_test::meshChannelRequests;
     channelDescs.clear();
-    for (u32 i = 0; i < subCommRanks[0].size(); ++i) {
-        channelDescs.push_back(HcclChannelDesc{});
+    for (u32 protocol : bsr_host_test::meshProtocolsReturned) {
+        HcclChannelDesc desc;
+        desc.channelProtocol = protocol;
+        channelDescs.push_back(desc);
     }
     return HcclResult::HCCL_SUCCESS;
 }

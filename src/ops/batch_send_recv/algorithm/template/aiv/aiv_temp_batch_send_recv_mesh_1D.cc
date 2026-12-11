@@ -65,24 +65,8 @@ HcclResult AivTempBatchSendRecvMesh1D::CalcRes(
         activeRanks[0].size(), topoInfo->userRankSize);
 
     std::vector<HcclChannelDesc> level0Channels;
-    if (topoInfo->level0Topo == Level0Shape::MESH_1D_CLOS && !topoInfo->level0PcieMix) {
-        std::vector<HcclChannelDesc> myChannelDescs;
-        CHK_RET(CalcChannelRequestMeshClosMultiJetty(comm, param, topoInfo, activeRanks, myChannelDescs, true));
-        // CLOS 建链的协议由 CalcChannelRequestMeshClosMultiJetty 内硬编码：AIV 恒为 UB_MEM，
-        // 匹配不到直接报错。所以这里过滤是防御性的，正常不会丢弃任何一条。
-        for (auto& channel : myChannelDescs) {
-            if (channel.channelProtocol == COMM_PROTOCOL_UB_MEM) {
-                level0Channels.push_back(channel);
-            }
-        }
-        HCCL_DEBUG(
-            "[AivTempBatchSendRecvMesh1D][CalcRes] get MESH_1D_CLOS channel success, size[%zu].",
-            level0Channels.size());
-    } else {
-        CHK_RET(CalcChannelRequestMesh1D(comm, param, topoInfo, activeRanks, level0Channels));
-        HCCL_DEBUG(
-            "[AivTempBatchSendRecvMesh1D][CalcRes] get MESH_1D channel success, size[%zu].", level0Channels.size());
-    }
+    CHK_RET(CalcChannelRequestMesh1D(comm, param, topoInfo, activeRanks, level0Channels));
+    HCCL_DEBUG("[AivTempBatchSendRecvMesh1D][CalcRes] get MESH_1D channel success, size[%zu].", level0Channels.size());
     resourceRequest.channels.push_back(level0Channels);
     return HCCL_SUCCESS;
 }

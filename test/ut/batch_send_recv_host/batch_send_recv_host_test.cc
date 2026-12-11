@@ -163,7 +163,7 @@ protected:
         bsr_host_test::launchResult = HcclResult::HCCL_SUCCESS;
         bsr_host_test::meshChannelRequests = 0;
         bsr_host_test::meshClosChannelRequests = 0;
-        bsr_host_test::closProtocolsReturned.clear();
+        bsr_host_test::meshProtocolsReturned.clear();
         bsr_host_test::channelRequestRanks.clear();
     }
 
@@ -394,7 +394,7 @@ TEST_F(BsrHostTest, CalcResLinksOnlyActivePeersAcrossTopologies)
 
     ResetObservations();
 
-    // 3) level0 是 CLOS 且非 PCIe 混插时走 CLOS；PCIe 混插时 CLOS 多 jetty 不可用，退回 Mesh1D
+    // 3) 混合拓扑的两种 PCIe 配置都使用 Mesh1D
     {
         BufferPool pool;
         std::vector<HcclSendRecvItem> items;
@@ -410,20 +410,20 @@ TEST_F(BsrHostTest, CalcResLinksOnlyActivePeersAcrossTopologies)
         AivTempBatchSendRecvMesh1D tmpl(param, 0, ranks2);
         AlgResourceRequest request;
         ASSERT_EQ(tmpl.CalcRes(nullptr, param, &topoInfo, request), HcclResult::HCCL_SUCCESS);
-        EXPECT_EQ(bsr_host_test::meshClosChannelRequests, 1U);
-        EXPECT_EQ(bsr_host_test::meshChannelRequests, 0U);
+        EXPECT_EQ(bsr_host_test::meshClosChannelRequests, 0U);
+        EXPECT_EQ(bsr_host_test::meshChannelRequests, 1U);
 
         topoInfo.level0PcieMix = true;
         AivTempBatchSendRecvMesh1D tmplMix(param, 0, ranks2);
         AlgResourceRequest requestMix;
         ASSERT_EQ(tmplMix.CalcRes(nullptr, param, &topoInfo, requestMix), HcclResult::HCCL_SUCCESS);
-        EXPECT_EQ(bsr_host_test::meshClosChannelRequests, 1U);
-        EXPECT_EQ(bsr_host_test::meshChannelRequests, 1U);
+        EXPECT_EQ(bsr_host_test::meshClosChannelRequests, 0U);
+        EXPECT_EQ(bsr_host_test::meshChannelRequests, 2U);
     }
 
     ResetObservations();
 
-    // 4) CLOS 分支只保留 UB_MEM 通道：非 UB 链路 AIV 引擎用不了
+    // 4) CalcRes 将 Mesh1D 返回的通道描述符按原顺序交付给资源申请
     {
         BufferPool pool;
         std::vector<HcclSendRecvItem> items;
@@ -434,16 +434,16 @@ TEST_F(BsrHostTest, CalcResLinksOnlyActivePeersAcrossTopologies)
         topoInfo.userRankSize = 2;
         topoInfo.level0Topo = Level0Shape::MESH_1D_CLOS;
         topoInfo.level0PcieMix = false;
-        bsr_host_test::closProtocolsReturned = {COMM_PROTOCOL_UB_MEM, COMM_PROTOCOL_OTHER, COMM_PROTOCOL_UB_MEM};
+        bsr_host_test::meshProtocolsReturned = {COMM_PROTOCOL_UB_MEM, COMM_PROTOCOL_OTHER, COMM_PROTOCOL_UB_MEM};
 
         const std::vector<std::vector<u32>> ranks2 = {AllRanks(2)};
         AivTempBatchSendRecvMesh1D tmpl(param, 0, ranks2);
         AlgResourceRequest request;
         ASSERT_EQ(tmpl.CalcRes(nullptr, param, &topoInfo, request), HcclResult::HCCL_SUCCESS);
         ASSERT_EQ(request.channels.size(), 1U);
-        ASSERT_EQ(request.channels[0].size(), 2U);
-        for (const auto& channel : request.channels[0]) {
-            EXPECT_EQ(channel.channelProtocol, COMM_PROTOCOL_UB_MEM);
+        ASSERT_EQ(request.channels[0].size(), bsr_host_test::meshProtocolsReturned.size());
+        for (size_t i = 0; i < request.channels[0].size(); ++i) {
+            EXPECT_EQ(request.channels[0][i].channelProtocol, bsr_host_test::meshProtocolsReturned[i]);
         }
     }
 }
