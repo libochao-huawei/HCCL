@@ -21,6 +21,7 @@
 #include "acl/acl_rt.h"
 #include "acl/acl_base.h"
 #include "hccl/hccl_types.h"
+#include "st_hcomm_version.h"
 #include "sim_world.h"
 #include "sim_stream.h"
 #include "hccl_sim_pub.h"
@@ -553,12 +554,9 @@ uint32_t AclStubGetRtStreamAddToModelCallCount() { return g_rtStreamAddToModelCa
 
 aclError aclsysGetVersionNum(char* pkgNname, int32_t* versionNum)
 {
-    const char* versionEnv = getenv("ST_HCOMM_VERSION");
-    if (versionEnv != nullptr && versionEnv[0] != '\0') {
-        *versionNum = static_cast<int32_t>(strtol(versionEnv, nullptr, 10));
-    } else {
-        *versionNum = 90000009;
-    }
+    // 生产 GetHcommVersion 在 ST 进程内已被 hcomm_version_stub.cc 插桩接管，本桩通常不会被调用；
+    // 版本口径仍与插桩共用 st_hcomm_version.h，避免两处各自维护环境变量名、默认值与解析规则。
+    *versionNum = StHcommVersionFromEnv();
     return ACL_SUCCESS;
 }
 

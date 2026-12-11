@@ -72,6 +72,24 @@ static void RecordSelectedAlgo(const char* logBuffer)
     (void)g_selectedAlgoNames.emplace(pos, end);
 }
 
+// ---- HostDPU 新流程命中记录器（dpu thread）----
+// IsHostDpuThreadNewFlowEnabled（src/ops/op_common/op_common.cc）每次门控判定经 HCCL_INFO 打印
+// "[HostDPUFlow] comm[%p] HCCL_ALGO source[%s] config[%s] newFlow[%u]."。DlogInner/DlogRecord
+// 是 ST 全部日志的打印门禁前汇聚点，在门禁前轻量提取 "newFlow[1" 命中标记存入进程级布尔，
+// 供 testcase 断言 DPU 线程新流程真实生效.
+static std::mutex g_hostDpuFlowMutex;
+static bool g_hostDpuNewFlowHit = false;
+
+static void RecordHostDpuFlow(const char* logBuffer)
+{
+    // 门控命中日志："[HostDPUFlow] comm[%p] HCCL_ALGO source[%s] config[%s] newFlow[%u]."
+    if (strstr(logBuffer, "[HostDPUFlow]") == nullptr || strstr(logBuffer, "newFlow[1") == nullptr) {
+        return;
+    }
+    std::lock_guard<std::mutex> lock(g_hostDpuFlowMutex);
+    g_hostDpuNewFlowHit = true;
+}
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -153,6 +171,21 @@ const char* GetSelectedAlgoLog()
     return joinedAlgoNames.c_str();
 }
 
+// HostDPU 新流程命中记录器查询接口。
+// ResetHostDpuFlowLog 由 SetUp 调用防上一用例残留；
+// IsHostDpuNewFlowHit 返回本测试进程内是否出现过 [HostDPUFlow] ... newFlow[1]. 。
+void ResetHostDpuFlowLog()
+{
+    std::lock_guard<std::mutex> lock(g_hostDpuFlowMutex);
+    g_hostDpuNewFlowHit = false;
+}
+
+bool IsHostDpuNewFlowHit()
+{
+    std::lock_guard<std::mutex> lock(g_hostDpuFlowMutex);
+    return g_hostDpuNewFlowHit;
+}
+
 void DlogInner(int moduleId, int level, const char* fmt, ...)
 {
     // 定义一个缓冲区，用于存储格式化后的字符串
@@ -166,6 +199,8 @@ void DlogInner(int moduleId, int level, const char* fmt, ...)
     // min(logLevel, 0x01) 语义，生产侧 HCCL_INFO（选路命中行）恒到达此处，选路命中记录
     // 无条件成立——无需用例侧预设 logLevel=0x01
     RecordSelectedAlgo(buffer);
+    // HostDPU 新流程命中记录：同样先于打印门禁执行，原因同上
+    RecordHostDpuFlow(buffer);
 
     if (level < logLevel) {
         return;
@@ -187,6 +222,8 @@ void DlogRecord(int moduleId, int level, const char* fmt, ...)
     // min(logLevel, 0x01) 语义，生产侧 HCCL_INFO（选路命中行）恒到达此处，选路命中记录
     // 无条件成立——无需用例侧预设 logLevel=0x01
     RecordSelectedAlgo(buffer);
+    // HostDPU 新流程命中记录：同样先于打印门禁执行，原因同上
+    RecordHostDpuFlow(buffer);
 
     if (level < logLevel) {
         return;

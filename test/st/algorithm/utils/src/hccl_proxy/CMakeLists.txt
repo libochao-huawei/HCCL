@@ -12,6 +12,7 @@ target_sources(hccl-model-proxy PRIVATE
     aclrt_stub.cc
     hccl_stub.cc
     hcclinner_stub.cc
+    hcomm_version_stub.cc
     log_stub.cc
     error_manager_stub.cc
     # hcomm_ccu_stub.cc
