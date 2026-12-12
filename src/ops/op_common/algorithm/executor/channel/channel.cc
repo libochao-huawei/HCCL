@@ -800,6 +800,10 @@ HcclResult CalcChannelRequestNhr(
     u32 localRankSize = subcommInfo[0].size();
     CHK_RET(CalcNHRChannelConnect(localRank, localRankSize, INVALID_VALUE_RANKID, connectRanks));
 
+    // 无 layer 1 时，layer 0 Mesh 和 NHR 子通信域都覆盖全域则优先尝试 layer 0。
+    const bool preferLayer0ForFullGroup = topoInfo->level0Topo == Level0Shape::MESH_1D && topoInfo->topoLevelNums == 1
+                                          && localRankSize == topoInfo->userRankSize;
+
     // 根据engine获取期望的协议类型列表
     std::vector<CommProtocol> expectedProtocols;
     CHK_RET(GetProtocolByEngine(param, expectedProtocols));
@@ -812,15 +816,18 @@ HcclResult CalcChannelRequestNhr(
         std::vector<uint32_t> netLayersVector(netLayers, netLayers + netLayerNum);
         bool hasLayerOne = std::find(netLayersVector.begin(), netLayersVector.end(), 1U) != netLayersVector.end();
         for (auto netLayer : netLayersVector) {
-            // PCIE-SW场景，需要建立PCIE的clos链路
-            bool isNeedLevel0NhrChannel
-                = ((topoInfo->level0Topo == Level0Shape::CLOS || topoInfo->level0Topo == Level0Shape::MESH_1D_CLOS)
-                   && topoInfo->serverNum == 1 && !hasLayerOne);
+            // 无 layer 1 时，全域 Mesh 和 PCIE-SW 场景允许在 layer 0 建链；
+            // 存在 layer 1（如单框 L0 Mesh + L1 CLOS 并发）时，NHR 仍须跳过 layer 0 以保留 L1 建链。
+            const bool isNeedLevel0NhrChannel = !hasLayerOne
+                                                && (preferLayer0ForFullGroup
+                                                    || ((topoInfo->level0Topo == Level0Shape::CLOS
+                                                         || topoInfo->level0Topo == Level0Shape::MESH_1D_CLOS)
+                                                        && topoInfo->serverNum == 1));
             HCCL_INFO(
                 "[CalcChannelRequestNhr] isNeedLevel0NhrChannel[%d] Need to calc NHR channel in level0",
                 isNeedLevel0NhrChannel);
             if (netLayerNum > 1 && netLayer == 0 && !isNeedLevel0NhrChannel) {
-                continue; // 跨框场景，nhr算法只取layer1的链路
+                continue;
             }
             CommLink* linkList = nullptr;
             u32 listSize;

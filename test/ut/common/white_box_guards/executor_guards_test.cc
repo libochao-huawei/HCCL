@@ -20,6 +20,7 @@
 #include "cost_model.h"
 #include "alg_env_config.h"
 #include "auto_selector_base.h"
+#include "channel.h"
 #include "coll_alg_v2_exec_registry.h"
 #include "ins_recv_executor.h"
 #include "ins_send_executor.h"
@@ -29,6 +30,55 @@
 #include "ins_v2_send_sole_executor.h"
 #include "op_common.h"
 #include "../topo_match/topo_match_test_common.h"
+
+namespace {
+struct NhrStubState {
+    int testComm = 0;
+    std::vector<uint32_t> layers{0, 3};
+    std::vector<uint32_t> queriedLayers;
+    uint32_t meshRankCount = 0;
+    CommLink meshLink{};
+    CommLink layer1Link{};
+    CommLink hostLink{};
+};
+
+thread_local NhrStubState nhrStubState;
+} // namespace
+
+HcclResult HcclRankGraphGetLayers(HcclComm comm, uint32_t** layers, uint32_t* count)
+{
+    if (comm != &nhrStubState.testComm) {
+        return HCCL_E_PTR;
+    }
+    *layers = nhrStubState.layers.data();
+    *count = static_cast<uint32_t>(nhrStubState.layers.size());
+    return HCCL_SUCCESS;
+}
+
+HcclResult
+HcclRankGraphGetLinks(HcclComm comm, uint32_t layer, uint32_t, uint32_t dstRank, CommLink** links, uint32_t* count)
+{
+    if (comm != &nhrStubState.testComm) {
+        return HCCL_E_PTR;
+    }
+    nhrStubState.queriedLayers.push_back(layer);
+    if (layer == 0) {
+        *links = &nhrStubState.meshLink;
+        *count = dstRank < nhrStubState.meshRankCount ? 1 : 0;
+    } else if (layer == 1) {
+        *links = &nhrStubState.layer1Link;
+        *count = 1;
+    } else {
+        *links = &nhrStubState.hostLink;
+        *count = layer == 3 ? 1 : 0;
+    }
+    return HCCL_SUCCESS;
+}
+
+HcclResult HcclRankGraphGetEndpointInfo(HcclComm, uint32_t, const EndpointDesc*, EndpointAttr, uint32_t, void*)
+{
+    return HCCL_E_NOT_SUPPORT;
+}
 
 namespace ops_hccl {
 
@@ -51,6 +101,111 @@ HcclResult GetUbMultiChannelNum(HcclComm, u32& multiChannelNum)
 bool AutoSelectorBase::IsLayerAllConnetedWithTopo(const TopoInfoWithNetLayerDetails*, u32, CommTopo) { return true; }
 
 namespace {
+
+    class NhrChannelLayerTest : public testing::Test {
+    protected:
+        void SetUp() override
+        {
+            nhrStubState = NhrStubState{};
+            topo_.userRank = 1;
+            topo_.userRankSize = 8;
+            topo_.topoLevelNums = 1;
+            topo_.serverNum = 1;
+            topo_.level0Topo = Level0Shape::MESH_1D;
+            param_.opType = HcclCMDType::HCCL_CMD_BARRIER;
+            param_.engine = COMM_ENGINE_AICPU_TS;
+
+            nhrStubState.layers = {0, 3};
+            nhrStubState.meshRankCount = topo_.userRankSize;
+            nhrStubState.meshLink.linkAttr.linkProtocol = COMM_PROTOCOL_UB_CTP;
+            nhrStubState.layer1Link.linkAttr.linkProtocol = COMM_PROTOCOL_UB_CTP;
+            nhrStubState.hostLink.linkAttr.linkProtocol = COMM_PROTOCOL_ROCE;
+        }
+
+        void TearDown() override { nhrStubState = NhrStubState{}; }
+
+        HcclResult CalcChannels(const std::vector<std::vector<u32>>& ranks)
+        {
+            return CalcChannelRequestNhr(&nhrStubState.testComm, param_, &topo_, ranks, channels_);
+        }
+
+        TopoInfoWithNetLayerDetails topo_{};
+        OpParam param_{};
+        std::vector<HcclChannelDesc> channels_;
+    };
+
+    TEST_F(NhrChannelLayerTest, PrefersLayer0ForFullMeshAcrossEngines)
+    {
+        const std::vector<u32> expectedPeers{0, 2, 3, 5, 7};
+        for (const auto& [opType, engine] :
+             {std::pair{HcclCMDType::HCCL_CMD_BARRIER, COMM_ENGINE_AICPU_TS},
+              std::pair{HcclCMDType::HCCL_CMD_ALLGATHER, COMM_ENGINE_CCU}}) {
+            SCOPED_TRACE(static_cast<int>(engine));
+            param_.opType = opType;
+            param_.engine = engine;
+            nhrStubState.queriedLayers.clear();
+            ASSERT_EQ(CalcChannels({{0, 1, 2, 3, 4, 5, 6, 7}}), HCCL_SUCCESS);
+            EXPECT_EQ(nhrStubState.queriedLayers, std::vector<u32>(expectedPeers.size(), 0));
+            ASSERT_EQ(channels_.size(), expectedPeers.size());
+            for (size_t i = 0; i < expectedPeers.size(); ++i) {
+                EXPECT_EQ(channels_[i].remoteRank, expectedPeers[i]);
+                EXPECT_EQ(channels_[i].channelProtocol, COMM_PROTOCOL_UB_CTP);
+            }
+        }
+    }
+
+    TEST_F(NhrChannelLayerTest, FallsBackWhenLayer0HasNoLink)
+    {
+        nhrStubState.meshRankCount = 0;
+        ASSERT_EQ(CalcChannels({{0, 1, 2, 3, 4, 5, 6, 7}}), HCCL_SUCCESS);
+        EXPECT_EQ(nhrStubState.queriedLayers, (std::vector<u32>{0, 3, 0, 3, 0, 3, 0, 3, 0, 3}));
+        ASSERT_EQ(channels_.size(), 5);
+        for (const auto& channel : channels_) {
+            EXPECT_EQ(channel.channelProtocol, COMM_PROTOCOL_ROCE);
+        }
+    }
+
+    TEST_F(NhrChannelLayerTest, KeepsLayer0SkippedForPartialGroup)
+    {
+        ASSERT_EQ(CalcChannels({{0, 1}}), HCCL_SUCCESS);
+        EXPECT_EQ(nhrStubState.queriedLayers, std::vector<u32>{3});
+    }
+
+    TEST_F(NhrChannelLayerTest, SkipsLayer0WhenMeshDoesNotCoverFullGroup)
+    {
+        param_.opType = HcclCMDType::HCCL_CMD_ALLGATHER;
+        topo_.topoLevelNums = 2;
+        topo_.serverNum = 2;
+        nhrStubState.meshRankCount = 4;
+        ASSERT_EQ(CalcChannels({{0, 1, 2, 3, 4, 5, 6, 7}}), HCCL_SUCCESS);
+        EXPECT_EQ(nhrStubState.queriedLayers, std::vector<u32>(5, 3));
+        const std::vector<u32> expectedPeers{0, 2, 3, 5, 7};
+        ASSERT_EQ(channels_.size(), expectedPeers.size());
+        for (size_t i = 0; i < expectedPeers.size(); ++i) {
+            const auto peer = expectedPeers[i];
+            EXPECT_EQ(channels_[i].remoteRank, peer);
+            EXPECT_EQ(channels_[i].channelProtocol, COMM_PROTOCOL_ROCE);
+        }
+    }
+
+    TEST_F(NhrChannelLayerTest, SkipsLayer0WhenLayer1ExistsForFullMesh)
+    {
+        const std::vector<u32> expectedPeers{0, 2, 3, 5, 7};
+        param_.opType = HcclCMDType::HCCL_CMD_ALLREDUCE;
+        param_.engine = COMM_ENGINE_CCU;
+        for (const std::vector<uint32_t>& layers : {std::vector<uint32_t>{0, 1}, std::vector<uint32_t>{0, 1, 3}}) {
+            SCOPED_TRACE(layers.size());
+            nhrStubState.layers = layers;
+            nhrStubState.queriedLayers.clear();
+            ASSERT_EQ(CalcChannels({{0, 1, 2, 3, 4, 5, 6, 7}}), HCCL_SUCCESS);
+            EXPECT_EQ(nhrStubState.queriedLayers, std::vector<u32>(expectedPeers.size(), 1));
+            ASSERT_EQ(channels_.size(), expectedPeers.size());
+            for (size_t i = 0; i < expectedPeers.size(); ++i) {
+                EXPECT_EQ(channels_[i].remoteRank, expectedPeers[i]);
+                EXPECT_EQ(channels_[i].channelProtocol, COMM_PROTOCOL_UB_CTP);
+            }
+        }
+    }
 
     // InsSendExecutor/InsRecvExecutor 的 OrchestrateOpbase 为 protected，测试子类仅做可见性提升。
     class TestableInsSendExecutor : public InsSendExecutor {
