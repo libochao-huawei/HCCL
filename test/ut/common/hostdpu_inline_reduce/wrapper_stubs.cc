@@ -191,6 +191,6 @@ void CostModelManager::CalcDpuLatencyParams(int stepNum, int syncNum, int channe
 
 /* UT 未编译 dpu_alg_data_trans_wrapper.cc（探测函数实现所在文件），按能力开关提供探测桩：
  * 默认 false 时 DpuBatchTransfer 回退逐片带 notify，既有断言不受影响。 */
-bool DpuProbeWriteNbiUsable(ChannelHandle channel) { return channel != 0 && g_writeNbiSupportFlag; }
+bool DpuProbeWriteNbiUsable() { return g_writeNbiSupportFlag; }
 
 } // namespace ops_hccl

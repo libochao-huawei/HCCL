@@ -382,23 +382,6 @@ HcclResult DpuBatchTransfer(std::vector<DpuTransferCtx>& pairs, ThreadHandle thr
     }
     const u32 execTimeout = ExecTimeoutManager::Instance().GetExecTimeout();
 
-    // ====== Phase 0: 末片notify优化能力判定（能力缺失回退逐片带 notify）======
-    bool plainWriteSupported = false;
-    for (auto& p : pairs) {
-        if (p.hasSend() && p.txCh != nullptr && p.txCh->handle != 0) {
-            plainWriteSupported = DpuProbeWriteNbiUsable(p.txCh->handle);
-            break;
-        }
-    }
-    if (!plainWriteSupported) {
-        for (auto& p : pairs) {
-            if (p.hasRecv() && p.rxCh != nullptr && p.rxCh->handle != 0) {
-                plainWriteSupported = DpuProbeWriteNbiUsable(p.rxCh->handle);
-                break;
-            }
-        }
-    }
-
     // ====== Phase 1: 前同步 — 批量 rx Record + tx Wait ======
     for (auto& p : pairs) {
         if (p.hasRecv()) {
@@ -420,7 +403,7 @@ HcclResult DpuBatchTransfer(std::vector<DpuTransferCtx>& pairs, ThreadHandle thr
             for (u32 i = 0; i < sliceNum; i++) {
                 void* dst = static_cast<s8*>(p.txDstSlices[i].addr_) + p.txDstSlices[i].offset_;
                 void* src = static_cast<s8*>(p.txSrcSlices[i].addr_) + p.txSrcSlices[i].offset_;
-                if (plainWriteSupported && (i + 1 < sliceNum)) {
+                if (DpuProbeWriteNbiUsable() && (i + 1 < sliceNum)) {
                     CHK_RET(static_cast<HcclResult>(
                         HcommWriteNbiOnThread(thread, p.txCh->handle, dst, src, p.txSrcSlices[i].size_)));
                     if (i + 2 == sliceNum) {
@@ -451,7 +434,7 @@ HcclResult DpuBatchTransfer(std::vector<DpuTransferCtx>& pairs, ThreadHandle thr
         if (!p.hasRecv()) {
             continue;
         }
-        if (plainWriteSupported) {
+        if (DpuProbeWriteNbiUsable()) {
             // 发送端仅末片携带 notify，接收端每对端仅等待一次（与对端镜像，notify 收支平衡）
             CHK_RET(static_cast<HcclResult>(
                 HcommChannelNotifyWaitOnThread(thread, p.rxCh->handle, NOTIFY_IDX_DATA_SIGNAL, execTimeout)));

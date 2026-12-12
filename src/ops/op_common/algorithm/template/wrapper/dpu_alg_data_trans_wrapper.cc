@@ -11,34 +11,16 @@
 #include "dpu_alg_data_trans_wrapper.h"
 #include "exec_timeout_manager.h"
 #include "hcomm_primitives.h"
+#include "hcomm_primitives_dl.h"
 #ifndef AICPU_COMPILE
 #include "dlsym_common.h"
 #include "hcomm_dlsym.h"
-#include "hcomm_primitives_dl.h"
 #include "log.h"
 #endif
 
 namespace ops_hccl {
 
-bool DpuProbeWriteNbiUsable(ChannelHandle channel)
-{
-    if (channel == 0) {
-        return false;
-    }
-#ifndef AICPU_COMPILE
-    // 设备代际门控（与 HCOMM 实现同源）：内置通道 WriteNbi 仅 950 及后续代际真实支持，其余平台一律
-    // 返回 E_NOT_SUPPORT（host-DPU 既定平台 910B 亦然，而符号在非 950 平台同样导出），不门控则首片写即中断集合通信
-    HcclDevType deviceType = HcclDevType::DEV_TYPE_COUNT;
-    if (HcclGetDeviceType(deviceType) != HCCL_SUCCESS || !EqualToOrGreaterThan950(deviceType)) {
-        return false;
-    }
-    // 能力仅取 dlsym 符号支持标志（INIT_SUPPORT_FLAG 初始化一次，进程内不变），无数据面副作用；
-    // 老 HCOMM 无该原语符号时标志为 false，调用方回退逐片带 notify
-    return HcommIsSupportHcommWriteNbiOnThread();
-#else
-    return false;
-#endif
-}
+bool DpuProbeWriteNbiUsable() { return HcommIsSupportHcommWriteNbiOnThread(); }
 
 HcclResult HcommChannelDrainOnThreadWithCompat(ThreadHandle thread, ChannelHandle channel, bool isDrainSupported)
 {
@@ -76,7 +58,6 @@ HcclResult DpuSendRecvWrite(const SendRecvInfo& sendRecvInfo, ThreadHandle threa
     const ChannelInfo& recvChannel = sendRecvInfo.sendRecvChannels_.rxChannel_;
     u32 repeatNum = srcSlices.size();
     // 末片notify优化：前 n-1 片普通写不消耗对端 RQE，仅末片携带 notify；能力缺失回退逐片带 notify
-    const bool plainWriteSupported = repeatNum > 0 && DpuProbeWriteNbiUsable(sendChannel.handle);
     // 向write rank发送tx同步，确保该rank的hcclBuffer可用
     // 这里只是在host上向device下任务，所以实际在host侧不会因为wait而阻塞
     CHK_RET(static_cast<HcclResult>(HcommChannelNotifyRecordOnThread(thread, recvChannel.handle, NOTIFY_IDX_ACK)));
@@ -88,7 +69,7 @@ HcclResult DpuSendRecvWrite(const SendRecvInfo& sendRecvInfo, ThreadHandle threa
         const DataSlice dstSlcie = dstSlices[i];
         void* dst = static_cast<void*>(static_cast<s8*>(dstSlcie.addr_) + dstSlcie.offset_);
         void* src = static_cast<void*>(static_cast<s8*>(srcSlice.addr_) + srcSlice.offset_);
-        if (plainWriteSupported && (static_cast<u32>(i) + 1 < repeatNum)) {
+        if (DpuProbeWriteNbiUsable() && (static_cast<u32>(i) + 1 < repeatNum)) {
             // 同一 QP 的 WQE 严格保序，末片 notify 到达即代表该批全部落盘，前 n-1 片无需 notify
             CHK_RET(
                 static_cast<HcclResult>(HcommWriteNbiOnThread(thread, sendChannel.handle, dst, src, srcSlice.size_)));
@@ -106,7 +87,7 @@ HcclResult DpuSendRecvWrite(const SendRecvInfo& sendRecvInfo, ThreadHandle threa
     if (recvChannel.handle != sendChannel.handle) {
         CHK_RET(HcommChannelDrainOnThreadWithCompat(thread, recvChannel.handle, isDrainSupported));
     }
-    if (plainWriteSupported) {
+    if (repeatNum > 0 && DpuProbeWriteNbiUsable()) {
         // 发送端仅末片携带 notify，接收端每对端仅等待一次（与对端 DpuRecvWrite 的回敬次数镜像）
         CHK_RET(static_cast<HcclResult>(
             HcommChannelNotifyWaitOnThread(thread, recvChannel.handle, NOTIFY_IDX_DATA_SIGNAL, execTimeout)));
@@ -128,7 +109,6 @@ HcclResult DpuSendWrite(const DataInfo& sendInfo, ThreadHandle thread, bool isDr
     const ChannelInfo& sendChannel = sendInfo.channel_;
     u32 sliceNum = srcSlices.size();
     // 末片notify优化：同上，前 n-1 片普通写、仅末片携带 notify；能力缺失自动回退逐片带 notify。
-    const bool plainWriteSupported = sliceNum > 0 && DpuProbeWriteNbiUsable(sendChannel.handle);
     CHK_RET(static_cast<HcclResult>(HcommChannelNotifyRecordOnThread(thread, sendChannel.handle, NOTIFY_IDX_ACK)));
     CHK_RET(static_cast<HcclResult>(
         HcommChannelNotifyWaitOnThread(thread, sendChannel.handle, NOTIFY_IDX_ACK, execTimeout)));
@@ -137,7 +117,7 @@ HcclResult DpuSendWrite(const DataInfo& sendInfo, ThreadHandle thread, bool isDr
         const DataSlice dstSlcie = dstSlices[i];
         void* dst = static_cast<void*>(static_cast<s8*>(dstSlcie.addr_) + dstSlcie.offset_);
         void* src = static_cast<void*>(static_cast<s8*>(srcSlice.addr_) + srcSlice.offset_);
-        if (plainWriteSupported && (static_cast<u32>(i) + 1 < sliceNum)) {
+        if (DpuProbeWriteNbiUsable() && (static_cast<u32>(i) + 1 < sliceNum)) {
             CHK_RET(
                 static_cast<HcclResult>(HcommWriteNbiOnThread(thread, sendChannel.handle, dst, src, srcSlice.size_)));
             if (static_cast<u32>(i) + 2 == sliceNum) {
@@ -161,11 +141,10 @@ HcclResult DpuRecvWrite(const DataInfo& recvInfo, ThreadHandle thread, bool isDr
     const ChannelInfo& recvChannel = recvInfo.channel_;
     u32 sliceNum = srcSlices.size();
     // 末片notify优化镜像：仅等待/回敬一次 DATA_SIGNAL（与对端镜像），能力缺失回退逐片 Record/Wait
-    const bool plainWriteSupported = sliceNum > 0 && DpuProbeWriteNbiUsable(recvChannel.handle);
     CHK_RET(static_cast<HcclResult>(HcommChannelNotifyRecordOnThread(thread, recvChannel.handle, NOTIFY_IDX_ACK)));
     CHK_RET(static_cast<HcclResult>(
         HcommChannelNotifyWaitOnThread(thread, recvChannel.handle, NOTIFY_IDX_ACK, execTimeout)));
-    if (plainWriteSupported) {
+    if (sliceNum > 0 && DpuProbeWriteNbiUsable()) {
         CHK_RET(static_cast<HcclResult>(
             HcommChannelNotifyWaitOnThread(thread, recvChannel.handle, NOTIFY_IDX_DATA_SIGNAL, execTimeout)));
     } else {
