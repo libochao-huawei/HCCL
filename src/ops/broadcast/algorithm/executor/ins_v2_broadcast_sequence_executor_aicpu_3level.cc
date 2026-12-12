@@ -832,16 +832,6 @@ std::vector<CostModelParam> BroadcastSequenceMesh1dNHRNHRExecutor<
     if (!MatchTopoForProbe<AlgTopoMatch>(
             topoInfo, algHierarchyInfo, algName, "[InsV2BroadcastSequenceExecutorAicpu3Level][CalcCostCoeff]",
             TopoProbeScene::PROBE_CALC_COST_COEFF)) {
-        netTypeLevel0_ = CommTopo::COMM_TOPO_1DMESH;
-        netTypeLevel1_ = CommTopo::COMM_TOPO_1DMESH;
-        netTypeLevel2_ = CommTopo::COMM_TOPO_1DMESH;
-        portNumLevel0_ = {1};
-        portNumLevel1_ = {1};
-        portNumLevel2_ = {1};
-        lastIsPod_ = false;
-        lastRankSizeLevel0_ = 0;
-        lastRankSizeLevel1_ = 0;
-        lastRankSizeLevel2_ = 0;
         return {};
     }
     u32 rankSize = topoInfo->userRankSize;
@@ -877,17 +867,6 @@ std::vector<CostModelParam> BroadcastSequenceMesh1dNHRNHRExecutor<
         return {};
     }
 
-    // 缓存给 const GetAlgNetMeta 使用（当前分支 GetAlgNetMeta 无 algName 入参，无法重跑 topomatch）
-    netTypeLevel0_ = netTypeLevel0;
-    netTypeLevel1_ = netTypeLevel1;
-    netTypeLevel2_ = netTypeLevel2;
-    portNumLevel0_ = portNumLevel0;
-    portNumLevel1_ = portNumLevel1;
-    portNumLevel2_ = portNumLevel2;
-    lastIsPod_ = isPod;
-    lastRankSizeLevel0_ = rankSizeLevel0;
-    lastRankSizeLevel1_ = rankSizeLevel1;
-    lastRankSizeLevel2_ = rankSizeLevel2;
     float r0 = static_cast<float>(rankSizeLevel0);
     float r1 = static_cast<float>(rankSizeLevel1);
     float r2 = static_cast<float>(rankSizeLevel2);
@@ -946,20 +925,45 @@ AlgNetMeta BroadcastSequenceMesh1dNHRNHRExecutor<
     InsAlgTemplate5>::
     GetAlgNetMeta(const TopoInfoWithNetLayerDetails* topoInfo, const OpParam& param, const char* algName) const
 {
-    (void)topoInfo;
     (void)param;
-    (void)algName;
+    // GetAlgExec 每次返回新实例，CalcCostCoeff 的实例内缓存跨实例不可达，必须在此重跑 topomatch 现算
+    AlgHierarchyInfoForAllLevel algHierarchyInfo;
+    if (!MatchTopoForProbe<AlgTopoMatch>(
+            topoInfo, algHierarchyInfo, algName, "[InsV2BroadcastSequenceExecutorAicpu3Level][GetAlgNetMeta]",
+            TopoProbeScene::PROBE_GET_ALG_NET_META)) {
+        return {};
+    }
+    const auto& physIdx = algHierarchyInfo.physicalIdxForAlgoLevels;
+    const auto& infos = algHierarchyInfo.infos;
+    // 匹配成功不代表产物已填充，取下标前按仓内同场景守卫口径校验（防越界读）
+    CHK_PRT_RET(
+        physIdx.empty() || physIdx[0].empty() || (physIdx.size() > 1 && physIdx[1].empty())
+            || (physIdx.size() > 2 && physIdx[2].empty()) || infos.empty() || infos[0].empty()
+            || (infos.size() > 1 && infos[1].empty()) || (infos.size() > 2 && infos[2].empty()),
+        HCCL_ERROR("[InsV2BroadcastSequenceExecutorAicpu3Level][GetAlgNetMeta] physicalIdxForAlgoLevels or infos "
+                   "is empty."),
+        {});
+    u32 physIdxLevel0 = static_cast<u32>(physIdx[0][0]); // MESH_CONCUR 类型，取 [0][0] 为 mesh 层
+    u32 physIdxLevel1 = (physIdx.size() > 1) ? static_cast<u32>(physIdx[1][0]) : physIdxLevel0;
+    u32 physIdxLevel2 = (physIdx.size() > 2) ? static_cast<u32>(physIdx[2][0]) : physIdxLevel0;
+    CommTopo netTypeLevel0 = GetPhysicalLevelTopoType(topoInfo, physIdxLevel0);
+    CommTopo netTypeLevel1 = GetPhysicalLevelTopoType(topoInfo, physIdxLevel1);
+    CommTopo netTypeLevel2 = GetPhysicalLevelTopoType(topoInfo, physIdxLevel2);
+    u32 rs0 = infos[0][0].size();
+    u32 rs1 = (infos.size() > 1) ? infos[1][0].size() : 1;
+    u32 rs2 = (infos.size() > 2) ? infos[2][0].size() : 1;
+    // dataRatios 含 1/(r0*r1)，rs0/rs1 为 0 会复现 inf（CalcAlgCost 按 >0 保留 inf）
+    CHK_PRT_RET(
+        rs0 == 0 || rs1 == 0,
+        HCCL_ERROR("[InsV2BroadcastSequenceExecutorAicpu3Level][GetAlgNetMeta] rankSizeLevel0/1 is 0, division "
+                   "by zero."),
+        {});
+
+    float r0 = static_cast<float>(rs0);
+    float r1 = static_cast<float>(rs1);
+    float r2 = static_cast<float>(rs2);
+    bool skipLevel2 = (rs2 <= 1);
     AlgNetMeta meta;
-    CommTopo netTypeLevel0 = netTypeLevel0_;
-    CommTopo netTypeLevel1 = netTypeLevel1_;
-    CommTopo netTypeLevel2 = netTypeLevel2_;
-    float r0 = static_cast<float>(lastRankSizeLevel0_);
-    float r1 = static_cast<float>(lastRankSizeLevel1_);
-    float r2 = static_cast<float>(lastRankSizeLevel2_);
-    bool skipLevel2 = (lastRankSizeLevel2_ <= 1);
-    u32 rs0 = lastRankSizeLevel0_;
-    u32 rs1 = lastRankSizeLevel1_;
-    u32 rs2 = lastRankSizeLevel2_;
     if (skipLevel2) {
         meta.netTypes = {netTypeLevel0, netTypeLevel1, netTypeLevel1, netTypeLevel0, netTypeLevel0};
         meta.intraGroupMode = CostAggMode::SUM; // 4步顺序执行 + executor固定开销
