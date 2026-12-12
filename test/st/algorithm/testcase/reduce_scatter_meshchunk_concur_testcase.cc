@@ -72,3 +72,15 @@ TEST_F(ST_REDUCE_SCATTER_AICPU_CONCUR_TEST, st_reduce_scatter_a5_aicpu_meshchunk
     auto reduceOp = HcclReduceOp::HCCL_REDUCE_SUM;     // 规约算子
     RunReduceScatterAicpuA5(topoMeta, recvCount, dataType, reduceOp);
 }
+
+// 极小数据强制选路回退：硬前提拒绝后应回退老算法跑通，而非 NOT_SUPPORT 报错
+TEST_F(ST_REDUCE_SCATTER_AICPU_CONCUR_TEST, st_reduce_scatter_a5_aicpu_meshchunkconcur_2s8r_fp32_tiny_fallback_test)
+{
+    setenv("HCCL_ALGO", CONCUR_NHR_HCCL_ALGO, 1);
+    TopoMeta topoMeta;
+    GenTopoMeta(topoMeta, 1, 2, 8);
+    auto recvCount = 1;                                // 极小数据量: 选择期硬前提回退
+    auto dataType = HcclDataType::HCCL_DATA_TYPE_FP32; // 数据类型
+    auto reduceOp = HcclReduceOp::HCCL_REDUCE_SUM;     // 规约算子
+    RunReduceScatterAicpuA5(topoMeta, recvCount, dataType, reduceOp);
+}

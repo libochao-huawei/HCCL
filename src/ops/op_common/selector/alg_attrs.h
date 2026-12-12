@@ -86,6 +86,9 @@ struct OpAttrs {
     // 定制算子过滤条件，由 costtable 每次算子调用时过滤。
     // 返回 true：保留该算法参与 cost 竞争；返回 false：过滤掉该算法。
     std::function<bool(const OpParam&, const TopoInfoWithNetLayerDetails*)> opCustomCheck = nullptr;
+    // 算子前提条件（硬检查）：与 opCustomCheck 同签名，但无条件执行，不受 HCCL_ALGO preferred /
+    // tuner 跳过。违反物理运行前提的算法在选择期即被过滤回退自动选路，而非运行期失败。
+    std::function<bool(const OpParam&, const TopoInfoWithNetLayerDetails*)> opPrecondCheck = nullptr;
     // 优先级算子条件，在过滤完成后从可运行算法中筛选。
     // 返回 true：该算法被优先选中（仅保留返回 true 的算法）；返回 false：正常参与 cost 竞争。
     std::function<bool(const OpParam&, const TopoInfoWithNetLayerDetails*)> opPriorityCheck = nullptr;

@@ -624,6 +624,22 @@ REGISTER_ALG_ATTRS(
         u64 perRankSize = opParam.DataDes.count * DATATYPE_SIZE_TABLE[opParam.DataDes.dataType];
         u64 totalSize = perRankSize * topo->userRankSize;
         return totalSize > RS_AICPU_SEQUENCE_SIZE_THRESHOLD;
+    };
+    // 极小数据物理前提：每对端最小切片 count/(T-1) 小于通道数时轮转必留空槽，须在选择期拒绝；
+    // 通道数按 1+8 口 worst case（选路期拿不到真实分组），KB 级保守区间回退属预期代价；
+    // T 取 rank graph 的 localNetInsSizeOfLayer[0]（950+ 设备 serverNum 恒 0，仅旧设备兜底）
+    op.opPrecondCheck = [](const OpParam& opParam, const TopoInfoWithNetLayerDetails* topo) -> bool {
+        constexpr u32 maxChannelsPerPeer = 1 + 8;
+        const std::vector<u32>& insSizeOfLayer = topo->netLayerDetails.localNetInsSizeOfLayer;
+        u32 level0RankSize = !insSizeOfLayer.empty() ? insSizeOfLayer[0] :
+                                                       (topo->serverNum > 0 ? topo->userRankSize / topo->serverNum : 0);
+        bool pass = level0RankSize <= 1 || opParam.DataDes.count / (level0RankSize - 1) >= maxChannelsPerPeer;
+        HCCL_INFO(
+            "[MeshChunkConcurNHR][opPrecondCheck] count[%llu], level0RankSize[%u], netLayerInsNum[%zu], "
+            "serverNum[%u], userRankSize[%u], pass[%d]",
+            opParam.DataDes.count, level0RankSize, insSizeOfLayer.size(), topo->serverNum, topo->userRankSize,
+            static_cast<int>(pass));
+        return pass;
     });
 REGISTER_EXECUTOR_BY_TWO_TEMPS(
     HcclCMDType::HCCL_CMD_REDUCE_SCATTER, AicpuReduceScatterSequenceMeshNHRAicpuReduce,

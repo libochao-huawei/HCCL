@@ -140,6 +140,12 @@ OpMatchResult CheckAlgoMatchOpWithReason(
         result.reason = "isSupportFloatOrderPreserved=false with order-preserved";
         return result;
     }
+    // 硬前提：无条件执行，preferred/tuner 不可绕过（同 topoPrecondCheck）
+    if (op.opPrecondCheck && !op.opPrecondCheck(opParam, topoInfo)) {
+        result.matched = false;
+        result.reason = "opPrecondCheck returned false (hard precondition)";
+        return result;
+    }
     if (needSoftPolicyCheck && op.opCustomCheck && !op.opCustomCheck(opParam, topoInfo)) {
         result.matched = false;
         result.reason = "opCustomCheck returned false";
