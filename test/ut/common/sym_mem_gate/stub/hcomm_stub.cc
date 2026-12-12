@@ -19,6 +19,7 @@ unsigned g_utSymWinFailFirstN = 0;
 bool g_utDeviceQueryOk = true;
 bool g_utMainboardInfoOk = false;
 long long g_utMainboardId = 0;
+bool g_utIsDevType960 = false;
 
 void UtDeviceStubReset()
 {
@@ -26,6 +27,7 @@ void UtDeviceStubReset()
     g_utDeviceQueryOk = true;
     g_utMainboardInfoOk = false;
     g_utMainboardId = 0;
+    g_utIsDevType960 = false;
 }
 
 void UtSymWinStubReset()

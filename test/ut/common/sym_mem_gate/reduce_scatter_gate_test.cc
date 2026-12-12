@@ -17,6 +17,7 @@
 //   3. ReduceScatter 参数门禁：in-place、INT64、PROD、非白名单算法
 //   4. 算子白名单收口：ReduceScatter 放行、ReduceScatterV 拒（与 RS 同 case 分支但不进白名单）
 //   5. MultiLink 算法两级以内纯 CLOS 放行，超过两级或含 MESH 层拒绝
+//   6. 960 设备的 CLOS 拓扑通道（不限级数、不依赖主板）：放行；非 960 设备、含非 CLOS 层、混 PCIe、MESH_1D_CLOS 排除
 
 #include <gtest/gtest.h>
 
@@ -240,5 +241,103 @@ TEST_F(DayuSymMemGateTest, MultiLinkAlgAllowedOnUpToTwoLevelClos)
     topo_.topoInstDetailsOfLayer[0].rankNumForTopoType[CommTopo::COMM_TOPO_1DMESH] = {1};
     EXPECT_FALSE(IsReduceOpSymMemDeterministic(
         "AicpuReduceScatterSoleNHRMultiLink", &topo_, HcclCMDType::HCCL_CMD_REDUCE_SCATTER));
+}
+
+// ---------------- 960 设备的 CLOS 拓扑通道（不限级数、不依赖主板） ----------------
+
+class ClosTopologyGateTest : public DayuSymMemGateTest {
+protected:
+    void SetUp() override
+    {
+        DayuSymMemGateTest::SetUp();
+        // 本通道只看设备类型与拓扑：沿用「取不到主板 ID」的默认桩，设备类型桩设为 960
+        g_utIsDevType960 = true;
+    }
+};
+
+TEST_F(ClosTopologyGateTest, MultiLinkAllowedOnSingleLevelClos)
+{
+    // 单级 CLOS + AICPU_TS + MultiLink 白名单 → 放行，双侧探测
+    EXPECT_EQ(RefreshSymmetricMemory(param_, &topo_), HCCL_SUCCESS);
+    EXPECT_TRUE(param_.supportSymmetricMemory);
+    EXPECT_EQ(g_utSymWinGetCalls, 2U);
+    EXPECT_NE(param_.inputSymWindow, nullptr);
+    EXPECT_NE(param_.outputSymWindow, nullptr);
+}
+
+TEST_F(ClosTopologyGateTest, RejectedOnNon960Device)
+{
+    // 大禹机型只存在于 950：非 960 设备的单级 CLOS 不走本通道，仅由大禹机型通道决定
+    g_utIsDevType960 = false;
+    EXPECT_EQ(RefreshSymmetricMemory(param_, &topo_), HCCL_SUCCESS);
+    EXPECT_FALSE(param_.supportSymmetricMemory);
+    EXPECT_EQ(g_utSymWinGetCalls, 0U);
+}
+
+TEST_F(ClosTopologyGateTest, MultiLinkAllowedOnTwoLevelPureClos)
+{
+    // 通道不限级数：两级纯 CLOS 放行；MultiLink 的确定性白名单同样允许两级以内纯 CLOS
+    SetClosTopoLevels(TOPO_LEVEL_NUM_2);
+    EXPECT_EQ(RefreshSymmetricMemory(param_, &topo_), HCCL_SUCCESS);
+    EXPECT_TRUE(param_.supportSymmetricMemory);
+    EXPECT_EQ(g_utSymWinGetCalls, 2U);
+}
+
+TEST_F(ClosTopologyGateTest, SoleNhrAllowedOnThreeLevelPureClos)
+{
+    // 通道不限级数：三级纯 CLOS 仍放行；MultiLink 超过两级不在确定性白名单内，故换用 SoleNHR
+    SetClosTopoLevels(TOPO_LEVEL_NUM_3);
+    SetAlg("AicpuReduceScatterSoleNHR");
+    EXPECT_EQ(RefreshSymmetricMemory(param_, &topo_), HCCL_SUCCESS);
+    EXPECT_TRUE(param_.supportSymmetricMemory);
+    EXPECT_EQ(g_utSymWinGetCalls, 2U);
+}
+
+TEST_F(ClosTopologyGateTest, MultiLinkRejectedOnThreeLevelPureClos)
+{
+    // 通道不限级数，但 MultiLink 的确定性白名单只到两级：三级下选到 MultiLink 不放行
+    SetClosTopoLevels(TOPO_LEVEL_NUM_3);
+    EXPECT_EQ(RefreshSymmetricMemory(param_, &topo_), HCCL_SUCCESS);
+    EXPECT_FALSE(param_.supportSymmetricMemory);
+    EXPECT_EQ(g_utSymWinGetCalls, 0U);
+}
+
+TEST_F(ClosTopologyGateTest, RejectedWhenLayerIsNotClos)
+{
+    // Unknown topo 默认回退为 CLOS、但各层并非全交换的组网：逐层核对不通过，不放行
+    SetClosTopoLevels(TOPO_LEVEL_NUM_2);
+    topo_.topoInstDetailsOfLayer[1].topoInstNum = 2;
+    topo_.topoInstDetailsOfLayer[1].rankNumForTopoType[CommTopo::COMM_TOPO_1DMESH] = {1};
+    EXPECT_EQ(RefreshSymmetricMemory(param_, &topo_), HCCL_SUCCESS);
+    EXPECT_FALSE(param_.supportSymmetricMemory);
+    EXPECT_EQ(g_utSymWinGetCalls, 0U);
+}
+
+TEST_F(ClosTopologyGateTest, RejectedOnPcieMix)
+{
+    // L0 混 PCIe 链路：与 Server 通道口径一致，排除
+    topo_.level0PcieMix = true;
+    EXPECT_EQ(RefreshSymmetricMemory(param_, &topo_), HCCL_SUCCESS);
+    EXPECT_FALSE(param_.supportSymmetricMemory);
+    EXPECT_EQ(g_utSymWinGetCalls, 0U);
+}
+
+TEST_F(ClosTopologyGateTest, RejectedOnMesh1dClosTopo)
+{
+    // MESH_1D_CLOS（UBX）不走单级 CLOS 通道：MultiLink 亦不在 UBX 白名单，不放行
+    topo_.level0Topo = Level0Shape::MESH_1D_CLOS;
+    EXPECT_EQ(RefreshSymmetricMemory(param_, &topo_), HCCL_SUCCESS);
+    EXPECT_FALSE(param_.supportSymmetricMemory);
+    EXPECT_EQ(g_utSymWinGetCalls, 0U);
+}
+
+TEST_F(ClosTopologyGateTest, AllGatherAllowedWithoutAlgWhitelist)
+{
+    // AG/BC/A2A/Scatter 不查算法：单级 CLOS 通道直接放行，与 Server 通道口径一致
+    param_.opType = HcclCMDType::HCCL_CMD_ALLGATHER;
+    SetAlg("AicpuAllGatherSoleNHR");
+    EXPECT_EQ(RefreshSymmetricMemory(param_, &topo_), HCCL_SUCCESS);
+    EXPECT_TRUE(param_.supportSymmetricMemory);
+    EXPECT_EQ(g_utSymWinGetCalls, 2U);
 }
 } // namespace

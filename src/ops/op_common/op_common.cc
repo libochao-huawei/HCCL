@@ -5750,7 +5750,10 @@ static bool IsDayuSymMemAllowedOp(HcclCMDType opType)
 
 HcclResult RefreshSymmetricMemory(OpParam& param, const TopoInfoWithNetLayerDetails* topoInfo)
 {
-    // 基础门禁与算子入口一致：版本、单算子模式、AICPU_TS引擎、MESH_1D一级拓扑、非 PCIe（含混合）组网。
+    // 基础门禁与算子入口一致：版本、单算子模式、非 PCIe（含混合）组网；拓扑通道四类：
+    // UBX（MESH_1D_CLOS，按「引擎+算法」白名单）、Server（一级拓扑为 MESH_1D + AICPU_TS）、
+    // CLOS（仅 960 设备，各层均为纯 CLOS、不限拓扑级数，对称窗口零拷贝语义与 MESH_1D 一致，同口径放行）、
+    // 大禹机型（两级以内纯 CLOS + AICPU_TS，需大禹主板 ID）。
     // level0PcieMix 覆盖"L0 存在任何 PCIe 链路"（混合与纯 PCIe 均为 true）：此处与 scatter.cc /
     // reduce_scatter_v.cc 两个入口的 !level0PcieMix 对齐，作为公共层统一兜底——尤其覆盖 CCU→AICPU
     // 回退路径的补探测（入口条件不满足未探测、symMemChecked=false 时由本函数补测，若缺此检查
@@ -5772,13 +5775,20 @@ HcclResult RefreshSymmetricMemory(OpParam& param, const TopoInfoWithNetLayerDeta
     bool symMemAllowedUBX = isUBX && (ubxAicpuTsAlgOk || ubxAivAlgOk);
     bool symMemAllowedServer = topoInfo->level0Topo == Level0Shape::MESH_1D
                                && param.engine == CommEngine::COMM_ENGINE_AICPU_TS && !topoInfo->level0PcieMix;
+    // CLOS 通道仅对 960 设备生效：大禹机型只存在于 950，其 CLOS 组网由下方机型通道承接，两条通道互不重叠。
+    // 通道不限制拓扑级数；IsEveryTopoLevelClos 逐层核对纯 CLOS，排除 Unknown topo 默认回退为 CLOS、
+    // 但各层并非全交换的组网。!level0PcieMix 与 Server 通道口径对齐；MESH_1D_CLOS 不走本通道（由 UBX 通道
+    // 白名单承接）。
+    bool symMemAllowedClos = AutoSelectorBase::IsDevType960() && topoInfo->level0Topo == Level0Shape::CLOS
+                             && IsEveryTopoLevelClos(topoInfo) && param.engine == CommEngine::COMM_ENGINE_AICPU_TS
+                             && !topoInfo->level0PcieMix;
     bool isDayu = false;
     CHK_RET(CheckDayuMainboard(isDayu));
     const bool symMemAllowedDayu = isDayu && param.engine == CommEngine::COMM_ENGINE_AICPU_TS
                                    && !topoInfo->level0PcieMix && topoInfo->topoLevelNums <= TOPO_LEVEL_NUM_2
                                    && IsEveryTopoLevelClos(topoInfo);
     bool symMemAllowed = hcommVersion >= CANN_VERSION(9, 1, 0) && param.opMode == OpMode::OPBASE
-                         && (symMemAllowedUBX || symMemAllowedServer || symMemAllowedDayu)
+                         && (symMemAllowedUBX || symMemAllowedServer || symMemAllowedClos || symMemAllowedDayu)
                          && IsOpSymMemAllowed(param, topoInfo);
     if (symMemAllowed && symMemAllowedDayu && !IsDayuSymMemAllowedOp(param.opType)) {
         symMemAllowed = false;

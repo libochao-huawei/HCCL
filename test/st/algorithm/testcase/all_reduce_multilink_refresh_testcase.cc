@@ -25,6 +25,7 @@ int32_t currentDevice = 0;
 aclError getDeviceResult = ACL_SUCCESS;
 int64_t boardId = 0x48;
 unsigned boardQueries = 0;
+HcclDevType deviceType = HcclDevType::DEV_TYPE_950; // HcclGetDeviceType 桩的返回值，仅 960 单级 CLOS 通道的用例改为 960
 uint32_t queriedDevice = 0;
 class MultiLinkRefresh : public testing::Test {
 protected:
@@ -36,6 +37,7 @@ protected:
         getDeviceResult = ACL_SUCCESS;
         boardId = 0x48;
         boardQueries = 0;
+        deviceType = HcclDevType::DEV_TYPE_950;
         queriedDevice = 0;
         topo.level0Topo = Level0Shape::CLOS;
         SetClosTopoLevels(1);
@@ -95,6 +97,14 @@ extern "C" aclError aclrtGetDeviceInfo(uint32_t device, aclrtDevAttr attr, int64
     queriedDevice = device;
     *id = boardId;
     return ACL_SUCCESS;
+}
+
+// auto_selector_base.cc 的 IsDevType960 经此获取设备类型。代理库中的同名桩依赖 SimWorld，而本目标不初始化
+// 仿真世界，故在本可执行文件内覆盖：默认 950，仅 960 单级 CLOS 通道的用例改为 960
+extern "C" HcclResult HcclGetDeviceType(HcclDevType& devType)
+{
+    devType = deviceType;
+    return HCCL_SUCCESS;
 }
 
 extern "C" HcclResult
@@ -259,6 +269,24 @@ TEST_F(MultiLinkRefresh, DayuEligibilityRequiresEveryLevelClos)
     topo.level0Topo = Level0Shape::MESH_1D_CLOS;
     topo.topoInstDetailsOfLayer[0].topoInstNum = 2;
     topo.topoInstDetailsOfLayer[0].rankNumForTopoType[CommTopo::COMM_TOPO_1DMESH] = {1};
+    ExpectFlag(false);
+    EXPECT_EQ(probes, 2U);
+}
+
+TEST_F(MultiLinkRefresh, ClosOn960IgnoresMainboardAndLevelLimit)
+{
+    // 960 设备的 CLOS 由拓扑通道放行：不依赖主板，也不限制拓扑级数；
+    // MultiLink 超过两级不在确定性白名单内，非 960 设备（大禹所在的 950）不走该通道
+    boardId = 0x44;
+    deviceType = HcclDevType::DEV_TYPE_960;
+    ASSERT_NO_FATAL_FAILURE(Preprobe());
+    ExpectFlag(true);
+    SetClosTopoLevels(2);
+    ExpectFlag(true);
+    SetClosTopoLevels(3);
+    ExpectFlag(false);
+    SetClosTopoLevels(1);
+    deviceType = HcclDevType::DEV_TYPE_950;
     ExpectFlag(false);
     EXPECT_EQ(probes, 2U);
 }

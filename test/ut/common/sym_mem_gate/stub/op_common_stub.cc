@@ -115,6 +115,10 @@ HcclResult AutoSelectorBase::CheckMeshNumEqualToClosNum(const TopoInfoWithNetLay
     return HCCL_SUCCESS;
 }
 
+// op_common.cc RefreshSymmetricMemory 引用，真实实现定义在 auto_selector_base.cc（本 UT 不链接）。
+// 960 设备的单级 CLOS 拓扑通道依赖该判定，由用例通过 ut_stub::g_utIsDevType960 设置。
+bool AutoSelectorBase::IsDevType960() { return ut_stub::g_utIsDevType960; }
+
 // ---- AIV 指令集缓存重放路径（hccl_aiv_utils.cc 未编入本 UT）----
 // 缓存统一返回一条「对称模式下录制的 AllGather 指令集」，门禁用例只验证重放前的对称能力探测。
 u64 CalcAivCacheKeyHash(const AivOpCacheArgs& cacheKey)
