@@ -214,12 +214,12 @@ SelectorStatus ReduceScatterVAutoSelector::SelectAivAlgo(
     return SelectorStatus::NOT_MATCH;
 }
 
-SelectorStatus ReduceScatterVAutoSelector::SelectDPUAlgo(
+SelectorStatus ReduceScatterVAutoSelector::SelectNdrAlgo(
     const TopoInfoWithNetLayerDetails* topoInfo, const OpParam& opParam,
     const std::map<HcclCMDType, std::vector<HcclAlgoType>>& configAlgMap, std::string& selectAlgName) const
 {
     if (Is64BitDataType(opParam.vDataDes.dataType) && opParam.vDataDes.dataType != HcclDataType::HCCL_DATA_TYPE_INT64) {
-        HCCL_ERROR("[SelectDPUAlgo] [ReduceScatterVAutoSelector] UINT64 or FP64 are not yet supported for dpu mode.");
+        HCCL_ERROR("[SelectNdrAlgo] [ReduceScatterVAutoSelector] UINT64 or FP64 are not yet supported for dpu mode.");
         return SelectorStatus::NOT_MATCH;
     }
     std::vector<HcclAlgoType> algos = GetConfiguredAlgorithms(opParam.opType, configAlgMap);

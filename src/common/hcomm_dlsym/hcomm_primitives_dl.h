@@ -86,9 +86,9 @@ typedef struct {
 enum HostDpuFeatureId : int32_t {
     HOSTDPU_FEATURE_ID_NDA = 0,                /* NPU Direct RDMA Async 特性 */
     HOSTDPU_FEATURE_ID_PROXY_INLINEREDUCE = 1, /* Host proxy 路径 Inline-Reduce（HCOMM INLINE_REDUCE 别名同值） */
-    HOSTDPU_FEATURE_ID_NDA_INLINE_REDUCE = 2, /* Host 网卡 NDA Inline-Reduce 特性 */
-    HOSTDPU_FEATURE_ID_PROXY = 3,             /* Proxy 特性 */
-    HOSTDPU_FEATURE_ID_MAX                    /* 遍历上界哨兵，不作为特性位图 bit */
+    HOSTDPU_FEATURE_ID_NDA_INLINEREDUCE = 2,   /* Host 网卡 NDA Inline-Reduce 特性 */
+    HOSTDPU_FEATURE_ID_PROXY = 3,              /* Proxy 特性 */
+    HOSTDPU_FEATURE_ID_MAX                     /* 遍历上界哨兵，不作为特性位图 bit */
 };
 
 #ifdef __cplusplus

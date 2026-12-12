@@ -80,7 +80,7 @@ SelectorStatus AutoSelectorBase::SelectHostDpuInlineAlgo(
 {
     bool isSupportNda = false;
     if ((CheckSupportNda(opParam.hcclComm, topoInfo, isSupportNda) == HCCL_SUCCESS) && isSupportNda
-        && IsHostDpuFeatureSupported(*topoInfo, HOSTDPU_FEATURE_BIT_NDA_INLINE_REDUCE)) {
+        && IsHostDpuFeatureSupported(*topoInfo, HOSTDPU_FEATURE_BIT_NDA_INLINEREDUCE)) {
         opParam.opExecuteConfig = OpExecuteConfig::AICPU_TS;
         opParam.engine = CommEngine::COMM_ENGINE_AICPU_TS;
         if (SelectInlineNdaAlgo(topoInfo, opParam, configAlgMap, selectAlgName) == SelectorStatus::MATCH) {
@@ -114,11 +114,11 @@ SelectorStatus AutoSelectorBase::SelectHostDpuAlgo(
                 opParam.opExecuteConfig);
             return SelectorStatus::MATCH;
         }
-        HCCL_INFO("[Algo][AutoSelectorBase] SelectNdaAlgo not match, fallback to SelectDPUAlgo.");
+        HCCL_INFO("[Algo][AutoSelectorBase] SelectNdaAlgo not match, fallback to SelectNdrAlgo.");
     }
     opParam.opExecuteConfig = OpExecuteConfig::HOSTCPU;
     opParam.engine = CommEngine::COMM_ENGINE_CPU;
-    return SelectDPUAlgo(topoInfo, opParam, configAlgMap, selectAlgName);
+    return SelectNdrAlgo(topoInfo, opParam, configAlgMap, selectAlgName);
 }
 
 bool AutoSelectorBase::IsRollBackAiv(OpParam& opParam, TopoInfoWithNetLayerDetails* topoInfo)
@@ -234,7 +234,7 @@ SelectorStatus AutoSelectorBase::SelectAivAlgo(
     return SelectorStatus::NOT_MATCH;
 }
 
-SelectorStatus AutoSelectorBase::SelectDPUAlgo(
+SelectorStatus AutoSelectorBase::SelectNdrAlgo(
     const TopoInfoWithNetLayerDetails* topoInfo, const OpParam& opParam,
     const std::map<HcclCMDType, std::vector<HcclAlgoType>>& configAlgMap, std::string& selectAlgName) const
 {

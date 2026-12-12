@@ -97,6 +97,10 @@ HcclResult FeatureStubPresetCap(HcclComm comm, int8_t capState, uint32_t capBits
 
 using namespace ut;
 
+namespace ops_hccl {
+bool GetExternalInputDpuNegotiationEnable() { return ut::g_featureStub.dpuNegotiationEnable; }
+} // namespace ops_hccl
+
 /* ---------------- ACL 接口桩 ---------------- */
 // IsStreamInCaptureMode 已改由真实源码 stream_capture.cc 参与编译（判空分支直接覆盖），
 // 打桩下沉到ACL接口层：aclmdlRICaptureGetInfo 按桩开关返回捕获态，并记录调用计数与stream入参，

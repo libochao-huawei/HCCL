@@ -508,7 +508,7 @@ SelectorStatus ReduceAutoSelector::SelectAivAlgo(
     return SelectorStatus::MATCH;
 }
 
-SelectorStatus ReduceAutoSelector::SelectDPUAlgo(
+SelectorStatus ReduceAutoSelector::SelectNdrAlgo(
     const TopoInfoWithNetLayerDetails* topoInfo, const OpParam& opParam,
     const std::map<HcclCMDType, std::vector<HcclAlgoType>>& configAlgMap, std::string& selectAlgName) const
 {
@@ -585,7 +585,7 @@ SelectorStatus ReduceAutoSelector::SelectNdaAlgo(
     }
     // DpuReduceSequenceMeshNHR -> DpuReduceSequenceMeshNHRNDA(Intra/Inter四级流水),
     // DpuReducePipeLineMeshNHRNHR -> DpuReducePipeLineMeshNHRNHRNDA(三级流水)
-    // pipeline 不支持 64bit 数据类型与 PROD 归约, 与 SelectDPUAlgo 一致回退到 NDA 序列算法。
+    // pipeline 不支持 64bit 数据类型与 PROD 归约, 与 SelectNdrAlgo 一致回退到 NDA 序列算法。
     if (topoInfo->topoLevelNums > 1) {
         if ((topoInfo->deviceNumPerModule == 1) || (topoInfo->level0Topo == Level0Shape::MESH_1D)) {
             selectAlgName = "DpuReduceSequenceMeshNHRNDA";

@@ -39,6 +39,8 @@ void NdaStubReset() { g_ndaStub = NdaStubConfig{}; }
 namespace ops_hccl {
 // 防递归门控：CCU 用例不在协商子通信域上，恒为 false
 bool IsNegotiationComm(HcclComm) { return false; }
+
+bool GetExternalInputDpuNegotiationEnable() { return true; }
 } // namespace ops_hccl
 
 // NegotiateCommC/HcclCheckDpuFeatureLocal 声明于 extern "C" 块（全局 C 符号），桩必须同作用域定义，

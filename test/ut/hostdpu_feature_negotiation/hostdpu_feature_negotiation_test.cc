@@ -91,6 +91,33 @@ TEST_F(HostDpuFeatureNegotiationTest, SkipWhenNotHostDpuOnly)
     EXPECT_FALSE(ut::FeatureStubHasCtx(comm, ut::HOSTDPU_FEATURE_CAP_TAG));
 }
 
+/* ---------------- 逃生通道：dpu_negotiation=off 关闭协商（集合/P2P统一），特性位恒0 ---------------- */
+
+TEST_F(HostDpuFeatureNegotiationTest, SkipCollectiveWhenDpuNegotiationOff)
+{
+    TopoInfoWithNetLayerDetails topo;
+    SetupTopo(topo, true); // hostDPU组网 + A5(950)，其余门控均满足
+    HcclComm comm = FakeComm(0x1009);
+    g_featureStub.dpuNegotiationEnable = false;
+    ASSERT_EQ(NegotiateHostDpuFeatures(comm, HcclCMDType::HCCL_CMD_ALLREDUCE, nullptr, &topo), HCCL_SUCCESS);
+    EXPECT_EQ(topo.allDpuSupportFeatures, 0u);
+    EXPECT_EQ(g_negStub.gatherCnt, 0);
+    EXPECT_EQ(g_featureStub.checkFeatureCnt, 0);
+    EXPECT_FALSE(ut::FeatureStubHasCtx(comm, ut::HOSTDPU_FEATURE_CAP_TAG));
+}
+
+TEST_F(HostDpuFeatureNegotiationTest, SkipP2PWhenDpuNegotiationOff)
+{
+    TopoInfoWithNetLayerDetails topo;
+    SetupTopo(topo, true);
+    HcclComm comm = FakeComm(0x100a);
+    g_featureStub.dpuNegotiationEnable = false;
+    ASSERT_EQ(NegotiateHostDpuFeatures(comm, HcclCMDType::HCCL_CMD_SEND, nullptr, &topo), HCCL_SUCCESS);
+    EXPECT_EQ(topo.allDpuSupportFeatures, 0u);
+    EXPECT_EQ(g_featureStub.checkFeatureCnt, 0);
+    EXPECT_FALSE(ut::FeatureStubHasCtx(comm, ut::HOSTDPU_FEATURE_CAP_TAG));
+}
+
 TEST_F(HostDpuFeatureNegotiationTest, SkipWhenNotDev950)
 {
     TopoInfoWithNetLayerDetails topo;
@@ -152,7 +179,7 @@ TEST_F(HostDpuFeatureNegotiationTest, P2pLocalOnlyCacheHitAndCollectiveRenegotia
     // 1) 首个P2P算子写 LOCAL_ONLY 快照；2) 后续P2P命中快照零开销；
     // 3) 集合算子命中 LOCAL_ONLY 视为未协商，重入全域协商并覆盖为 NEGOTIATED
     HcclComm comm = FakeComm(0x1010);
-    const u32 localBits = HOSTDPU_FEATURE_BIT_NDA | HOSTDPU_FEATURE_BIT_NDA_INLINE_REDUCE;
+    const u32 localBits = HOSTDPU_FEATURE_BIT_NDA | HOSTDPU_FEATURE_BIT_NDA_INLINEREDUCE;
     g_featureStub.localFeatureBits = localBits;
     TopoInfoWithNetLayerDetails topo;
     SetupTopo(topo);
@@ -558,7 +585,7 @@ TEST_F(HostDpuFeatureNegotiationTest, CheckLocalSymbolMissingDegrade)
 TEST_F(HostDpuFeatureNegotiationTest, CheckLocalWriteReduceSymbolMissingClearsInlineReduceBits)
 {
     // write-reduce传输符号缺失 → inline
-    // reduce两bit（PROXY_INLINEREDUCE/NDA_INLINE_REDUCE）查询结果被清零，NDA/PROXY位保留
+    // reduce两bit（PROXY_INLINEREDUCE/NDA_INLINEREDUCE）查询结果被清零，NDA/PROXY位保留
     g_featureStub.dlsymSymbols = {"HcommEndpointCheckFeature"};
     InitDl();
     EndpointDesc ep{};
@@ -598,10 +625,10 @@ TEST_F(HostDpuFeatureNegotiationTest, CheckLocalPassThroughPerBit)
     // 查询成功：逐bit透传汇总为bitmap（bit序号=HostDpuFeatureId枚举值）
     EndpointDesc ep{};
     ep.loc.locType = ENDPOINT_LOC_TYPE_HOST;
-    g_featureStub.localFeatureBits = HOSTDPU_FEATURE_BIT_PROXY | HOSTDPU_FEATURE_BIT_NDA_INLINE_REDUCE;
+    g_featureStub.localFeatureBits = HOSTDPU_FEATURE_BIT_PROXY | HOSTDPU_FEATURE_BIT_NDA_INLINEREDUCE;
     uint32_t featureBitmap = 0;
     ASSERT_EQ(HcclCheckDpuFeatureLocal(ep, HOSTDPU_FEATURE_ALL_BITS, &featureBitmap), HCCL_SUCCESS);
-    EXPECT_EQ(featureBitmap, HOSTDPU_FEATURE_BIT_PROXY | HOSTDPU_FEATURE_BIT_NDA_INLINE_REDUCE);
+    EXPECT_EQ(featureBitmap, HOSTDPU_FEATURE_BIT_PROXY | HOSTDPU_FEATURE_BIT_NDA_INLINEREDUCE);
     EXPECT_EQ(g_featureStub.checkFeatureCnt, 4);
     EXPECT_EQ(g_featureStub.lastFeatureType, static_cast<int32_t>(HOSTDPU_FEATURE_ID_PROXY)); // 末位查询
     EXPECT_EQ(g_featureStub.lastEndpointDesc, &ep);

@@ -50,6 +50,14 @@ This environment variable supports the following configuration items:
     **Note**: This function currently supports only the Ascend 950PR&950DT products.
 <!-- end id5 -->
 
+<!-- npu="950" id9 -->
+- **dpu_negotiation**: host DPU capability negotiation switch, which controls the capability negotiation process (such as NDA and inline reduce) between nodes in a host DPU network.
+
+    This parameter supports two values: `on` (enables capability negotiation) and `off` (disables capability negotiation). Defaults to `on`.
+
+    When set to `off`, HCCL skips full-domain capability negotiation and does not enable NDA or inline reduce, falling back to the PROXY (non-inline reduce) communication path. Use this setting as an escape hatch when the negotiation process is abnormal.
+<!-- end id9 -->
+
 <!-- npu="A3" id4 -->
 - **task_monitor_interval**: operator task execution duration monitoring switch when the operator expansion mode is AI CPU.
 
@@ -73,7 +81,7 @@ This environment variable supports the following configuration items:
 ## Configuration Example
 
 ```bash
-export HCCL_DFS_CONFIG="connection_fault_detection_time:30,cluster_heartbeat:on,stuck_detection:on,inconsistent_check:off,task_monitor_interval:0"
+export HCCL_DFS_CONFIG="connection_fault_detection_time:30,cluster_heartbeat:on,stuck_detection:on,inconsistent_check:off,task_monitor_interval:0,dpu_negotiation:on"
 ```
 
 ## Applicable Products

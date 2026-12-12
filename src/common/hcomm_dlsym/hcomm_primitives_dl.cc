@@ -165,7 +165,7 @@ bool IsHcommDefaultTimeoutSupported()
 #if CANN_VERSION_NUM >= CANN_VERSION(9, 1, 0)
 // inline-reduce 特性复合判定所需的 write-reduce 传输符号：缺失时这些 bit 一律清零（bit序号=HostDpuFeatureId）
 constexpr uint32_t DPU_INLINE_REDUCE_FEATURE_BITS
-    = (1u << HOSTDPU_FEATURE_ID_NDA_INLINE_REDUCE) | (1u << HOSTDPU_FEATURE_ID_PROXY_INLINEREDUCE);
+    = (1u << HOSTDPU_FEATURE_ID_NDA_INLINEREDUCE) | (1u << HOSTDPU_FEATURE_ID_PROXY_INLINEREDUCE);
 
 HcclResult HcclCheckDpuFeatureLocal(const EndpointDesc& hostDpuEndpoint, uint32_t queryBits, uint32_t* featureBitmap)
 {

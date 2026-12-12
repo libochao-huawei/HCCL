@@ -53,6 +53,8 @@ struct AlgEnvConfig {
     double multipleDimensionSplitRatio;
     bool hcclRetryConfig[HCCL_RETRY_ENABLE_LEVEL_NUM];
     bool taskExceptionEnable;
+    bool dpuNegotiationEnable; // hostDPU能力协商开关：true(默认)走协商；false关闭协商，回落到非inline
+                               // reduce的PROXY通信路径
     std::map<HcclCMDType, std::vector<HcclAlgoType>> hcclAlgoConfig;
 
     AlgEnvConfig() { SetDefaultParams(); }
@@ -68,7 +70,8 @@ struct AlgEnvConfig {
                 DETERMINISTIC_DISABLE); // 确定性配置 0：不支持；1：支持确定性不支持规约保序；2：支持确定性&规约保序
         enableFfts = true;
         taskExceptionEnable = true;
-        aicpuCacheEnable = 1; // 默认开启aicpu cache
+        dpuNegotiationEnable = true; // 默认开启hostDPU能力协商
+        aicpuCacheEnable = 1;        // 默认开启aicpu cache
         aivOnlyMode = false;
         execTimeOutSet = false;
         execTimeout = 0;
@@ -183,6 +186,8 @@ bool RunIndependentOpExpansion(HcclDevType deviceType);
 bool GetExternalInputMultipleDimensionSplitRatio(double& multipleDimensionSplitRatio);
 
 bool GetExternalInputTaskExceptionEnable();
+
+bool GetExternalInputDpuNegotiationEnable();
 
 std::string GetEnv(std::string IdName);
 } // namespace ops_hccl

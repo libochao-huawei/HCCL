@@ -9,11 +9,11 @@
  */
 
 // IsDataTypeOrReduceTypeSpecial 的 6 处选路守护:
-//   1. all_reduce_auto_selector.cc     SelectDPUAlgo -> DpuAllReducePipeLineMeshNHRNHR
+//   1. all_reduce_auto_selector.cc     SelectNdrAlgo -> DpuAllReducePipeLineMeshNHRNHR
 //   2. all_reduce_auto_selector.cc     SelectNdaAlgo -> DpuAllReducePipeLineMeshNHRNHRNDA
-//   3. reduce_auto_selector.cc         SelectDPUAlgo -> DpuReducePipeLineMeshNHRNHR
+//   3. reduce_auto_selector.cc         SelectNdrAlgo -> DpuReducePipeLineMeshNHRNHR
 //   4. reduce_auto_selector.cc         SelectNdaAlgo -> DpuReducePipeLineMeshNHRNHRNDA
-//   5. reduce_scatter_auto_selector.cc SelectDPUAlgo -> DpuReduceScatterPipeLineMeshNHRMesh
+//   5. reduce_scatter_auto_selector.cc SelectNdrAlgo -> DpuReduceScatterPipeLineMeshNHRMesh
 //   6. reduce_scatter_auto_selector.cc SelectNdaAlgo -> DpuReduceScatterPipeLineMeshNHRMeshNDA
 // 4 种特殊入参(INT64/UINT64/FP64/PROD) × 3 个算子都必须挡住 pipeline 算法;
 // 每个守护点另配一条非特殊入参对照, 证明拓扑与数据量前置条件成立(pipeline 可达)。
@@ -72,7 +72,7 @@ OpParam MakeNormalInputParam(HcclCMDType opType)
 }
 } // namespace
 
-// ---------- 守护点 1: AllReduce SelectDPUAlgo ----------
+// ---------- 守护点 1: AllReduce SelectNdrAlgo ----------
 TEST(AllReduceDpuPipelineGuardTest, SpecialInputsFallBackToSequenceAlgo)
 {
     // given
@@ -87,13 +87,13 @@ TEST(AllReduceDpuPipelineGuardTest, SpecialInputsFallBackToSequenceAlgo)
 
     // when
     std::string int64Alg;
-    SelectorStatus int64Ret = selectorBase.SelectDPUAlgo(&topo, int64Param, {}, int64Alg);
+    SelectorStatus int64Ret = selectorBase.SelectNdrAlgo(&topo, int64Param, {}, int64Alg);
     std::string uint64Alg;
-    SelectorStatus uint64Ret = selectorBase.SelectDPUAlgo(&topo, uint64Param, {}, uint64Alg);
+    SelectorStatus uint64Ret = selectorBase.SelectNdrAlgo(&topo, uint64Param, {}, uint64Alg);
     std::string fp64Alg;
-    SelectorStatus fp64Ret = selectorBase.SelectDPUAlgo(&topo, fp64Param, {}, fp64Alg);
+    SelectorStatus fp64Ret = selectorBase.SelectNdrAlgo(&topo, fp64Param, {}, fp64Alg);
     std::string prodAlg;
-    SelectorStatus prodRet = selectorBase.SelectDPUAlgo(&topo, prodParam, {}, prodAlg);
+    SelectorStatus prodRet = selectorBase.SelectNdrAlgo(&topo, prodParam, {}, prodAlg);
 
     // then
     EXPECT_EQ(int64Ret, SelectorStatus::MATCH);
@@ -116,7 +116,7 @@ TEST(AllReduceDpuPipelineGuardTest, NonSpecialInputSelectsPipelineAlgo)
 
     // when
     std::string algName;
-    SelectorStatus ret = selectorBase.SelectDPUAlgo(&topo, param, {}, algName);
+    SelectorStatus ret = selectorBase.SelectNdrAlgo(&topo, param, {}, algName);
 
     // then
     EXPECT_EQ(ret, SelectorStatus::MATCH);
@@ -230,7 +230,7 @@ TEST(AllReduceNdaPipelineGuardTest, RankSizeZeroAtThresholdSelectsSequenceAlgo)
     EXPECT_EQ(algName, "DpuAllReduceSequenceMeshNHRNDA");
 }
 
-// ---------- 守护点 3: Reduce SelectDPUAlgo ----------
+// ---------- 守护点 3: Reduce SelectNdrAlgo ----------
 TEST(ReduceDpuPipelineGuardTest, SpecialInputsFallBackToSequenceAlgo)
 {
     // given
@@ -245,13 +245,13 @@ TEST(ReduceDpuPipelineGuardTest, SpecialInputsFallBackToSequenceAlgo)
 
     // when
     std::string int64Alg;
-    SelectorStatus int64Ret = selectorBase.SelectDPUAlgo(&topo, int64Param, {}, int64Alg);
+    SelectorStatus int64Ret = selectorBase.SelectNdrAlgo(&topo, int64Param, {}, int64Alg);
     std::string uint64Alg;
-    SelectorStatus uint64Ret = selectorBase.SelectDPUAlgo(&topo, uint64Param, {}, uint64Alg);
+    SelectorStatus uint64Ret = selectorBase.SelectNdrAlgo(&topo, uint64Param, {}, uint64Alg);
     std::string fp64Alg;
-    SelectorStatus fp64Ret = selectorBase.SelectDPUAlgo(&topo, fp64Param, {}, fp64Alg);
+    SelectorStatus fp64Ret = selectorBase.SelectNdrAlgo(&topo, fp64Param, {}, fp64Alg);
     std::string prodAlg;
-    SelectorStatus prodRet = selectorBase.SelectDPUAlgo(&topo, prodParam, {}, prodAlg);
+    SelectorStatus prodRet = selectorBase.SelectNdrAlgo(&topo, prodParam, {}, prodAlg);
 
     // then
     EXPECT_EQ(int64Ret, SelectorStatus::MATCH);
@@ -274,14 +274,14 @@ TEST(ReduceDpuPipelineGuardTest, NonSpecialInputSelectsPipelineAlgo)
 
     // when
     std::string algName;
-    SelectorStatus ret = selectorBase.SelectDPUAlgo(&topo, param, {}, algName);
+    SelectorStatus ret = selectorBase.SelectNdrAlgo(&topo, param, {}, algName);
 
     // then
     EXPECT_EQ(ret, SelectorStatus::MATCH);
     EXPECT_EQ(algName, "DpuReducePipeLineMeshNHRNHR");
 }
 
-// ---------- 守护点 4: ReduceScatter SelectDPUAlgo ----------
+// ---------- 守护点 4: ReduceScatter SelectNdrAlgo ----------
 TEST(ReduceScatterDpuPipelineGuardTest, SpecialInputsFallBackToSequenceAlgo)
 {
     // given
@@ -296,13 +296,13 @@ TEST(ReduceScatterDpuPipelineGuardTest, SpecialInputsFallBackToSequenceAlgo)
 
     // when
     std::string int64Alg;
-    SelectorStatus int64Ret = selectorBase.SelectDPUAlgo(&topo, int64Param, {}, int64Alg);
+    SelectorStatus int64Ret = selectorBase.SelectNdrAlgo(&topo, int64Param, {}, int64Alg);
     std::string uint64Alg;
-    SelectorStatus uint64Ret = selectorBase.SelectDPUAlgo(&topo, uint64Param, {}, uint64Alg);
+    SelectorStatus uint64Ret = selectorBase.SelectNdrAlgo(&topo, uint64Param, {}, uint64Alg);
     std::string fp64Alg;
-    SelectorStatus fp64Ret = selectorBase.SelectDPUAlgo(&topo, fp64Param, {}, fp64Alg);
+    SelectorStatus fp64Ret = selectorBase.SelectNdrAlgo(&topo, fp64Param, {}, fp64Alg);
     std::string prodAlg;
-    SelectorStatus prodRet = selectorBase.SelectDPUAlgo(&topo, prodParam, {}, prodAlg);
+    SelectorStatus prodRet = selectorBase.SelectNdrAlgo(&topo, prodParam, {}, prodAlg);
 
     // then
     EXPECT_EQ(int64Ret, SelectorStatus::MATCH);
@@ -325,7 +325,7 @@ TEST(ReduceScatterDpuPipelineGuardTest, NonSpecialInputSelectsPipelineAlgo)
 
     // when
     std::string algName;
-    SelectorStatus ret = selectorBase.SelectDPUAlgo(&topo, param, {}, algName);
+    SelectorStatus ret = selectorBase.SelectNdrAlgo(&topo, param, {}, algName);
 
     // then
     EXPECT_EQ(ret, SelectorStatus::MATCH);
@@ -601,7 +601,7 @@ TEST(ReduceScatterDpuClosSelectTest, Rank8At64MbSelectsMeshMesh)
     AutoSelectorBase& selectorBase = selector;
 
     std::string algName;
-    SelectorStatus ret = selectorBase.SelectDPUAlgo(&topo, param, {}, algName);
+    SelectorStatus ret = selectorBase.SelectNdrAlgo(&topo, param, {}, algName);
 
     EXPECT_EQ(ret, SelectorStatus::MATCH);
     EXPECT_EQ(algName, "DpuReduceScatterSequenceMeshMesh");
@@ -616,7 +616,7 @@ TEST(ReduceScatterDpuClosSelectTest, Rank8Above64MbSelectsNhrMesh)
     AutoSelectorBase& selectorBase = selector;
 
     std::string algName;
-    SelectorStatus ret = selectorBase.SelectDPUAlgo(&topo, param, {}, algName);
+    SelectorStatus ret = selectorBase.SelectNdrAlgo(&topo, param, {}, algName);
 
     EXPECT_EQ(ret, SelectorStatus::MATCH);
     EXPECT_EQ(algName, "DpuReduceScatterSequenceNHRMesh");
@@ -631,7 +631,7 @@ TEST(ReduceScatterDpuClosSelectTest, Rank16SmallSelectsMeshMesh)
     AutoSelectorBase& selectorBase = selector;
 
     std::string algName;
-    SelectorStatus ret = selectorBase.SelectDPUAlgo(&topo, param, {}, algName);
+    SelectorStatus ret = selectorBase.SelectNdrAlgo(&topo, param, {}, algName);
 
     EXPECT_EQ(ret, SelectorStatus::MATCH);
     EXPECT_EQ(algName, "DpuReduceScatterSequenceMeshMesh");
@@ -646,7 +646,7 @@ TEST(ReduceScatterDpuClosSelectTest, Rank32SmallSelectsNhrMesh)
     AutoSelectorBase& selectorBase = selector;
 
     std::string algName;
-    SelectorStatus ret = selectorBase.SelectDPUAlgo(&topo, param, {}, algName);
+    SelectorStatus ret = selectorBase.SelectNdrAlgo(&topo, param, {}, algName);
 
     EXPECT_EQ(ret, SelectorStatus::MATCH);
     EXPECT_EQ(algName, "DpuReduceScatterSequenceNHRMesh");
@@ -661,7 +661,7 @@ TEST(ReduceScatterDpuClosSelectTest, Rank16SmallSelectsNhrMesh)
     AutoSelectorBase& selectorBase = selector;
 
     std::string algName;
-    SelectorStatus ret = selectorBase.SelectDPUAlgo(&topo, param, {}, algName);
+    SelectorStatus ret = selectorBase.SelectNdrAlgo(&topo, param, {}, algName);
 
     EXPECT_EQ(ret, SelectorStatus::MATCH);
     EXPECT_EQ(algName, "DpuReduceScatterSequenceNHRMesh");
@@ -676,7 +676,7 @@ TEST(ReduceScatterDpuClosSelectTest, Rank8SmallFallsBackToMeshMesh)
     AutoSelectorBase& selectorBase = selector;
 
     std::string algName;
-    SelectorStatus ret = selectorBase.SelectDPUAlgo(&topo, param, {}, algName);
+    SelectorStatus ret = selectorBase.SelectNdrAlgo(&topo, param, {}, algName);
 
     EXPECT_EQ(ret, SelectorStatus::MATCH);
     EXPECT_EQ(algName, "DpuReduceScatterSequenceMeshMesh");
@@ -692,7 +692,7 @@ TEST(ReduceScatterDpuClosSelectTest, Rank32BigPacketPcieMixFallsBackToMeshMesh)
     AutoSelectorBase& selectorBase = selector;
 
     std::string algName;
-    SelectorStatus ret = selectorBase.SelectDPUAlgo(&topo, param, {}, algName);
+    SelectorStatus ret = selectorBase.SelectNdrAlgo(&topo, param, {}, algName);
 
     EXPECT_EQ(ret, SelectorStatus::MATCH);
     EXPECT_EQ(algName, "DpuReduceScatterSequenceMeshMesh");
@@ -707,7 +707,7 @@ TEST(ReduceScatterDpuClosSelectTest, Rank32BigPacketTwoLevelFallsBackToMeshMesh)
     AutoSelectorBase& selectorBase = selector;
 
     std::string algName;
-    SelectorStatus ret = selectorBase.SelectDPUAlgo(&topo, param, {}, algName);
+    SelectorStatus ret = selectorBase.SelectNdrAlgo(&topo, param, {}, algName);
 
     EXPECT_EQ(ret, SelectorStatus::MATCH);
     EXPECT_EQ(algName, "DpuReduceScatterSequenceMeshMesh");
@@ -722,7 +722,7 @@ TEST(ReduceScatterDpuClosSelectTest, Rank32Int64FallsBackToMeshMesh)
     AutoSelectorBase& selectorBase = selector;
 
     std::string algName;
-    SelectorStatus ret = selectorBase.SelectDPUAlgo(&topo, param, {}, algName);
+    SelectorStatus ret = selectorBase.SelectNdrAlgo(&topo, param, {}, algName);
 
     EXPECT_EQ(ret, SelectorStatus::MATCH);
     EXPECT_EQ(algName, "DpuReduceScatterSequenceMeshMesh");
@@ -737,7 +737,7 @@ TEST(ReduceScatterDpuClosSelectTest, Rank32ProdFallsBackToMeshMesh)
     AutoSelectorBase& selectorBase = selector;
 
     std::string algName;
-    SelectorStatus ret = selectorBase.SelectDPUAlgo(&topo, param, {}, algName);
+    SelectorStatus ret = selectorBase.SelectNdrAlgo(&topo, param, {}, algName);
 
     EXPECT_EQ(ret, SelectorStatus::MATCH);
     EXPECT_EQ(algName, "DpuReduceScatterSequenceMeshMesh");
@@ -752,7 +752,7 @@ TEST(ReduceScatterDpuClosSelectTest, Rank8Above64MbFp64FallsBackToMeshMesh)
     AutoSelectorBase& selectorBase = selector;
 
     std::string algName;
-    SelectorStatus ret = selectorBase.SelectDPUAlgo(&topo, param, {}, algName);
+    SelectorStatus ret = selectorBase.SelectNdrAlgo(&topo, param, {}, algName);
 
     EXPECT_EQ(ret, SelectorStatus::MATCH);
     EXPECT_EQ(algName, "DpuReduceScatterSequenceMeshMesh");

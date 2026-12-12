@@ -236,7 +236,7 @@ SelectorStatus AutoSelectorBase::SelectAivAlgo(
     return SelectorStatus::NOT_MATCH;
 }
 
-SelectorStatus AutoSelectorBase::SelectDPUAlgo(
+SelectorStatus AutoSelectorBase::SelectNdrAlgo(
     const TopoInfoWithNetLayerDetails* topoInfo, const OpParam& opParam,
     const std::map<HcclCMDType, std::vector<HcclAlgoType>>& configAlgMap, std::string& selectAlgName) const
 {

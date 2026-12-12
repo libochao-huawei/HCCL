@@ -725,7 +725,7 @@ SelectorStatus AllReduceAutoSelector::SelectAivAlgo(
     return SelectorStatus::MATCH;
 }
 
-SelectorStatus AllReduceAutoSelector::SelectDPUAlgo(
+SelectorStatus AllReduceAutoSelector::SelectNdrAlgo(
     const TopoInfoWithNetLayerDetails* topoInfo, const OpParam& opParam,
     const std::map<HcclCMDType, std::vector<HcclAlgoType>>& configAlgMap, std::string& selectAlgName) const
 {
@@ -749,8 +749,7 @@ SelectorStatus AllReduceAutoSelector::SelectDPUAlgo(
         } else if (topoInfo->level0Topo == Level0Shape::CLOS) {
             if ((topoInfo->userRankSize >= AR_DPU_CLOS_SMALL_RANK_SIZE || dataSize >= AR_DPU_CLOS_SMALL_DATA_SIZE)
                 && !IsDataTypeOrReduceTypeSpecial(opParam) && topoInfo->topoLevelNums >= TOPO_LEVEL_NUM_3) {
-                selectAlgName = CanUseDpuInlineReduce(opParam, topoInfo) ? "DpuAllReduceSequenceNHRNHR" :
-                                                                           "DpuAllReduceSequenceNHRMesh";
+                selectAlgName = "DpuAllReduceSequenceNHRMesh";
                 HCCL_INFO("[AllReduceAutoSelector] Using algo %s", selectAlgName.c_str());
                 return SelectorStatus::MATCH;
             }
@@ -771,8 +770,6 @@ SelectorStatus AllReduceAutoSelector::SelectInlineDpuAlgo(
     if (topoInfo->topoLevelNums <= 1) {
         return SelectorStatus::NOT_MATCH;
     }
-    // 三级 CLOS 大场景判据与 SelectDPUAlgo 的 NHRNHR 分支逐条对齐：命中时升级为 NHRNHR 而非
-    // MeshNHR；CanUseDpuInlineReduce 不满足时经下方 helper 返回 NOT_MATCH，回退基线选 NHRMesh
     u64 dataSize = opParam.DataDes.count * DATATYPE_SIZE_TABLE[opParam.DataDes.dataType];
     if (topoInfo->level0Topo == Level0Shape::CLOS
         && (topoInfo->userRankSize >= AR_DPU_CLOS_SMALL_RANK_SIZE || dataSize >= AR_DPU_CLOS_SMALL_DATA_SIZE)

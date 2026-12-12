@@ -17,7 +17,7 @@
 
 namespace ops_hccl {
 
-// 特性位图日志可读化（0x3 → "0x3[NDA|PROXY]"）：区分协商降级与硬件真不支持；cc 定义，建链侧复用。
+// 特性位图日志可读化（0x3 → "0x3[NDA|PROXY_INLINEREDUCE]"）：区分协商降级与硬件真不支持；cc 定义，建链侧复用。
 std::string FormatHostDpuFeatureBits(u32 features);
 /* hostDPU 底层特性协商（消费公共协商机制 comm_negotiation，机制与策略分离）：
  * 本模块决定「协商什么」（门控/本端位图查询/逐 bit 全域聚合/终态缓存），协商机制由 comm_negotiation 提供；

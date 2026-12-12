@@ -48,6 +48,14 @@ HCCL提供了多种故障检测功能的开关设置，包括建链故障探测�
     **说明**：该功能当前仅支持Ascend 950PR&950DT系列产品。
 <!-- end id5 -->
 
+<!-- npu="950" id9 -->
+- **dpu_negotiation**：host DPU底层特性能力协商开关，用于控制host DPU组网下节点间的能力协商流程（NDA、inline reduce等特性）。
+
+    该参数支持两种取值：on（开启能力协商流程）、off（关闭能力协商流程），默认值为on。
+
+    配置为off时，HCCL跳过全域能力协商，不启用NDA与inline reduce，回落到非inline reduce的PROXY通信路径。该配置用于能力协商流程异常时的逃生通道。
+<!-- end id9 -->
+
 <!-- npu="A3" id4 -->
 - **task_monitor_interval**：算子的展开模式为AI CPU的场景下，开启算子task执行耗时监控。
 
@@ -71,7 +79,7 @@ HCCL提供了多种故障检测功能的开关设置，包括建链故障探测�
 ## 配置示例
 
 ```bash
-export HCCL_DFS_CONFIG="connection_fault_detection_time:30,cluster_heartbeat:on,stuck_detection:on,inconsistent_check:off,task_monitor_interval:0"
+export HCCL_DFS_CONFIG="connection_fault_detection_time:30,cluster_heartbeat:on,stuck_detection:on,inconsistent_check:off,task_monitor_interval:0,dpu_negotiation:on"
 ```
 
 ## 产品支持情况

@@ -212,7 +212,7 @@ HcclResult TopologyContext(HcclComm comm, HcclCMDType op, const FlowCase& test, 
         topology.DeSerialize(bytes);
         // Supply the aggregated capability through the topology consumed by both selectors.
         // Endpoint queries and real capability negotiation are outside these model STs.
-        // 只注入 inline reduce 两bit（PROXY_INLINEREDUCE/NDA_INLINE_REDUCE）
+        // 只注入 inline reduce 两bit（PROXY_INLINEREDUCE/NDA_INLINEREDUCE）
         topology.allDpuSupportFeatures = test.capability ? HOSTDPU_FEATURE_BIT_INLINE_REDUCE : 0;
         if (test.legacy) {
             // Keep real model ranks/channels/slices while reaching the legacy execution entry.

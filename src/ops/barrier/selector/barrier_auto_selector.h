@@ -17,7 +17,7 @@ namespace ops_hccl {
 
 class BarrierAutoSelector : public AutoSelectorBase {
 private:
-    SelectorStatus SelectDPUAlgo(
+    SelectorStatus SelectNdrAlgo(
         const TopoInfoWithNetLayerDetails* topoInfo, const OpParam& opParam,
         const std::map<HcclCMDType, std::vector<HcclAlgoType>>& configAlgMap,
         std::string& selectAlgName) const override;

@@ -44,6 +44,8 @@ constexpr uint64_t CAP_CACHE_ENTRY_SIZE = sizeof(CapCacheEntry);
 constexpr char HOSTDPU_FEATURE_CAP_TAG[] = "hostdpu_feature_cap";
 
 struct FeatureStubConfig {
+    bool dpuNegotiationEnable = true;
+
     bool streamInCapture = false; // ACL桩捕获态开关（true=ACTIVE录制态，IsStreamInCaptureMode据此返回true）
     int captureQueryCnt = 0; // ACL捕获查询调用计数（nullptr不得穿透到ACL边界：调用点短路/函数内早退任一防线保证）
     aclrtStream lastCaptureStream = nullptr; // 最近一次ACL捕获查询的stream入参（防nullptr穿透到查询API）

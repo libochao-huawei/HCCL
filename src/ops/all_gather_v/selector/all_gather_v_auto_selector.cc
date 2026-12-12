@@ -128,7 +128,7 @@ SelectorStatus AllGatherVAutoSelector::SelectAivAlgo(
     return SelectorStatus::NOT_MATCH;
 }
 
-SelectorStatus AllGatherVAutoSelector::SelectDPUAlgo(
+SelectorStatus AllGatherVAutoSelector::SelectNdrAlgo(
     const TopoInfoWithNetLayerDetails* topoInfo, const OpParam& opParam,
     const std::map<HcclCMDType, std::vector<HcclAlgoType>>& configAlgMap, std::string& selectAlgName) const
 {

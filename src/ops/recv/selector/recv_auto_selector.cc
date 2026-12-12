@@ -49,12 +49,12 @@ SelectorStatus RecvAutoSelector::SelectAivAlgo(
     return SelectorStatus::MATCH;
 }
 
-SelectorStatus RecvAutoSelector::SelectDPUAlgo(
+SelectorStatus RecvAutoSelector::SelectNdrAlgo(
     const TopoInfoWithNetLayerDetails* topoInfo, const OpParam& opParam,
     const std::map<HcclCMDType, std::vector<HcclAlgoType>>& configAlgMap, std::string& selectAlgName) const
 {
     (void)configAlgMap;
-    HCCL_INFO("[RecvAutoSelector][SelectDPUAlgo] opType:%d", opParam.opType);
+    HCCL_INFO("[RecvAutoSelector][SelectNdrAlgo] opType:%d", opParam.opType);
 
     // 通过 topoInfo 中的 netLayers 获取链路信息，判断本端和对端的 locationType
     // host nic -- device nic 场景走 DpuRecvSoleHost，其他走 DpuRecvSoleMesh
@@ -65,7 +65,7 @@ SelectorStatus RecvAutoSelector::SelectDPUAlgo(
     // 获取最高层（最后一个 netLayer）
     const std::vector<u32>& netLayers = topoInfo->netLayerDetails.netLayers;
     if (netLayers.empty()) {
-        HCCL_WARNING("[RecvAutoSelector][SelectDPUAlgo] netLayers is empty, use default DpuRecvSoleMesh");
+        HCCL_WARNING("[RecvAutoSelector][SelectNdrAlgo] netLayers is empty, use default DpuRecvSoleMesh");
         selectAlgName = "DpuRecvSoleMesh";
         return SelectorStatus::MATCH;
     }
@@ -77,7 +77,7 @@ SelectorStatus RecvAutoSelector::SelectDPUAlgo(
         u32 listSize = 0;
         HcclResult ret = HcclRankGraphGetLinks(comm, netLayer, myRank, remoteRank, &linkList, &listSize);
         if (ret != HCCL_SUCCESS) {
-            HCCL_WARNING("[RecvAutoSelector][SelectDPUAlgo] HcclRankGraphGetLinks failed, netLayer:%u", netLayer);
+            HCCL_WARNING("[RecvAutoSelector][SelectNdrAlgo] HcclRankGraphGetLinks failed, netLayer:%u", netLayer);
             continue;
         }
         if (listSize == 0 || linkList == nullptr) {
@@ -91,7 +91,7 @@ SelectorStatus RecvAutoSelector::SelectDPUAlgo(
         EndpointLocType dstLocType = dstEndpoint.loc.locType;
 
         HCCL_INFO(
-            "[RecvAutoSelector][SelectDPUAlgo] myRank:%u, remoteRank:%u, netLayer:%u, "
+            "[RecvAutoSelector][SelectNdrAlgo] myRank:%u, remoteRank:%u, netLayer:%u, "
             "srcLocType:%d, dstLocType:%d",
             myRank, remoteRank, netLayer, srcLocType, dstLocType);
 
@@ -106,7 +106,7 @@ SelectorStatus RecvAutoSelector::SelectDPUAlgo(
 
     // 没有找到链路，使用默认
     HCCL_WARNING(
-        "[RecvAutoSelector][SelectDPUAlgo]No link found for rank:%u and rank:%u, use default DpuRecvSoleMesh", myRank,
+        "[RecvAutoSelector][SelectNdrAlgo]No link found for rank:%u and rank:%u, use default DpuRecvSoleMesh", myRank,
         remoteRank);
     selectAlgName = "DpuRecvSoleMesh";
     return SelectorStatus::MATCH;

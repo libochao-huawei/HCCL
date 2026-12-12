@@ -17,17 +17,18 @@
 #include "comm_negotiation_c.h"
 #include "hcomm_primitives_dl.h"
 #include "stream_capture.h" // IsStreamInCaptureMode（独立编译单元，轻依赖，避免引入op_common.h重依赖）
+#include "alg_env_config.h"
 #include "log.h"
 
 namespace ops_hccl {
 
-// 特性位图日志可读化：0xF → "0xF[NDA|PROXY_INLINEREDUCE|NDA_INLINE_REDUCE|PROXY]"
+// 特性位图日志可读化：0xF → "0xF[NDA|PROXY_INLINEREDUCE|NDA_INLINEREDUCE|PROXY]"
 std::string FormatHostDpuFeatureBits(u32 features)
 {
     static constexpr u32 BIT_VALUES[]
-        = {HOSTDPU_FEATURE_BIT_NDA, HOSTDPU_FEATURE_BIT_PROXY_INLINEREDUCE, HOSTDPU_FEATURE_BIT_NDA_INLINE_REDUCE,
+        = {HOSTDPU_FEATURE_BIT_NDA, HOSTDPU_FEATURE_BIT_PROXY_INLINEREDUCE, HOSTDPU_FEATURE_BIT_NDA_INLINEREDUCE,
            HOSTDPU_FEATURE_BIT_PROXY};
-    static constexpr const char* BIT_NAMES[] = {"NDA", "PROXY_INLINEREDUCE", "NDA_INLINE_REDUCE", "PROXY"};
+    static constexpr const char* BIT_NAMES[] = {"NDA", "PROXY_INLINEREDUCE", "NDA_INLINEREDUCE", "PROXY"};
     static constexpr char HEX_DIGITS[] = "0123456789abcdef";
     std::string hex;
     for (int shift = 28; shift >= 0; shift -= 4) {
@@ -63,12 +64,10 @@ namespace {
     };
     struct HostDpuFeatureCapCache {
         HostDpuFeatureCap state;
-        //
         bool degradeReported;
         u32 features;
     };
 
-    //
     static_assert(std::is_trivially_copyable<HostDpuFeatureCapCache>::value, "cache entry must be POD");
 
     constexpr char g_hostDpuFeatureCapTag[] = "hostdpu_feature_cap";
@@ -129,7 +128,6 @@ namespace {
                 return cached->features & validBits;
             }
             if (cached->state == HostDpuFeatureCap::NEGOTIATION_DEGRADED) {
-                //
                 return 0;
             }
             // 缓存条目已存在且状态为 LOCAL_ONLY
@@ -364,6 +362,12 @@ bool IsHostDpuP2POpType(HcclCMDType opType)
 HcclResult
 NegotiateHostDpuFeatures(HcclComm comm, HcclCMDType opType, aclrtStream opStream, TopoInfoWithNetLayerDetails* topoInfo)
 {
+    if (!GetExternalInputDpuNegotiationEnable()) {
+        topoInfo->allDpuSupportFeatures = 0;
+        HCCL_INFO("[NegotiateHostDpuFeatures] dpu_negotiation is off, skip negotiation, fallback to PROXY(non-inline "
+                  "reduce).");
+        return HCCL_SUCCESS;
+    }
     // 门控1/2/3：非hostDPU组网 / 非A5(950)及后续代际 / 协商子通信域（防递归主防线）
     if (!topoInfo->hostDpuOnly || !EqualToOrGreaterThan950(topoInfo->deviceType) || IsNegotiationComm(comm)) {
         return HCCL_SUCCESS;

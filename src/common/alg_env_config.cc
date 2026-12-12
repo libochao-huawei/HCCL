@@ -186,6 +186,12 @@ bool GetExternalInputTaskExceptionEnable()
     return g_algEnvConfig.taskExceptionEnable;
 }
 
+bool GetExternalInputDpuNegotiationEnable()
+{
+    std::lock_guard<std::mutex> lock(g_algEnvConfigMutex);
+    return g_algEnvConfig.dpuNegotiationEnable;
+}
+
 // 调用方已完成全部解析并持有g_algEnvConfigMutex；不要在这里调用会再次加锁的配置getter。
 static void LogEnvConfigSummary(HcclDevType deviceType)
 {
@@ -214,11 +220,11 @@ static void LogEnvConfigSummary(HcclDevType deviceType)
         "[InitEnvConfig] initialized: execTimeoutSet[%u], execTimeoutSec[%.2f], "
         "splitRatioSet[%u], splitRatio[%.17g], intraLinkConfigSupported[%u], intraRoce[%u], "
         "a3ConfigSupported[%u], interHccsDisable[%u], retryMask[0x%x], "
-        "inconsistentCheck[%d], taskException[%u], algoConfig[%s].",
+        "inconsistentCheck[%d], taskException[%u], dpuNegotiation[%u], algoConfig[%s].",
         config.execTimeOutSet, config.execTimeout, config.multipleDimensionSplitRatioSet,
         config.multipleDimensionSplitRatio, !EqualToOrGreaterThan950(deviceType), config.intraRoceSwitch, isA3,
         config.interHccsDisable, retryMask, config.inconsistentCheckSwitch, config.taskExceptionEnable,
-        algoConfig.c_str());
+        config.dpuNegotiationEnable, algoConfig.c_str());
 }
 
 /* 入口 */
@@ -398,7 +404,8 @@ HcclResult InitEnvConfig()
         ret != HCCL_SUCCESS, "EI0001", std::vector<std::string>({"value", "env", "expect"}),
         std::vector<std::string>(
             {dfsEnvValue, "HCCL_DFS_CONFIG",
-             "inconsistent_check:on or inconsistent_check:first or inconsistent_check:off"}));
+             "inconsistent_check:on or inconsistent_check:first or inconsistent_check:off or "
+             "dpu_negotiation:on or dpu_negotiation:off"}));
     CHK_PRT_RET(
         ret != HCCL_SUCCESS,
         HCCL_ERROR(
@@ -1139,6 +1146,16 @@ HcclResult ParseDfsConfig()
                 g_algEnvConfig.taskExceptionEnable = true;
             } else {
                 HCCL_ERROR("[ParseDfsConfig] invalid task_exception value[%s]", itemPair[1].c_str());
+                return HCCL_E_PARA;
+            }
+        } else if (itemPair[0] == "dpu_negotiation") {
+            if (itemPair[1] == "off") {
+                g_algEnvConfig.dpuNegotiationEnable = false;
+                HCCL_INFO("[ParseDfsConfig] dpu_negotiation disabled");
+            } else if (itemPair[1] == "on") {
+                g_algEnvConfig.dpuNegotiationEnable = true;
+            } else {
+                HCCL_ERROR("[ParseDfsConfig] invalid dpu_negotiation value[%s]", itemPair[1].c_str());
                 return HCCL_E_PARA;
             }
         }

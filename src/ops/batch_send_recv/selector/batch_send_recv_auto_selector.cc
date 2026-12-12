@@ -39,7 +39,7 @@ SelectorStatus BatchSendRecvAutoSelector::SelectAicpuAlgo(
     return SelectorStatus::MATCH;
 }
 
-SelectorStatus BatchSendRecvAutoSelector::SelectDPUAlgo(
+SelectorStatus BatchSendRecvAutoSelector::SelectNdrAlgo(
     const TopoInfoWithNetLayerDetails* topoInfo, const OpParam& opParam,
     const std::map<HcclCMDType, std::vector<HcclAlgoType>>& configAlgMap, std::string& selectAlgName) const
 {

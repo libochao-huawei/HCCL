@@ -14,10 +14,10 @@
 namespace ops_hccl {
 
 // Barrier 新流程支持 HostDPU 和 AICPU 两种引擎：
-// - HostDPU 场景：Select() 内部 CheckHostDPUOnly → SelectDPUAlgo → DpuBarrierSequenceMeshNHR
+// - HostDPU 场景：Select() 内部 CheckHostDPUOnly → SelectNdrAlgo → DpuBarrierSequenceMeshNHR
 // - AICPU 场景：Select() 内部 IsStarsState → SelectAicpuAlgo → AicpuBarrierSoleNHR
 // 其余引擎（CCU/AIV）在 BarrierOutPlace 中已提前回退到旧 HcclBarrier，不会进入算法选择。
-SelectorStatus BarrierAutoSelector::SelectDPUAlgo(
+SelectorStatus BarrierAutoSelector::SelectNdrAlgo(
     const TopoInfoWithNetLayerDetails* topoInfo, const OpParam& opParam,
     const std::map<HcclCMDType, std::vector<HcclAlgoType>>& configAlgMap, std::string& selectAlgName) const
 {
