@@ -12,13 +12,16 @@
 // 单 rank 子组（templateRankSize_==1）没有对端通道，CalcRes/SetchannelsPerRank 须返回 HCCL_SUCCESS 且
 // GetThreadNum()==1（由主线程完成本地拷贝）；多 rank 子组零通道仍须按内部错误拒绝。
 // 通道申请接口在 ut_stub.cc 中统一返回空通道集，直接命中被放行/被拦截的判定分支。
+// 另以真实 InsTempAllGatherMesh1D 锁定框内模板的 CCL 暂存口径（单算子实例与并发变体按 rank 预留）。
 
 #include <gtest/gtest.h>
 
+#include <cstdio>
 #include <map>
 #include <memory>
 #include <vector>
 
+#include "ins_temp_all_gather_mesh_1D.h"
 #include "ins_temp_all_gather_mesh_1D_Z_axis_detour.h"
 #include "ins_temp_reduce_scatter_mesh_1D_Z_axis_detour.h"
 
@@ -50,6 +53,14 @@ std::vector<std::vector<u32>> MakeSubCommRanks(u32 level0Size, u32 level1Size)
     return {level0, level1};
 }
 
+// algName 为定长字符数组，按容量截断写入并保证以 '\0' 结尾。
+void SetAlgName(OpParam& param, const char* algName)
+{
+    const int ret = std::snprintf(param.algName, sizeof(param.algName), "%s", algName);
+    ASSERT_GE(ret, 0);
+    ASSERT_LT(static_cast<size_t>(ret), sizeof(param.algName));
+}
+
 } // namespace
 
 // 单 rank 零通道：放行，交由主线程本地拷贝。
@@ -74,6 +85,29 @@ TEST(AllGatherMesh1DDetourCalcResTest, MultiRankZeroChannelsRejected)
     AlgResourceRequest request{};
 
     EXPECT_EQ(tmpl->CalcRes(nullptr, MakeOpParam(), &topoInfo, request), HCCL_E_INTERNAL);
+}
+
+// 框内 Mesh1D 模板的 CCL 暂存口径：单算子实例与并发变体（algName 为 AicpuAllGatherConcurMeshMesh）按 rank 数预留；
+// 图模式的非并发实例按直访对端 output 设计，不预留暂存。hostDPU 图模式旁路直访后，
+// InsV2AllGatherSequenceExecutor 依赖该口径按单算子口径构建框内模板以预留暂存。
+TEST(AllGatherMesh1DScratchTest, ScratchReservedForOpbaseOrConcurrent)
+{
+    const std::vector<std::vector<u32>> subCommRanks = MakeSubCommRanks(2, 1);
+    OpParam opbaseParam = MakeOpParam();
+    opbaseParam.opMode = OpMode::OPBASE;
+    InsTempAllGatherMesh1D opbaseTemplate(opbaseParam, 0, subCommRanks);
+    EXPECT_EQ(opbaseTemplate.CalcScratchMultiple(BufferType::OUTPUT, BufferType::OUTPUT), 2u);
+
+    OpParam concurrentParam = MakeOpParam();
+    concurrentParam.opMode = OpMode::OFFLOAD;
+    SetAlgName(concurrentParam, "AicpuAllGatherConcurMeshMesh");
+    InsTempAllGatherMesh1D concurrentTemplate(concurrentParam, 0, subCommRanks);
+    EXPECT_EQ(concurrentTemplate.CalcScratchMultiple(BufferType::OUTPUT, BufferType::OUTPUT), 2u);
+
+    OpParam offloadParam = MakeOpParam();
+    offloadParam.opMode = OpMode::OFFLOAD;
+    InsTempAllGatherMesh1D offloadTemplate(offloadParam, 0, subCommRanks);
+    EXPECT_EQ(offloadTemplate.CalcScratchMultiple(BufferType::OUTPUT, BufferType::OUTPUT), 0u);
 }
 
 // 单 rank 空通道图：SetchannelsPerRank 与 CalcRes 契约一致，提前放行而不触发空通道校验。

@@ -38,6 +38,10 @@ set(_includes ${CMAKE_CURRENT_SOURCE_DIR} ${_repo_root}/include ${_repo_root}/sr
     ${_repo_root}/src/ops/reduce_scatter/algorithm/executor
     ${_repo_root}/src/ops/reduce_scatter/algorithm/template/aicpu
     ${_repo_root}/src/ops/all_gather/algorithm/template/aicpu
+    ${_repo_root}/src/ops/all_gather/algorithm/executor
+    ${_repo_root}/src/ops/all_gather_v/algorithm/executor
+    ${_repo_root}/src/ops/all_gather_v/algorithm/template/aicpu
+    ${_repo_root}/src/ops/all_gather_v/algorithm/template/ccu
     ${_repo_root}/src/ops/op_common/algorithm/template/ccu
     ${_repo_root}/src/ops/reduce_scatter/algorithm/template/ccu
     ${_repo_root}/src/ops/all_gather/algorithm/template/ccu
@@ -127,3 +131,13 @@ add_executable(dpu_wrapper_test dpu_wrapper_test.cc nhr_host_handoff_test.cc wra
     ${_repo_root}/src/ops/reduce_scatter/algorithm/template/aicpu/ins_temp_reduce_scatter_nhr_dpu.cc)
 configure_inline_reduce_ut(dpu_wrapper_test)
 run_llt_test(TARGET dpu_wrapper_test TASK_NUM 1)
+
+# hostDPU 图模式远端内存旁路的 executor 级 UT：直编 AllGather 二级序列 executor 与 AllGatherV sole executor，
+# 各级模板以录制桩替代，校验框内不直访对端内存且按单算子口径预留 CCL 暂存。
+add_executable(dpu_graph_mode_bypass_test dpu_graph_mode_bypass_test.cc wrapper_stubs.cc log_stub.cc
+    ${_repo_root}/src/ops/op_common/algorithm/executor/executor_v2_base.cc
+    ${_repo_root}/src/ops/op_common/selector/alg_attrs_registry.cc
+    ${_repo_root}/src/ops/op_common/algorithm/template/alg_v2_template_base.cc
+    ${_repo_root}/src/ops/op_common/algorithm/template/template_utils.cc)
+configure_inline_reduce_ut(dpu_graph_mode_bypass_test)
+run_llt_test(TARGET dpu_graph_mode_bypass_test TASK_NUM 1)

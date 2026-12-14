@@ -477,6 +477,15 @@ inline bool IsHostDpuFeatureSupported(const TopoInfoWithNetLayerDetails& topoInf
     return (topoInfo.allDpuSupportFeatures & featureBit) != 0;
 }
 
+// 图模式下是否允许对端直访用户内存（建链期注册用户内存、模板直读直写对端buffer）。
+// hostDPU组网下图模式旁路：GE图模式复用AICPU流程注册内存，但GE卸载图前无远端内存反注册机制，
+// 内存先于链销毁释放会导致下游报错；旁路后不注册内存、不直访对端用户内存，模板数据面回退ccl中转
+// （暂存与中转口径同OPBASE，param.opMode与图模式下发流程不变）。
+inline bool IsGraphModeRemoteMemAccessEnabled(const TopoInfoWithNetLayerDetails& topoInfo, OpMode opMode)
+{
+    return opMode == OpMode::OFFLOAD && !topoInfo.hostDpuOnly;
+}
+
 struct CcuKernelArgBase {
     ChannelHandle channels[CCU_MAX_RANK_SIZE];
     uint32_t channelCount;

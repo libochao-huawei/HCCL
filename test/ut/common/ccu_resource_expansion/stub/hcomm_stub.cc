@@ -275,6 +275,67 @@ HcclResult CheckCcuResNegotiationC(HcclComm, const void*, bool localResourcesAva
     return g_resources.negotiationResult;
 }
 
+// 图模式建链期用户内存注册：仅计数并回填非空句柄（HcclRegistryBuff 校验句柄非空）
+HcclResult HcclCommMemReg(HcclComm, const char*, const CommMem*, HcclMemHandle* memHandle)
+{
+    ++g_resources.memRegCount;
+    *memHandle = reinterpret_cast<HcclMemHandle>(0x1);
+    return HCCL_SUCCESS;
+}
+
+// 建链：回填通道句柄，并记录建链引擎与请求携带的内存句柄数（hostDPU图模式旁路时句柄数应为0）
+HcclResult HcclChannelAcquire(
+    HcclComm, CommEngine engine, const HcclChannelDesc* channelDescList, uint32_t listNum, ChannelHandle* channelList)
+{
+    ++g_resources.channelAcquireCalls;
+    g_resources.acquiredEngine = engine;
+    for (uint32_t idx = 0; idx < listNum; ++idx) {
+        channelList[idx] = reinterpret_cast<ChannelHandle>(static_cast<uintptr_t>(idx + 1));
+        g_resources.acquiredMemHandleNum = channelDescList[idx].memHandleNum;
+    }
+    return HCCL_SUCCESS;
+}
+
+HcclResult HcclChannelGetHcclBuffer(HcclComm, ChannelHandle, void** addr, uint64_t* size)
+{
+    if (addr == nullptr || size == nullptr) {
+        return HCCL_E_PTR;
+    }
+    *addr = g_resources.cclBuffer.data();
+    *size = g_resources.cclBuffer.size();
+    return HCCL_SUCCESS;
+}
+
+// 端点属性查询：仅端口组大小回填非零值（BuildChannelInfo 校验其非零），其余属性按不支持处理
+HcclResult HcclRankGraphGetEndpointInfo(
+    HcclComm, uint32_t, const EndpointDesc*, EndpointAttr endpointAttr, uint32_t infoLen, void* info)
+{
+    if (endpointAttr == ENDPOINT_ATTR_BW_COEFF && info != nullptr && infoLen == sizeof(uint32_t)) {
+        *static_cast<uint32_t*>(info) = 1;
+        return HCCL_SUCCESS;
+    }
+    return HCCL_E_NOT_SUPPORT;
+}
+
+// 对端已注册内存视图：标签与 RegGraphModeBuffers 生成的 "<tag>_InputBuffer"/"<tag>_OutputBuffer" 一致
+HcclResult HcclChannelGetRemoteMems(HcclComm, ChannelHandle, uint32_t* memNum, CommMem** remoteMems, char*** memTags)
+{
+    static const CommMem graphModeRemoteMems[] = {
+        {COMM_MEM_TYPE_DEVICE, reinterpret_cast<void*>(GRAPH_MODE_REMOTE_INPUT_ADDR), GRAPH_MODE_REMOTE_MEM_SIZE},
+        {COMM_MEM_TYPE_DEVICE, reinterpret_cast<void*>(GRAPH_MODE_REMOTE_OUTPUT_ADDR), GRAPH_MODE_REMOTE_MEM_SIZE},
+    };
+    static char* const graphModeRemoteMemTags[]
+        = {const_cast<char*>(GRAPH_MODE_INPUT_TAG), const_cast<char*>(GRAPH_MODE_OUTPUT_TAG)};
+    if (memNum == nullptr || remoteMems == nullptr || memTags == nullptr) {
+        return HCCL_E_PTR;
+    }
+    ++g_resources.remoteMemsQueryCount;
+    *memNum = 2;
+    *remoteMems = const_cast<CommMem*>(graphModeRemoteMems);
+    *memTags = const_cast<char**>(graphModeRemoteMemTags);
+    return HCCL_SUCCESS;
+}
+
 #define CCU_EXPANSION_SUPPORTED(name) \
     bool HcommIsSupport##name(void) { return true; }
 CCU_EXPANSION_SUPPORTED(HcommCcuInsResDescCreate)

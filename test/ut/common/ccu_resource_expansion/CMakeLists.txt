@@ -56,6 +56,7 @@ add_executable(ccu_resource_expansion_test
     ccu_resource_expansion_test.cc
     host_dpu_thread_flow_test.cc
     hostdpu_nda_channel_test.cc
+    hostdpu_graph_mode_mem_reg_test.cc
     stub/hcomm_stub.cc
     stub/op_common_stub.cc
     stub/hostdpu_feature_negotiation_stub.cc

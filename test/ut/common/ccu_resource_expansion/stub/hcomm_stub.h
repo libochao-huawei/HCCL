@@ -30,6 +30,13 @@ constexpr uint32_t KERNEL_NEED = 600;
 constexpr uint32_t ORIGINAL_CAPACITY = 32;
 constexpr uint32_t DEVICE_REMAIN = 4096;
 constexpr char EXTRA_TAG[] = "hccl_ccu_extra_ins_commA";
+// 图模式内存注册旁路用例：算子tag、对端已注册内存的标签/地址/大小（hostdpu_graph_mode_mem_reg_test 使用）
+constexpr char MEM_REG_PARAM_TAG[] = "ut";
+constexpr char GRAPH_MODE_INPUT_TAG[] = "ut_InputBuffer";
+constexpr char GRAPH_MODE_OUTPUT_TAG[] = "ut_OutputBuffer";
+constexpr uint64_t GRAPH_MODE_REMOTE_MEM_SIZE = 64;
+constexpr uintptr_t GRAPH_MODE_REMOTE_INPUT_ADDR = 0x3000;
+constexpr uintptr_t GRAPH_MODE_REMOTE_OUTPUT_ADDR = 0x4000;
 constexpr std::array<HcommCcuResType, 6> RES_TYPES = {
     HCOMM_CCU_RES_TYPE_LOOP,    HCOMM_CCU_RES_TYPE_CCU_BUF, HCOMM_CCU_RES_TYPE_VARIABLE,
     HCOMM_CCU_RES_TYPE_ADDRESS, HCOMM_CCU_RES_TYPE_EVENT,   HCOMM_CCU_RES_TYPE_CCU_THREAD,
@@ -78,6 +85,11 @@ struct MockResources {
     uint32_t assignCalls = 0;
     uint32_t deviceQueries = 0;
     uint32_t negotiationCalls = 0;
+    uint32_t memRegCount = 0;
+    uint32_t channelAcquireCalls = 0;
+    uint32_t acquiredMemHandleNum = 0; // 最近一次建链请求携带的内存句柄数
+    CommEngine acquiredEngine = CommEngine::COMM_ENGINE_RESERVED;
+    uint32_t remoteMemsQueryCount = 0;
     bool localResourcesAvailable = false;
     HcclResult negotiationResult = HCCL_SUCCESS;
     std::array<uint8_t, 16> cclBuffer{};

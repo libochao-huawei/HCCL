@@ -2858,10 +2858,12 @@ HcclResult HcclGetChannel(
     HcclComm comm, const OpParam& param, AlgResourceRequest& resRequest, AlgResourceCtxSerializable* resCtxHost)
 {
     MemRegInfo memRegInfo;
-    if (param.opMode == OpMode::OFFLOAD) {
+    if (IsGraphModeRemoteMemAccessEnabled(resCtxHost->topoInfo, param.opMode)) {
         HCCL_INFO("[HcclGetChannelImpl] start to RegGraphModeBuffers");
         CHK_RET(
             RegGraphModeBuffers(comm, param, memRegInfo.inputBuffTag, memRegInfo.outputBuffTag, memRegInfo.memHandles));
+    } else if (param.opMode == OpMode::OFFLOAD) {
+        HCCL_INFO("[HcclGetChannel] hostDPU graph mode, skip user memory registration, algTag[%s]", param.algTag);
     }
     resCtxHost->channels.resize(resRequest.channels.size());
     std::vector<std::vector<HcclChannelDesc>> deviceChannelRequests;
@@ -2879,8 +2881,8 @@ HcclResult HcclGetChannel(
 }
 
 static HcclResult BuildChannelInfo(
-    HcclComm comm, const OpParam& param, const HcclChannelDesc& channelDesc, ChannelHandle channelHandle, u32 userRank,
-    MemRegInfo& memRegInfo, ChannelInfo& channel)
+    HcclComm comm, const HcclChannelDesc& channelDesc, ChannelHandle channelHandle, u32 userRank,
+    bool remoteMemAccessEnabled, MemRegInfo& memRegInfo, ChannelInfo& channel)
 {
     // 对于真实建链的链路进行填充
     channel.isValid = true;
@@ -2923,7 +2925,7 @@ static HcclResult BuildChannelInfo(
         __func__, channelDesc.remoteRank, channelDesc.channelProtocol, channel.portGroupSize, channel.dieId,
         remoteCclBufferAddr, remoteCclBufferSize);
 
-    if (param.opMode == OpMode::OFFLOAD) {
+    if (remoteMemAccessEnabled) {
         CHK_RET(GetGraphModeBuffers(comm, channelHandle, memRegInfo.inputBuffTag, memRegInfo.outputBuffTag, channel));
     }
     return HCCL_SUCCESS;
@@ -2941,7 +2943,8 @@ HcclResult HcclGetChannelImpl(
     u32 channelNum = channelRequest.size();
     std::vector<ChannelHandle> levelNChannels;
     levelNChannels.resize(channelNum);
-    if (param.opMode == OpMode::OFFLOAD) {
+    const bool remoteMemAccessEnabled = IsGraphModeRemoteMemAccessEnabled(resCtxHost->topoInfo, param.opMode);
+    if (remoteMemAccessEnabled) {
         for (auto& channelDesc : channelRequest) {
             channelDesc.memHandles = memRegInfo.memHandles.data();
             channelDesc.memHandleNum = memRegInfo.memHandles.size();
@@ -2956,7 +2959,8 @@ HcclResult HcclGetChannelImpl(
     for (u32 idx = 0; idx < channelNum; idx++) {
         ChannelInfo channel;
         CHK_RET(BuildChannelInfo(
-            comm, param, channelRequest[idx], levelNChannels[idx], resCtxHost->topoInfo.userRank, memRegInfo, channel));
+            comm, channelRequest[idx], levelNChannels[idx], resCtxHost->topoInfo.userRank, remoteMemAccessEnabled,
+            memRegInfo, channel));
         resCtxHost->channels[level].push_back(channel);
     }
     return HCCL_SUCCESS;

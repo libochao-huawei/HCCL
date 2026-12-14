@@ -118,7 +118,10 @@ HcclResult InsV2AllGatherVSoleExecutor<AlgTopoMatch, InsAlgTemplate>::Orchestrat
     tempAlgParams.repeatNum = 1;
     tempAlgParams.inputRepeatStride = 0;
     tempAlgParams.outputRepeatStride = 0;
-    tempAlgParams.enableRemoteMemAccess = param.opMode == OpMode::OFFLOAD || param.supportSymmetricMemory;
+    // hostDPU图模式下仅DpuAllGatherVSoleMesh可达，其模板InsTempDpuAllGatherVMesh不消费该开关、
+    // 暂存倍率恒按rank预留，故无需像二级序列executor那样切换模板口径
+    tempAlgParams.enableRemoteMemAccess
+        = IsGraphModeRemoteMemAccessEnabled(resCtx.topoInfo, param.opMode) || param.supportSymmetricMemory;
 
     // 从零数组中获取counts和displs
     // 强制类型转换

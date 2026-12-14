@@ -237,10 +237,15 @@ HcclResult InsV2AllGatherSequenceExecutor<AlgTopoMatch, InsAlgTemplate0, InsAlgT
     intraTempDataParams.buffInfo.inBuffType = BufferType::OUTPUT;
     intraTempDataParams.buffInfo.outBuffType = BufferType::OUTPUT;
     intraTempDataParams.buffInfo.hcclBuffType = BufferType::HCCL_BUFFER;
-    intraTempDataParams.enableRemoteMemAccess = param.opMode == OpMode::OFFLOAD;
+    intraTempDataParams.enableRemoteMemAccess = IsGraphModeRemoteMemAccessEnabled(resCtx.topoInfo, param.opMode);
 
-    // 构建框内template
-    InsAlgTemplate0 intraTempAlg(param, myRank_, intraHierarchyInfo_);
+    // 构建框内template：图模式直访对端output时模板不预留CCL暂存，hostDPU图模式旁路直访后回退ccl中转，
+    // 须按单算子口径构建与运行以预留暂存
+    OpParam intraParam = param;
+    if (param.opMode == OpMode::OFFLOAD && !intraTempDataParams.enableRemoteMemAccess) {
+        intraParam.opMode = OpMode::OPBASE;
+    }
+    InsAlgTemplate0 intraTempAlg(intraParam, myRank_, intraHierarchyInfo_);
 
     u32 intraTemplateScratchMultiplier = intraTempAlg.CalcScratchMultiple(BufferType::OUTPUT, BufferType::OUTPUT);
     u32 interTemplateScratchMultiplier = interTempAlg.CalcScratchMultiple(BufferType::INPUT, BufferType::OUTPUT);
@@ -269,6 +274,12 @@ HcclResult InsV2AllGatherSequenceExecutor<AlgTopoMatch, InsAlgTemplate0, InsAlgT
     }
     u64 maxCountPerLoop = interTempDataParams.buffInfo.hcclBuff.size / templateScratchMultiplier / HCCL_MIN_SLICE_ALIGN
                           * HCCL_MIN_SLICE_ALIGN / dataTypeSize_;
+    CHK_PRT_RET(
+        maxCountPerLoop == 0,
+        HCCL_ERROR(
+            "[%s] myRank[%u] maxCountPerLoop is 0, scratchMultiplier[%u] too large for cclBuffSize[%llu]", __func__,
+            myRank_, templateScratchMultiplier, interTempDataParams.buffInfo.hcclBuff.size),
+        HCCL_E_INTERNAL);
     // 计算loopTimes
     u64 loopTimes = dataCount_ / maxCountPerLoop + static_cast<u64>(dataCount_ % maxCountPerLoop != 0);
     u64 processedDataCount = 0;
@@ -333,7 +344,7 @@ HcclResult InsV2AllGatherSequenceExecutor<AlgTopoMatch, InsAlgTemplate0, InsAlgT
             intraTempDataParams.buffInfo.outBuffBaseOff, intraTempDataParams.repeatNum,
             intraTempDataParams.inputRepeatStride, intraTempDataParams.outputRepeatStride);
 
-        CHK_RET(intraTempAlg.KernelRun(param, intraTempDataParams, templateResourceIntra));
+        CHK_RET(intraTempAlg.KernelRun(intraParam, intraTempDataParams, templateResourceIntra));
 
         processedDataCount += currDataCount;
     }
