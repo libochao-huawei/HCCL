@@ -260,6 +260,9 @@ private:
         uint64_t sliceSize = sliceCount * sizeof(T);
 
         constexpr uint64_t A2A_PIPE_WINDOW_BYTES = 128 * 1024;
+        // 双缓冲拷贝
+        constexpr uint32_t A2A_PIPE_BUF_NUM = 2;
+        constexpr uint32_t A2A_PIPE_TILE_BYTES = UB_MAX_DATA_SIZE / A2A_PIPE_BUF_NUM;
         uint64_t chunkElems = (A2A_PIPE_WINDOW_BYTES / sizeof(T)) > 0 ? (A2A_PIPE_WINDOW_BYTES / sizeof(T)) : 1;
         if (sliceCount <= chunkElems * 2) {
             chunkElems = sliceCount > 0 ? sliceCount : 1;
@@ -287,8 +290,8 @@ private:
                 const uint64_t stageCnt
                     = (sliceCount - k * chunkElems > chunkElems) ? chunkElems : (sliceCount - k * chunkElems);
                 AIV_CP_GM2GM_HINT(
-                    (__gm__ T*)(stageBase + stageOff), (__gm__ T*)(inBase + stageOff), stageCnt,
-                    AIV_STAGE_STORE_L2_HINT);
+                    T, A2A_PIPE_BUF_NUM, A2A_PIPE_TILE_BYTES, (__gm__ T*)(stageBase + stageOff),
+                    (__gm__ T*)(inBase + stageOff), stageCnt, AIV_STAGE_STORE_L2_HINT);
                 pipe_barrier(PIPE_ALL);
                 Record(rank_, setFlagIdx + k * coreNum_, curTag_);
             }
@@ -298,8 +301,13 @@ private:
                 const uint64_t prevCnt
                     = (sliceCount - prev * chunkElems > chunkElems) ? chunkElems : (sliceCount - prev * chunkElems);
                 WaitFlag(dstRank, waitFlagIdx + prev * coreNum_, curTag_);
-                AIV_CP_GM2GM_HINT(
-                    (__gm__ T*)(outBase + prevOff), (__gm__ T*)(readBase + prevOff), prevCnt, AIV_OUT_STORE_L2_HINT);
+                if (kMax > 1) {
+                    AIV_CP_GM2GM_HINT(
+                        T, A2A_PIPE_BUF_NUM, A2A_PIPE_TILE_BYTES, (__gm__ T*)(outBase + prevOff),
+                        (__gm__ T*)(readBase + prevOff), prevCnt, AIV_OUT_STORE_L2_HINT);
+                } else {
+                    CpGM2GM((__gm__ T*)(outBase + prevOff), (__gm__ T*)(readBase + prevOff), prevCnt);
+                }
                 pipe_barrier(PIPE_ALL);
             }
         }

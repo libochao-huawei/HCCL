@@ -292,12 +292,12 @@ __aicore__ inline void DataCopyUB2GMHint(
 #endif
 }
 
-// hccl_vm/UT 等 host 桩环境的 AivCommBase 未同步 CpGM2GMHint，退化为普通 CpGM2GM；
-// 设备侧（ccec 定义 __NPU_ARCH__）仍走带 L2 策略的拷贝，数据正确性不受影响（l2Mode 只影响 cache 策略）
+// hccl_vm/UT 等 host 桩环境的 AivCommBase 未同步 CpGM2GMHintPipe，退化为普通 CpGM2GM；
 #if defined(__NPU_ARCH__)
-#define AIV_CP_GM2GM_HINT(dst, src, cnt, l2Mode) CpGM2GMHint((dst), (src), (cnt), (l2Mode))
+#define AIV_CP_GM2GM_HINT(type, bufNum, tileBytes, dst, src, cnt, l2Mode) \
+    CpGM2GMHintPipe<type, bufNum, tileBytes>((dst), (src), (cnt), (l2Mode))
 #else
-#define AIV_CP_GM2GM_HINT(dst, src, cnt, l2Mode) CpGM2GM((dst), (src), (cnt))
+#define AIV_CP_GM2GM_HINT(type, bufNum, tileBytes, dst, src, cnt, l2Mode) CpGM2GM((dst), (src), (cnt))
 #endif
 
 #endif // AIV_DEFINES_H

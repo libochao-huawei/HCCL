@@ -16,6 +16,9 @@ template <typename T, typename ExtraArgsT>
 class AivAlltoAllVMesh1D : public AivCommBase {
     static constexpr uint64_t A2AV_PIPE_CHUNK_BYTES = 128 * 1024;
     static constexpr uint64_t A2AV_PIPE_CHUNK_ELEMS = A2AV_PIPE_CHUNK_BYTES / sizeof(T);
+    // 双缓冲拷贝
+    static constexpr uint32_t A2AV_PIPE_BUF_NUM = 2;
+    static constexpr uint32_t A2AV_PIPE_TILE_BYTES = UB_MAX_DATA_SIZE / A2AV_PIPE_BUF_NUM;
     // 每个 ping/pong 半区 4MB，chunk flag 从半区 +1MB 起，可用 3MB；k*coreCount_ 不得超过该槽位数，
     // 否则会踩到 BASE_FLAG 起 BarrierAll 的标记区
     static constexpr uint64_t A2AV_CHUNK_FLAG_SLOTS = (FLAG2_OFFSET - 2 * FLAG1_OFFSET) / FLAG_SIZE;
@@ -88,8 +91,8 @@ public:
         uint64_t off = k * chunkElems;
         uint64_t cnt = (sendCurCount_ - off > chunkElems) ? chunkElems : (sendCurCount_ - off);
         AIV_CP_GM2GM_HINT(
-            (__gm__ T*)(sendOutputOffset_ + off * sizeof(T)), (__gm__ T*)(sendInputOffset_ + off * sizeof(T)), cnt,
-            AIV_STAGE_STORE_L2_HINT);
+            T, A2AV_PIPE_BUF_NUM, A2AV_PIPE_TILE_BYTES, (__gm__ T*)(sendOutputOffset_ + off * sizeof(T)),
+            (__gm__ T*)(sendInputOffset_ + off * sizeof(T)), cnt, AIV_STAGE_STORE_L2_HINT);
         PipeBarrier<PIPE_ALL>();
         Record(targetRank_, ChunkSlot(k, rank_ * coreNumPerRank_ + coreIndex_), ChunkTag(loop));
     }
@@ -104,8 +107,8 @@ public:
         uint64_t off = k * chunkElems;
         uint64_t cnt = (recvCurCount_ - off > chunkElems) ? chunkElems : (recvCurCount_ - off);
         AIV_CP_GM2GM_HINT(
-            (__gm__ T*)(recvOutputOffset_ + off * sizeof(T)), (__gm__ T*)(recvInputOffset_ + off * sizeof(T)), cnt,
-            AIV_OUT_STORE_L2_HINT);
+            T, A2AV_PIPE_BUF_NUM, A2AV_PIPE_TILE_BYTES, (__gm__ T*)(recvOutputOffset_ + off * sizeof(T)),
+            (__gm__ T*)(recvInputOffset_ + off * sizeof(T)), cnt, AIV_OUT_STORE_L2_HINT);
         PipeBarrier<PIPE_ALL>();
     }
 
@@ -185,7 +188,8 @@ public:
             sendInputOffset_ = input_ + sendDisplThisLoop * sizeof(T);
             sendOutputOffset_ = reinterpret_cast<uint64_t>(myGmIn_) + dstRank * cclBufferCountPerRank_ * sizeof(T);
             AIV_CP_GM2GM_HINT(
-                (__gm__ T*)sendOutputOffset_, (__gm__ T*)sendInputOffset_, sendCurCount_, AIV_STAGE_STORE_L2_HINT);
+                T, A2AV_PIPE_BUF_NUM, A2AV_PIPE_TILE_BYTES, (__gm__ T*)sendOutputOffset_, (__gm__ T*)sendInputOffset_,
+                sendCurCount_, AIV_STAGE_STORE_L2_HINT);
             PipeBarrier<PIPE_ALL>();
             Record(dstRank, rank_ + rankSize_, loop); // C 区 [dstRank][rank_+rankSize] = data-ready
         }
@@ -208,7 +212,8 @@ public:
                 = reinterpret_cast<uint64_t>(GetGmIn(dstRank)) + rank_ * cclBufferCountPerRank_ * sizeof(T);
             recvOutputOffset_ = output_ + recvDisplThisLoop * sizeof(T);
             AIV_CP_GM2GM_HINT(
-                (__gm__ T*)recvOutputOffset_, (__gm__ T*)recvInputOffset_, recvCurCount_, AIV_OUT_STORE_L2_HINT);
+                T, A2AV_PIPE_BUF_NUM, A2AV_PIPE_TILE_BYTES, (__gm__ T*)recvOutputOffset_, (__gm__ T*)recvInputOffset_,
+                recvCurCount_, AIV_OUT_STORE_L2_HINT);
             PipeBarrier<PIPE_ALL>();
             Record(dstRank, rank_, loop + 1); // P 区 [dstRank][rank_] = ack
         }

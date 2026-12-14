@@ -329,9 +329,9 @@ public:
 
     template <typename T>
     __aicore__ inline void CpGM2GM(__gm__ T* outputGM, __gm__ T* inputGM, uint64_t count);
-    // 带L2存储策略的拷贝
-    template <typename T>
-    __aicore__ inline void CpGM2GMHint(__gm__ T* outputGM, __gm__ T* inputGM, uint64_t count, uint8_t l2Mode);
+    // 带L2存储策略的拷贝：BufNum 个 TileBytes 的缓冲轮转，读写流水掩盖 UB<->GM 往返时延。
+    template <typename T, uint32_t BufNum, uint32_t TileBytes>
+    __aicore__ inline void CpGM2GMHintPipe(__gm__ T* outputGM, __gm__ T* inputGM, uint64_t count, uint8_t l2Mode);
 
     template <typename T>
     __aicore__ inline void Reduce64(__gm__ T* outputGM, __gm__ T* inputGM, uint64_t count, uint32_t reduceOp);
@@ -789,29 +789,61 @@ __aicore__ inline void AivCommBase::CpGM2GM(__gm__ T* outputGM, __gm__ T* inputG
     }
 }
 
-template <typename T>
-__aicore__ inline void AivCommBase::CpGM2GMHint(__gm__ T* outputGM, __gm__ T* inputGM, uint64_t count, uint8_t l2Mode)
+template <typename T, uint32_t BufNum, uint32_t TileBytes>
+__aicore__ inline void
+AivCommBase::CpGM2GMHintPipe(__gm__ T* outputGM, __gm__ T* inputGM, uint64_t count, uint8_t l2Mode)
 {
-    GlobalTensor<T> inputGT;
-    inputGT.SetGlobalBuffer(inputGM, count);
-    GlobalTensor<T> outputGT;
-    outputGT.SetGlobalBuffer(outputGM, count);
-    uint64_t maxCountPerLoop = UB_MAX_DATA_SIZE / sizeof(T);
-    uint64_t curOffset = 0;
-    while (count > 0) {
-        uint64_t curCount = count > maxCountPerLoop ? maxCountPerLoop : count;
-
-        LocalTensor<T> localIn = inOutQue.AllocTensor<T>();
-        DataCopyGM2UB(localIn, inputGT[curOffset], curCount);
-        inOutQue.EnQue(localIn);
-        LocalTensor<T> localOut = inOutQue.DeQue<T>();
-        DataCopyUB2GMHint(outputGT[curOffset], localOut, curCount, l2Mode);
-        inOutQue.FreeTensor(localOut);
-
-        count -= curCount;
-        curOffset += curCount;
+    static_assert(BufNum * TileBytes <= UB_MAX_DATA_SIZE, "CpGM2GMHintPipe: inOutQue budget");
+    static_assert(BufNum <= 2U, "CpGM2GMHintPipe: 写事件 EVENT_ID4+slot 只到 EVENT_ID5");
+    if (count == 0) {
+        return;
     }
-    return;
+    constexpr uint32_t tileElem = TileBytes / sizeof(T);
+    const uint64_t srcAddr = reinterpret_cast<uint64_t>(inputGM);
+    const uint64_t dstAddr = reinterpret_cast<uint64_t>(outputGM);
+    LocalTensor<T> ubBuf = inOutQue.AllocTensor<T>();
+    // 预取：先发 BufNum 个读，把首轮的读时延藏起来
+    uint64_t pDone = 0;
+    for (uint32_t slot = 0; (slot < BufNum) && (pDone < count); ++slot) {
+        const uint64_t n = (count - pDone > tileElem) ? tileElem : (count - pDone);
+        const uint64_t addr = srcAddr + pDone * sizeof(T);
+        GlobalTensor<T> gSrc;
+        gSrc.SetGlobalBuffer((__gm__ T*)addr, static_cast<uint32_t>(n));
+        DataCopyGM2UBByAddr(ubBuf[tileElem * slot], gSrc, static_cast<uint32_t>(n), addr);
+        AscendC::SetFlag<HardEvent::MTE2_MTE3>(EVENT_ID0 + slot);
+        pDone += n;
+    }
+    uint64_t cDone = 0;
+    uint32_t usedMask = 0;
+    for (uint32_t idx = 0; cDone < count; ++idx) {
+        const uint32_t slot = idx % BufNum;
+        AscendC::WaitFlag<HardEvent::MTE2_MTE3>(EVENT_ID0 + slot);
+        const uint64_t n = (count - cDone > tileElem) ? tileElem : (count - cDone);
+        const uint64_t addr = dstAddr + cDone * sizeof(T);
+        GlobalTensor<T> gDst;
+        gDst.SetGlobalBuffer((__gm__ T*)addr, static_cast<uint32_t>(n));
+        DataCopyUB2GMHint(gDst, ubBuf[tileElem * slot], static_cast<uint32_t>(n), l2Mode);
+        AscendC::SetFlag<HardEvent::MTE3_MTE2>(EVENT_ID4 + slot); // 写事件从 EVENT_ID4 起，与读事件错开
+        usedMask |= (1U << slot);
+        cDone += n;
+        if (pDone < count) { // 回填：该缓冲的本地写完成后才能复用
+            AscendC::WaitFlag<HardEvent::MTE3_MTE2>(EVENT_ID4 + slot);
+            usedMask &= ~(1U << slot);
+            const uint64_t nRefill = (count - pDone > tileElem) ? tileElem : (count - pDone);
+            const uint64_t refillAddr = srcAddr + pDone * sizeof(T);
+            GlobalTensor<T> gRefill;
+            gRefill.SetGlobalBuffer((__gm__ T*)refillAddr, static_cast<uint32_t>(nRefill));
+            DataCopyGM2UBByAddr(ubBuf[tileElem * slot], gRefill, static_cast<uint32_t>(nRefill), refillAddr);
+            AscendC::SetFlag<HardEvent::MTE2_MTE3>(EVENT_ID0 + slot);
+            pDone += nRefill;
+        }
+    }
+    for (uint32_t slot = 0; slot < BufNum; ++slot) {
+        if ((usedMask & (1U << slot)) != 0U) {
+            AscendC::WaitFlag<HardEvent::MTE3_MTE2>(EVENT_ID4 + slot);
+        }
+    }
+    inOutQue.FreeTensor(ubBuf);
 }
 
 template <typename T>

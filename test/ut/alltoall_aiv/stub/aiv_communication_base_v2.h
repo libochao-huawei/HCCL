@@ -85,9 +85,9 @@ public:
             {EventKind::COPY, reinterpret_cast<uint64_t>(destination), reinterpret_cast<uint64_t>(source),
              count * sizeof(T)});
     }
-    // 带 L2 写策略的拷贝：策略只影响 cache 行为，UT 按普通拷贝记录
-    template <typename T>
-    void CpGM2GMHint(T* destination, T* source, uint64_t count, uint8_t)
+    // 带 L2 写策略的流水拷贝：策略/缓冲数只影响 cache 与流水，UT 按普通拷贝记录
+    template <typename T, uint32_t, uint32_t>
+    void CpGM2GMHintPipe(T* destination, T* source, uint64_t count, uint8_t)
     {
         using namespace alltoall_aiv_test;
         currentTrace->events.push_back(
