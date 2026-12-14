@@ -13,6 +13,7 @@ if(NOT ENABLE_EXPERIMENTAL)
 endif()
 
 add_subdirectory(op_common)
+add_subdirectory(all_gather/nhr_dual)
 add_subdirectory(all_reduce)
 add_subdirectory(reduce_scatter)
 add_subdirectory(reduce_scatter_v)
