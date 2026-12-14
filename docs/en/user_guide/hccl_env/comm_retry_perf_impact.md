@@ -46,7 +46,7 @@ From this, it can be determined that Group_257 is the key communicator. If the p
 
     Whether the communication operator expansion time can be hidden by computation is the key factor determining whether the communicator affects end-to-end performance. This needs to be analyzed in conjunction with the specific computation operator conditions (model structure).
 
-    As shown in the following figure, the computation operator takes only 50 us. Since the AI_CPU unrolling mode introduces a 150 us gap between the preceding and following communication operators, "150 - 50 = 100 us" is the overhead introduced by retry. If this overhead falls on a key communicator, it will cause end-to-end degradation.
+    As shown in the following figure, the computation operator takes only 50 us. Since the AI CPU unrolling mode introduces a 150 us gap between the preceding and following communication operators, "150 - 50 = 100 us" is the overhead introduced by retry. If this overhead falls on a key communicator, it will cause end-to-end degradation.
 
     ![Key communicator performance degradation example](figures/key_comm_domain_degrade.png)
 

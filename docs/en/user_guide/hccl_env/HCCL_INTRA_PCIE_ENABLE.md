@@ -51,7 +51,7 @@ export HCCL_INTRA_PCIE_ENABLE=1
 - Atlas A2 products: Only [Atlas 200T A2 Box16](https://support.huawei.com/enterprise/en/doc/EDOC1100318274/287e0458) is supported.
 <!-- end id2 -->
 <!-- npu="910" id1 -->
-- Atlas training products: Only [Atlas 300T Pro](https://support.huawei.com/enterprise/en/ascend-computing/atlas-300t-pro-pid-256118195) is supported.
+- Atlas training products: Only [Atlas 300T Pro(model 9000)](https://support.huawei.com/enterprise/en/ascend-computing/atlas-300t-pro-pid-256118195) is supported.
 <!-- end id1 -->
 <!-- npu="310p" id6 -->
 - Atlas inference products: Not supported
