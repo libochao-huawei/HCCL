@@ -80,8 +80,8 @@ HcclResult ClearAivTagCb(HcclComm, HcclCommStatePhase, void*)
     return HCCL_E_NOT_SUPPORT;
 }
 
-// op_common.cc CheckNdaMainboardSupported / CheckDayuMainboard 引用，定义在 adapter_acl.cc（本 UT 不链接）。
-// 默认按取不到主板信息处理（非大禹）；机型用例通过 ut_stub 控制返回指定主板 ID。
+// op_common.cc CheckNdaMainboardSupported 引用，定义在 adapter_acl.cc（本 UT 不链接）。
+// 默认按取不到主板信息处理；用例可通过 ut_stub 控制返回指定主板 ID。
 HcclResult hcalrtGetDeviceInfo(u32 deviceId, aclrtDevAttr devAttr, s64& val, bool quiet)
 {
     (void)deviceId;
@@ -94,7 +94,7 @@ HcclResult hcalrtGetDeviceInfo(u32 deviceId, aclrtDevAttr devAttr, s64& val, boo
     return HCCL_SUCCESS;
 }
 
-// op_common.cc CheckDayuMainboard 引用 aclrtGetDevice：可控成功/失败，避免依赖真实驱动
+// op_common.cc CheckNdaMainboardSupported 引用 aclrtGetDevice：可控成功/失败，避免依赖真实驱动
 extern "C" aclError aclrtGetDevice(int32_t* deviceId)
 {
     if (!ut_stub::g_utDeviceQueryOk) {

@@ -8,16 +8,17 @@
  * See LICENSE in the root of the software repository for the full text of the License.
  */
 
-// 大禹POD 机型放行与算子白名单收口 UT（MR !4158）
-// 被测对象：RefreshSymmetricMemory / CheckDayuMainboard / IsDayuSymMemAllowedOp（op_common.cc）
+// 两级纯 CLOS 组网放行与算子白名单收口 UT（MR !4158）
+// 被测对象：RefreshSymmetricMemory / IsTwoLevelClosSymMemAllowedOp（op_common.cc）
 //           IsReduceOpSymMemDeterministic 的 MultiLink 白名单（sym_mem_gate.cc）
 // 覆盖点：
-//   1. 大禹机型 + AICPU_TS + 两级以内纯 CLOS 拓扑放行 ReduceScatter（SoleNHRMultiLink）
-//   2. 大禹机型门禁否决：非 CLOS 层、超过两级、非大禹主板、主板查询失败、device 查询失败、AIV 引擎
+//   1. AICPU_TS + 两级以内纯 CLOS 拓扑放行 ReduceScatter（SoleNHRMultiLink）
+//   2. 组网门禁否决：非 CLOS 层、超过两级、AIV 引擎
 //   3. ReduceScatter 参数门禁：in-place、INT64、PROD、非白名单算法
 //   4. 算子白名单收口：ReduceScatter 放行、ReduceScatterV 拒（与 RS 同 case 分支但不进白名单）
 //   5. MultiLink 算法两级以内纯 CLOS 放行，超过两级或含 MESH 层拒绝
-//   6. 960 设备的 CLOS 拓扑通道（不限级数、不依赖主板）：放行；非 960 设备、含非 CLOS 层、混 PCIe、MESH_1D_CLOS 排除
+//   6. 960 设备的 CLOS 拓扑通道（不限级数）：放行；950 设备由两级纯 CLOS 通道放行并受算子
+//   白名单收口（含非 CLOS 层、混 PCIe、MESH_1D_CLOS 排除）；两条通道按机型互斥，960 上的非白名单算子不被收口
 
 #include <gtest/gtest.h>
 
@@ -30,10 +31,9 @@ using namespace ops_hccl;
 using namespace ut_stub;
 
 namespace {
-constexpr s64 UT_DAYU_MAINBOARD_ID = 0x48; // 与 op_common.cc DAYU_MAINBOARD_ID 一致
-constexpr s64 UT_OTHER_MAINBOARD_ID = 0x47;
+constexpr s64 UT_ALTERNATE_MAINBOARD_ID = 0x47;
 
-class DayuSymMemGateTest : public testing::Test {
+class TwoLevelClosSymMemGateTest : public testing::Test {
 protected:
     void SetUp() override
     {
@@ -43,6 +43,8 @@ protected:
         topo_ = TopoInfoWithNetLayerDetails{};
         param_.opMode = OpMode::OPBASE;
         param_.engine = CommEngine::COMM_ENGINE_AICPU_TS;
+        // 两级纯 CLOS 通道按入口机型放行：默认按 950 设备构造（960 通道用例单独改）
+        param_.deviceType = HcclDevType::DEV_TYPE_950;
         param_.hcclComm = reinterpret_cast<void*>(0x1);
         param_.inputPtr = reinterpret_cast<void*>(0x1000);
         param_.inputSize = 4096;
@@ -51,8 +53,8 @@ protected:
         param_.reduceType = HcclReduceOp::HCCL_REDUCE_SUM;
         param_.DataDes.dataType = HcclDataType::HCCL_DATA_TYPE_FP32;
         param_.vDataDes.dataType = HcclDataType::HCCL_DATA_TYPE_FP32;
-        // 大禹 CLOS 单级组网：server（MESH_1D）与 UBX（MESH_1D_CLOS）分支均不成立，
-        // 隔离机型条件单独对放行结果的影响
+        // 纯 CLOS 单级组网：server（MESH_1D）与 UBX（MESH_1D_CLOS）分支均不成立，
+        // 隔离两级纯 CLOS 条件单独对放行结果的影响
         topo_.level0Topo = Level0Shape::CLOS;
         SetClosTopoLevels(TOPO_LEVEL_NUM_1);
         param_.opType = HcclCMDType::HCCL_CMD_REDUCE_SCATTER;
@@ -63,7 +65,7 @@ protected:
 
     void SetAlg(const char* algName) { ASSERT_EQ(strcpy_s(param_.algName, sizeof(param_.algName), algName), EOK); }
 
-    void SetDayuMainboard(s64 mainboardId = UT_DAYU_MAINBOARD_ID)
+    void SetMainboard(s64 mainboardId)
     {
         g_utMainboardInfoOk = true;
         g_utMainboardId = mainboardId;
@@ -73,12 +75,11 @@ protected:
     TopoInfoWithNetLayerDetails topo_;
 };
 
-// ---------------- 大禹机型放行 ReduceScatter ----------------
+// ---------------- 两级纯 CLOS 组网放行 ReduceScatter ----------------
 
-TEST_F(DayuSymMemGateTest, DayuReduceScatterMultiLinkAllowed)
+TEST_F(TwoLevelClosSymMemGateTest, TwoLevelClosReduceScatterMultiLinkAllowed)
 {
-    // 大禹 + AICPU_TS + 单级 + SoleNHRMultiLink + 非 in-place/非64位/非PROD → 放行，双侧探测
-    SetDayuMainboard();
+    // 两级纯 CLOS + AICPU_TS + SoleNHRMultiLink + 非 in-place/非64位/非PROD → 放行，双侧探测
     EXPECT_EQ(RefreshSymmetricMemory(param_, &topo_), HCCL_SUCCESS);
     EXPECT_TRUE(param_.supportSymmetricMemory);
     EXPECT_EQ(g_utSymWinGetCalls, 2U);
@@ -86,18 +87,16 @@ TEST_F(DayuSymMemGateTest, DayuReduceScatterMultiLinkAllowed)
     EXPECT_NE(param_.outputSymWindow, nullptr);
 }
 
-TEST_F(DayuSymMemGateTest, DayuReduceScatterAllowedOnTwoLevelClosTopology)
+TEST_F(TwoLevelClosSymMemGateTest, TwoLevelClosReduceScatterAllowedOnTwoLevelClosTopology)
 {
-    SetDayuMainboard();
     SetClosTopoLevels(TOPO_LEVEL_NUM_2);
     EXPECT_EQ(RefreshSymmetricMemory(param_, &topo_), HCCL_SUCCESS);
     EXPECT_TRUE(param_.supportSymmetricMemory);
     EXPECT_EQ(g_utSymWinGetCalls, 2U);
 }
 
-TEST_F(DayuSymMemGateTest, DayuReduceScatterRejectedOnTwoLevelMeshClosTopology)
+TEST_F(TwoLevelClosSymMemGateTest, TwoLevelClosReduceScatterRejectedOnTwoLevelMeshClosTopology)
 {
-    SetDayuMainboard();
     SetClosTopoLevels(TOPO_LEVEL_NUM_2);
     topo_.topoInstDetailsOfLayer[1].topoInstNum = 2;
     topo_.topoInstDetailsOfLayer[1].rankNumForTopoType[CommTopo::COMM_TOPO_1DMESH] = {1};
@@ -106,91 +105,80 @@ TEST_F(DayuSymMemGateTest, DayuReduceScatterRejectedOnTwoLevelMeshClosTopology)
     EXPECT_EQ(g_utSymWinGetCalls, 0U);
 }
 
-TEST_F(DayuSymMemGateTest, DayuReduceScatterRejectedOnThreeLevelTopology)
+TEST_F(TwoLevelClosSymMemGateTest, TwoLevelClosReduceScatterRejectedOnThreeLevelTopology)
 {
-    SetDayuMainboard();
     SetClosTopoLevels(TOPO_LEVEL_NUM_3);
     EXPECT_EQ(RefreshSymmetricMemory(param_, &topo_), HCCL_SUCCESS);
     EXPECT_FALSE(param_.supportSymmetricMemory);
     EXPECT_EQ(g_utSymWinGetCalls, 0U);
 }
 
-TEST_F(DayuSymMemGateTest, DayuReduceScatterRejectedOnOtherMainboard)
+TEST_F(TwoLevelClosSymMemGateTest, ReduceScatterAllowedRegardlessOfMainboard)
 {
-    // 主板 ID 严格相等：非 0x48 一律判非大禹
-    SetDayuMainboard(UT_OTHER_MAINBOARD_ID);
+    SetMainboard(UT_ALTERNATE_MAINBOARD_ID);
     EXPECT_EQ(RefreshSymmetricMemory(param_, &topo_), HCCL_SUCCESS);
-    EXPECT_FALSE(param_.supportSymmetricMemory);
-    EXPECT_EQ(g_utSymWinGetCalls, 0U);
+    EXPECT_TRUE(param_.supportSymmetricMemory);
+    EXPECT_EQ(g_utSymWinGetCalls, 2U);
 }
 
-TEST_F(DayuSymMemGateTest, DayuReduceScatterRejectedWhenMainboardUnavailable)
+TEST_F(TwoLevelClosSymMemGateTest, ReduceScatterAllowedWhenMainboardUnavailable)
 {
-    // 取不到主板 ID（默认桩行为）：按非大禹处理，不放行
     EXPECT_EQ(RefreshSymmetricMemory(param_, &topo_), HCCL_SUCCESS);
-    EXPECT_FALSE(param_.supportSymmetricMemory);
-    EXPECT_EQ(g_utSymWinGetCalls, 0U);
+    EXPECT_TRUE(param_.supportSymmetricMemory);
+    EXPECT_EQ(g_utSymWinGetCalls, 2U);
 }
 
-TEST_F(DayuSymMemGateTest, DayuReduceScatterRejectedOnDeviceQueryFailure)
+TEST_F(TwoLevelClosSymMemGateTest, ReduceScatterAllowedOnDeviceQueryFailure)
 {
-    // aclrtGetDevice 失败：无法定位机型，按非大禹处理
-    SetDayuMainboard();
     g_utDeviceQueryOk = false;
     EXPECT_EQ(RefreshSymmetricMemory(param_, &topo_), HCCL_SUCCESS);
-    EXPECT_FALSE(param_.supportSymmetricMemory);
-    EXPECT_EQ(g_utSymWinGetCalls, 0U);
+    EXPECT_TRUE(param_.supportSymmetricMemory);
+    EXPECT_EQ(g_utSymWinGetCalls, 2U);
 }
 
-TEST_F(DayuSymMemGateTest, DayuReduceScatterRejectedOnAivEngine)
+TEST_F(TwoLevelClosSymMemGateTest, TwoLevelClosReduceScatterRejectedOnAivEngine)
 {
-    // 非 UBX + AIV 引擎在基础门禁直接返回，机型条件不参与
-    SetDayuMainboard();
+    // 非 UBX + AIV 引擎在基础门禁直接返回，两级纯 CLOS 条件不参与
     param_.engine = CommEngine::COMM_ENGINE_AIV;
     EXPECT_EQ(RefreshSymmetricMemory(param_, &topo_), HCCL_SUCCESS);
     EXPECT_FALSE(param_.supportSymmetricMemory);
     EXPECT_EQ(g_utSymWinGetCalls, 0U);
 }
 
-// ---------------- ReduceScatter 参数门禁（大禹机型下同样生效） ----------------
+// ---------------- ReduceScatter 参数门禁（两级纯 CLOS 组网下同样生效） ----------------
 
-TEST_F(DayuSymMemGateTest, DayuReduceScatterRejectedOnInplace)
+TEST_F(TwoLevelClosSymMemGateTest, TwoLevelClosReduceScatterRejectedOnInplace)
 {
-    SetDayuMainboard();
     param_.inputPtr = param_.outputPtr;
     EXPECT_EQ(RefreshSymmetricMemory(param_, &topo_), HCCL_SUCCESS);
     EXPECT_FALSE(param_.supportSymmetricMemory);
 }
 
-TEST_F(DayuSymMemGateTest, DayuReduceScatterRejectedOnInt64)
+TEST_F(TwoLevelClosSymMemGateTest, TwoLevelClosReduceScatterRejectedOnInt64)
 {
     // RS 走 DataDes.dataType：64 位整型被 IsReduceOpSymMemAllowed 拦截
-    SetDayuMainboard();
     param_.DataDes.dataType = HcclDataType::HCCL_DATA_TYPE_INT64;
     EXPECT_EQ(RefreshSymmetricMemory(param_, &topo_), HCCL_SUCCESS);
     EXPECT_FALSE(param_.supportSymmetricMemory);
 }
 
-TEST_F(DayuSymMemGateTest, DayuReduceScatterRejectedOnProd)
+TEST_F(TwoLevelClosSymMemGateTest, TwoLevelClosReduceScatterRejectedOnProd)
 {
-    SetDayuMainboard();
     param_.reduceType = HcclReduceOp::HCCL_REDUCE_PROD;
     EXPECT_EQ(RefreshSymmetricMemory(param_, &topo_), HCCL_SUCCESS);
     EXPECT_FALSE(param_.supportSymmetricMemory);
 }
 
-TEST_F(DayuSymMemGateTest, DayuReduceScatterRejectedOnUnknownAlg)
+TEST_F(TwoLevelClosSymMemGateTest, TwoLevelClosReduceScatterRejectedOnUnknownAlg)
 {
-    SetDayuMainboard();
     SetAlg("AicpuReduceScatterUnknown");
     EXPECT_EQ(RefreshSymmetricMemory(param_, &topo_), HCCL_SUCCESS);
     EXPECT_FALSE(param_.supportSymmetricMemory);
 }
 
-TEST_F(DayuSymMemGateTest, DayuReduceScatterRejectedOnStrictOrderedMeshAlg)
+TEST_F(TwoLevelClosSymMemGateTest, TwoLevelClosReduceScatterRejectedOnStrictOrderedMeshAlg)
 {
-    // StrictOrderedMesh 不在确定性白名单：大禹单级组网下选到也不能开对称内存
-    SetDayuMainboard();
+    // StrictOrderedMesh 不在确定性白名单：两级纯 CLOS 组网下选到也不能开对称内存
     SetAlg("AicpuReduceScatterStrictOrderedMesh");
     EXPECT_FALSE(IsReduceOpSymMemDeterministic(
         "AicpuReduceScatterStrictOrderedMesh", &topo_, HcclCMDType::HCCL_CMD_REDUCE_SCATTER));
@@ -199,10 +187,9 @@ TEST_F(DayuSymMemGateTest, DayuReduceScatterRejectedOnStrictOrderedMeshAlg)
     EXPECT_EQ(g_utSymWinGetCalls, 0U);
 }
 
-TEST_F(DayuSymMemGateTest, DayuReduceScatterRejectedOnSoleNhrAicpuReduceAlg)
+TEST_F(TwoLevelClosSymMemGateTest, TwoLevelClosReduceScatterRejectedOnSoleNhrAicpuReduceAlg)
 {
     // SoleNHRAicpuReduce 与 SoleNHR 前缀相同但不是同一算法：白名单为精确匹配，不能误放行
-    SetDayuMainboard();
     SetAlg("AicpuReduceScatterSoleNHRAicpuReduce");
     EXPECT_FALSE(IsReduceOpSymMemDeterministic(
         "AicpuReduceScatterSoleNHRAicpuReduce", &topo_, HcclCMDType::HCCL_CMD_REDUCE_SCATTER));
@@ -211,12 +198,11 @@ TEST_F(DayuSymMemGateTest, DayuReduceScatterRejectedOnSoleNhrAicpuReduceAlg)
     EXPECT_EQ(g_utSymWinGetCalls, 0U);
 }
 
-// ---------------- 算子白名单收口（IsDayuSymMemAllowedOp） ----------------
+// ---------------- 算子白名单收口（IsTwoLevelClosSymMemAllowedOp） ----------------
 
-TEST_F(DayuSymMemGateTest, DayuReduceScatterVRejectedByOpWhitelist)
+TEST_F(TwoLevelClosSymMemGateTest, TwoLevelClosReduceScatterVRejectedByOpWhitelist)
 {
-    // RSV 不在大禹白名单：switch 内条件全部满足也会被尾部收口剔除
-    SetDayuMainboard();
+    // RSV 不在两级纯 CLOS 白名单：switch 内条件全部满足也会被尾部收口剔除
     param_.opType = HcclCMDType::HCCL_CMD_REDUCE_SCATTER_V;
     SetAlg("AicpuReduceScatterVSoleMeshChunk");
     EXPECT_EQ(RefreshSymmetricMemory(param_, &topo_), HCCL_SUCCESS);
@@ -226,7 +212,7 @@ TEST_F(DayuSymMemGateTest, DayuReduceScatterVRejectedByOpWhitelist)
 
 // ---------------- MultiLink 算法白名单的级数边界 ----------------
 
-TEST_F(DayuSymMemGateTest, MultiLinkAlgAllowedOnUpToTwoLevelClos)
+TEST_F(TwoLevelClosSymMemGateTest, MultiLinkAlgAllowedOnUpToTwoLevelClos)
 {
     EXPECT_TRUE(IsReduceOpSymMemDeterministic(
         "AicpuReduceScatterSoleNHRMultiLink", &topo_, HcclCMDType::HCCL_CMD_REDUCE_SCATTER));
@@ -243,15 +229,16 @@ TEST_F(DayuSymMemGateTest, MultiLinkAlgAllowedOnUpToTwoLevelClos)
         "AicpuReduceScatterSoleNHRMultiLink", &topo_, HcclCMDType::HCCL_CMD_REDUCE_SCATTER));
 }
 
-// ---------------- 960 设备的 CLOS 拓扑通道（不限级数、不依赖主板） ----------------
+// ---------------- 960 设备的 CLOS 拓扑通道（不限级数） ----------------
 
-class ClosTopologyGateTest : public DayuSymMemGateTest {
+class ClosTopologyGateTest : public TwoLevelClosSymMemGateTest {
 protected:
     void SetUp() override
     {
-        DayuSymMemGateTest::SetUp();
-        // 本通道只看设备类型与拓扑：沿用「取不到主板 ID」的默认桩，设备类型桩设为 960
+        TwoLevelClosSymMemGateTest::SetUp();
+        // 本通道只看设备类型与拓扑：沿用「取不到主板 ID」的默认桩，设备类型桩与入口机型都设为 960
         g_utIsDevType960 = true;
+        param_.deviceType = HcclDevType::DEV_TYPE_960;
     }
 };
 
@@ -265,13 +252,25 @@ TEST_F(ClosTopologyGateTest, MultiLinkAllowedOnSingleLevelClos)
     EXPECT_NE(param_.outputSymWindow, nullptr);
 }
 
-TEST_F(ClosTopologyGateTest, RejectedOnNon960Device)
+TEST_F(ClosTopologyGateTest, AllowedOnNon960DeviceByTwoLevelClosChannel)
 {
-    // 大禹机型只存在于 950：非 960 设备的单级 CLOS 不走本通道，仅由大禹机型通道决定
+    // 单级纯 CLOS 在 950 上由两级纯 CLOS 通道放行；960 通道此时不成立
     g_utIsDevType960 = false;
+    param_.deviceType = HcclDevType::DEV_TYPE_950;
     EXPECT_EQ(RefreshSymmetricMemory(param_, &topo_), HCCL_SUCCESS);
-    EXPECT_FALSE(param_.supportSymmetricMemory);
-    EXPECT_EQ(g_utSymWinGetCalls, 0U);
+    EXPECT_TRUE(param_.supportSymmetricMemory);
+    EXPECT_EQ(g_utSymWinGetCalls, 2U);
+}
+
+TEST_F(ClosTopologyGateTest, NonWhitelistOpAllowedByClosChannelOn960)
+{
+    // 960 与两级通道按机型互斥：SCATTER 不在两级算子白名单内，但 960 走 CLOS 通道放行，
+    // 不能被尾部收口误伤（Scatter 只探测 output 侧）
+    param_.opType = HcclCMDType::HCCL_CMD_SCATTER;
+    SetAlg("AicpuScatterSoleMesh");
+    EXPECT_EQ(RefreshSymmetricMemory(param_, &topo_), HCCL_SUCCESS);
+    EXPECT_TRUE(param_.supportSymmetricMemory);
+    EXPECT_EQ(g_utSymWinGetCalls, 1U);
 }
 
 TEST_F(ClosTopologyGateTest, MultiLinkAllowedOnTwoLevelPureClos)

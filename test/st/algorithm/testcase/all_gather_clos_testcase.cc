@@ -16,7 +16,7 @@
 using namespace HcclSim;
 using namespace ops_hccl;
 
-// ST仿真不映射真实主板, 打桩aclrtGetDeviceInfo对ACL_DEV_ATTR_MAINBOARD_ID返回0(非NDA/非Dayu),
+// ST仿真不映射真实主板, 打桩aclrtGetDeviceInfo对ACL_DEV_ATTR_MAINBOARD_ID返回0(非0x44/0x48),
 // 使CheckNdaMainboardSupported判定isSupported=false; 其余attr透传hccl-model-proxy桩
 extern "C" aclError aclrtGetDeviceInfo(uint32_t deviceId, aclrtDevAttr attr, int64_t* value)
 {

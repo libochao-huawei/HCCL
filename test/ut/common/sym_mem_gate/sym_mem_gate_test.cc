@@ -534,6 +534,7 @@ TEST(SymMemGatePureTest, EveryLevelClosIgnoresLevelCount)
 {
     EXPECT_FALSE(IsEveryTopoLevelClos(nullptr));
     TopoInfoWithNetLayerDetails topo;
+    topo.level0Topo = Level0Shape::CLOS;
     EXPECT_FALSE(IsEveryTopoLevelClos(&topo));
 
     SetClosTopoLevels(topo, TOPO_LEVEL_NUM_3);
@@ -551,6 +552,7 @@ TEST(SymMemGatePureTest, EveryLevelClosIgnoresLevelCount)
 TEST(SymMemGatePureTest, EveryLevelClosSkipsPlaceholderLayers)
 {
     TopoInfoWithNetLayerDetails topo;
+    topo.level0Topo = Level0Shape::CLOS;
     topo.topoLevelNums = TOPO_LEVEL_NUM_2;
     topo.netLayerDetails.netLayers = {0, 3};
     topo.topoInstDetailsOfLayer.resize(4);
@@ -565,6 +567,15 @@ TEST(SymMemGatePureTest, EveryLevelClosSkipsPlaceholderLayers)
 
     // 占位层不参与判定，但 netLayers 列出的层为空仍需拒绝
     topo.topoInstDetailsOfLayer[3].rankNumForTopoType.clear();
+    EXPECT_FALSE(IsEveryTopoLevelClos(&topo));
+}
+
+// L0 为 MESH_1D_CLOS（UBX）形态时不属于两级纯 CLOS 组网，直接拒绝
+TEST(SymMemGatePureTest, EveryLevelClosRejectsMesh1DClosShape)
+{
+    TopoInfoWithNetLayerDetails topo;
+    topo.level0Topo = Level0Shape::MESH_1D_CLOS;
+    SetClosTopoLevels(topo, TOPO_LEVEL_NUM_1);
     EXPECT_FALSE(IsEveryTopoLevelClos(&topo));
 }
 

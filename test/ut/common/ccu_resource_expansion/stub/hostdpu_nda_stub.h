@@ -20,7 +20,7 @@ namespace ut {
 struct NdaStubConfig {
     bool aclDeviceMockEnabled = false; // true=aclrtGetDevice 返回ACL_SUCCESS（NDA主板判定前置）
     bool mainBoardQueryOk = false;     // true=hcalrtGetDeviceInfo 返回成功并写入 mockMainBoardId
-    int64_t mockMainBoardId = 0;       // 注入的主板id（0x44=UBX 350L，0x48=Dayu）
+    int64_t mockMainBoardId = 0;       // 注入的主板id（0x44=UBX 350L，0x48=MAINBOARD_ID[0]）
     uint32_t mockLocalFeatures = 0;    // HcclCheckDpuFeatureLocal 注入的本端特性位图
     uint32_t mockAllRankFeatures = 0;  // NegotiateCommC(ALL_GATHER) 注入的各rank特性位图（全域同源）
     int32_t mockNegotiateRet = 0; // NegotiateCommC 注入返回值（0=HCCL_SUCCESS，非0模拟协商基础设施失败）

@@ -38,8 +38,8 @@ using namespace ops_hccl;
 constexpr u32 MAX_TEST_RANKS = 8;
 constexpr char MULTILINK_ALGORITHM[] = "AicpuAllReduceSoleNHRMultiLink";
 constexpr char SPECIAL_ALGORITHM[] = "AicpuAllReduceSoleNHRAicpuReduce";
-constexpr int64_t DAYU_BOARD_ID = 0x48;
-constexpr int64_t OTHER_BOARD_ID = 0x44;
+constexpr int64_t PRIMARY_BOARD_ID = 0x48;
+constexpr int64_t SECONDARY_BOARD_ID = 0x44;
 
 struct Window {
     bool registered = false;
@@ -69,7 +69,7 @@ struct LaunchObservation {
 std::array<std::array<Window, 2>, MAX_TEST_RANKS> windows;
 std::array<LaunchObservation, MAX_TEST_RANKS> observations;
 u32 linksPerPeer = 1;
-int64_t boardId = DAYU_BOARD_ID;
+int64_t boardId = PRIMARY_BOARD_ID;
 bool boardQueryFails = false;
 std::array<u32, MAX_TEST_RANKS> windowQueries{};
 
@@ -113,7 +113,7 @@ struct TestCase {
     const char* algorithm = MULTILINK_ALGORITHM;
     u64 cclBytes = 200 * 1024 * 1024;
     u32 repetitions = 1;
-    int64_t board = DAYU_BOARD_ID;
+    int64_t board = PRIMARY_BOARD_ID;
     bool failBoardQuery = false;
     bool startWithCcu = false;
     bool checkAllChannelsCarryData = false;
@@ -717,19 +717,17 @@ TEST_F(ST_ALL_REDUCE_SYMMETRIC_MEMORY_TEST, SymmetricInputLargerThanCclBufferCom
     RunCase(test);
 }
 
-TEST_F(ST_ALL_REDUCE_SYMMETRIC_MEMORY_TEST, OtherMainboardKeepsRegisteredClosOnOrdinaryMultiLink)
+TEST_F(ST_ALL_REDUCE_SYMMETRIC_MEMORY_TEST, OtherMainboardStillEnablesSymmetricMemory)
 {
     TestCase test;
-    test.board = OTHER_BOARD_ID;
-    test.expectSymmetric = false;
+    test.board = SECONDARY_BOARD_ID;
     RunCase(test);
 }
 
-TEST_F(ST_ALL_REDUCE_SYMMETRIC_MEMORY_TEST, MainboardQueryFailureKeepsRegisteredClosOnOrdinaryMultiLink)
+TEST_F(ST_ALL_REDUCE_SYMMETRIC_MEMORY_TEST, MainboardQueryFailureStillEnablesSymmetricMemory)
 {
     TestCase test;
     test.failBoardQuery = true;
-    test.expectSymmetric = false;
     RunCase(test);
 }
 
@@ -768,14 +766,13 @@ TEST_F(ST_ALL_REDUCE_SYMMETRIC_MEMORY_TEST, AdjacentOperandsInOneWindowRemainSym
     RunCase(test);
 }
 
-TEST_F(ST_ALL_REDUCE_SYMMETRIC_MEMORY_TEST, CcuResourceFailureAndCachedFallbackReevaluateDayuEligibility)
+TEST_F(ST_ALL_REDUCE_SYMMETRIC_MEMORY_TEST, CcuResourceFailureAndCachedFallbackReevaluateEligibility)
 {
-    for (bool dayu : {true, false}) {
-        SCOPED_TRACE(dayu);
+    for (bool primaryBoard : {true, false}) {
+        SCOPED_TRACE(primaryBoard);
         TestCase test;
         test.startWithCcu = true;
-        test.board = dayu ? DAYU_BOARD_ID : OTHER_BOARD_ID;
-        test.expectSymmetric = dayu;
+        test.board = primaryBoard ? PRIMARY_BOARD_ID : SECONDARY_BOARD_ID;
         test.repetitions = 2;
         ASSERT_NO_FATAL_FAILURE(RunCase(test));
     }

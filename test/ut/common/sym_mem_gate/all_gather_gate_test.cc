@@ -19,10 +19,9 @@ using namespace ops_hccl;
 using namespace ut_stub;
 
 namespace {
-constexpr s64 UT_DAYU_MAINBOARD_ID = 0x48;
-constexpr s64 UT_OTHER_MAINBOARD_ID = 0x47;
+constexpr s64 UT_ALTERNATE_MAINBOARD_ID = 0x47;
 
-class DayuAllGatherGateTest : public testing::Test {
+class TwoLevelClosAllGatherGateTest : public testing::Test {
 protected:
     void SetUp() override
     {
@@ -32,6 +31,8 @@ protected:
         topo_ = TopoInfoWithNetLayerDetails{};
         param_.opMode = OpMode::OPBASE;
         param_.engine = CommEngine::COMM_ENGINE_AICPU_TS;
+        // 两级纯 CLOS 通道按入口机型放行：按 950 设备构造
+        param_.deviceType = HcclDevType::DEV_TYPE_950;
         param_.hcclComm = reinterpret_cast<void*>(0x1);
         param_.inputPtr = reinterpret_cast<void*>(0x1000);
         param_.inputSize = 4096;
@@ -55,7 +56,7 @@ protected:
 
     void SetAlg(const char* algName) { ASSERT_EQ(strcpy_s(param_.algName, sizeof(param_.algName), algName), EOK); }
 
-    void SetDayuMainboard(s64 mainboardId = UT_DAYU_MAINBOARD_ID)
+    void SetMainboard(s64 mainboardId)
     {
         g_utMainboardInfoOk = true;
         g_utMainboardId = mainboardId;
@@ -78,129 +79,116 @@ protected:
     TopoInfoWithNetLayerDetails topo_;
 };
 
-TEST_F(DayuAllGatherGateTest, DayuAllGatherAllowedOnSingleLevelClos)
+TEST_F(TwoLevelClosAllGatherGateTest, TwoLevelClosAllGatherAllowedOnSingleLevelClos)
 {
-    SetDayuMainboard();
     ExpectAllowed(true);
     EXPECT_EQ(g_utSymWinGetCalls, 2U);
     EXPECT_NE(param_.inputSymWindow, nullptr);
     EXPECT_NE(param_.outputSymWindow, nullptr);
 }
 
-TEST_F(DayuAllGatherGateTest, DayuAllGatherRejectedOnUbxShape)
+TEST_F(TwoLevelClosAllGatherGateTest, TwoLevelClosAllGatherRejectedOnUbxShape)
 {
     topo_.level0Topo = Level0Shape::MESH_1D_CLOS;
     topo_.topoInstDetailsOfLayer[0].topoInstNum = 2;
     topo_.topoInstDetailsOfLayer[0].rankNumForTopoType[CommTopo::COMM_TOPO_1DMESH] = {1};
-    SetDayuMainboard();
     ExpectAllowed(false);
     EXPECT_EQ(g_utSymWinGetCalls, 0U);
 }
 
-TEST_F(DayuAllGatherGateTest, DayuAllGatherRejectedOnPcieMix)
+TEST_F(TwoLevelClosAllGatherGateTest, TwoLevelClosAllGatherRejectedOnPcieMix)
 {
-    SetDayuMainboard();
     topo_.level0PcieMix = true;
     ExpectAllowed(false);
     EXPECT_EQ(g_utSymWinGetCalls, 0U);
 }
 
-TEST_F(DayuAllGatherGateTest, DayuAllGatherAllowedForInt64AndProd)
+TEST_F(TwoLevelClosAllGatherGateTest, TwoLevelClosAllGatherAllowedForInt64AndProd)
 {
-    SetDayuMainboard();
     param_.DataDes.dataType = HcclDataType::HCCL_DATA_TYPE_INT64;
     param_.reduceType = HcclReduceOp::HCCL_REDUCE_PROD;
     ExpectAllowed(true);
 }
 
-TEST_F(DayuAllGatherGateTest, DayuAllGatherAllowedOnTwoLevelClosTopology)
+TEST_F(TwoLevelClosAllGatherGateTest, TwoLevelClosAllGatherAllowedOnTwoLevelClosTopology)
 {
-    SetDayuMainboard();
     SetClosTopoLevels(TOPO_LEVEL_NUM_2);
     ExpectAllowed(true);
     EXPECT_EQ(g_utSymWinGetCalls, 2U);
 }
 
-TEST_F(DayuAllGatherGateTest, DayuAllGatherRejectedOnThreeLevelTopology)
+TEST_F(TwoLevelClosAllGatherGateTest, TwoLevelClosAllGatherRejectedOnThreeLevelTopology)
 {
-    SetDayuMainboard();
     SetClosTopoLevels(TOPO_LEVEL_NUM_3);
     ExpectAllowed(false);
     EXPECT_EQ(g_utSymWinGetCalls, 0U);
 }
 
-TEST_F(DayuAllGatherGateTest, DayuAllGatherRejectedOnOtherMainboard)
+TEST_F(TwoLevelClosAllGatherGateTest, TwoLevelClosAllGatherAllowedRegardlessOfMainboard)
 {
-    SetDayuMainboard(UT_OTHER_MAINBOARD_ID);
-    ExpectAllowed(false);
-    EXPECT_EQ(g_utSymWinGetCalls, 0U);
+    SetMainboard(UT_ALTERNATE_MAINBOARD_ID);
+    ExpectAllowed(true);
+    EXPECT_EQ(g_utSymWinGetCalls, 2U);
 }
 
-TEST_F(DayuAllGatherGateTest, DayuAllGatherRejectedWhenMainboardUnavailable)
+TEST_F(TwoLevelClosAllGatherGateTest, TwoLevelClosAllGatherAllowedWhenMainboardUnavailable)
 {
-    ExpectAllowed(false);
-    EXPECT_EQ(g_utSymWinGetCalls, 0U);
+    ExpectAllowed(true);
+    EXPECT_EQ(g_utSymWinGetCalls, 2U);
 }
 
-TEST_F(DayuAllGatherGateTest, DayuAllGatherRejectedOnDeviceQueryFailure)
+TEST_F(TwoLevelClosAllGatherGateTest, TwoLevelClosAllGatherAllowedOnDeviceQueryFailure)
 {
-    SetDayuMainboard();
     g_utDeviceQueryOk = false;
-    ExpectAllowed(false);
-    EXPECT_EQ(g_utSymWinGetCalls, 0U);
+    ExpectAllowed(true);
+    EXPECT_EQ(g_utSymWinGetCalls, 2U);
 }
 
-TEST_F(DayuAllGatherGateTest, DayuAllGatherRejectedOnAivEngine)
+TEST_F(TwoLevelClosAllGatherGateTest, TwoLevelClosAllGatherRejectedOnAivEngine)
 {
-    SetDayuMainboard();
     param_.engine = CommEngine::COMM_ENGINE_AIV;
     ExpectAllowed(false);
     EXPECT_EQ(g_utSymWinGetCalls, 0U);
 }
 
-TEST_F(DayuAllGatherGateTest, DayuAllGatherRejectedInGraphMode)
+TEST_F(TwoLevelClosAllGatherGateTest, TwoLevelClosAllGatherRejectedInGraphMode)
 {
-    SetDayuMainboard();
     param_.opMode = OpMode::OFFLOAD;
     ExpectAllowed(false);
     EXPECT_EQ(g_utSymWinGetCalls, 0U);
 }
 
-TEST_F(DayuAllGatherGateTest, DayuAllGatherRejectedOnOldHcommVersion)
+TEST_F(TwoLevelClosAllGatherGateTest, TwoLevelClosAllGatherRejectedOnOldHcommVersion)
 {
-    SetDayuMainboard();
     g_utHcommVersion = CANN_VERSION(9, 0, 0);
     ExpectAllowed(false);
     EXPECT_EQ(g_utSymWinGetCalls, 0U);
 }
 
-TEST_F(DayuAllGatherGateTest, DayuAllGatherVRejectedByOpWhitelist)
+TEST_F(TwoLevelClosAllGatherGateTest, TwoLevelClosAllGatherVRejectedByOpWhitelist)
 {
-    SetDayuMainboard();
     SetOp(HcclCMDType::HCCL_CMD_ALLGATHER_V, "AicpuAllGatherVSoleMesh");
     ExpectAllowed(false);
     EXPECT_EQ(g_utSymWinGetCalls, 0U);
 }
 
-TEST_F(DayuAllGatherGateTest, UbxAllGatherNonWhitelistAlgStillRejected)
+TEST_F(TwoLevelClosAllGatherGateTest, UbxAllGatherNonWhitelistAlgStillRejected)
 {
     topo_.level0Topo = Level0Shape::MESH_1D_CLOS;
     ExpectAllowed(false);
     EXPECT_EQ(g_utSymWinGetCalls, 0U);
 }
 
-TEST_F(DayuAllGatherGateTest, DayuAllGatherSymMemCheckedRestoresWithoutProbe)
+TEST_F(TwoLevelClosAllGatherGateTest, TwoLevelClosAllGatherSymMemCheckedRestoresWithoutProbe)
 {
-    SetDayuMainboard();
     PreprobeAsEntry();
     ExpectAllowed(true);
     EXPECT_EQ(g_utSymWinGetCalls, 0U);
 }
 
-TEST_F(DayuAllGatherGateTest, DayuAllGatherSymMemCheckedAllowsInplaceOverlap)
+TEST_F(TwoLevelClosAllGatherGateTest, TwoLevelClosAllGatherSymMemCheckedAllowsInplaceOverlap)
 {
     // 主干 !4159 起 inplace 公共门禁只约束 AIV，AICPU_TS 的 inplace 不再由公共层拦截
-    SetDayuMainboard();
     PreprobeAsEntry();
     param_.inputPtr = param_.outputPtr;
     param_.inputSize = 4096;
@@ -209,9 +197,8 @@ TEST_F(DayuAllGatherGateTest, DayuAllGatherSymMemCheckedAllowsInplaceOverlap)
     EXPECT_EQ(g_utSymWinGetCalls, 0U);
 }
 
-TEST_F(DayuAllGatherGateTest, DayuAllGatherSymMemCheckedClearedWhenGateFails)
+TEST_F(TwoLevelClosAllGatherGateTest, TwoLevelClosAllGatherSymMemCheckedClearedWhenGateFails)
 {
-    SetDayuMainboard();
     PreprobeAsEntry();
     SetClosTopoLevels(TOPO_LEVEL_NUM_3);
     ExpectAllowed(false);

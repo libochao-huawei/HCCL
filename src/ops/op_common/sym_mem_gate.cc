@@ -17,6 +17,10 @@ bool IsEveryTopoLevelClos(const TopoInfoWithNetLayerDetails* topoInfo)
     if (topoInfo == nullptr || topoInfo->netLayerDetails.netLayers.empty()) {
         return false;
     }
+    // MESH_1D_CLOS（UBX）也可能各层都是纯 CLOS，需排除
+    if (topoInfo->level0Topo != Level0Shape::CLOS) {
+        return false;
+    }
     for (auto netLayer : topoInfo->netLayerDetails.netLayers) {
         if (netLayer >= topoInfo->topoInstDetailsOfLayer.size()) {
             return false;
@@ -66,7 +70,7 @@ bool IsReduceOpSymMemDeterministic(
                 return true;
             }
             if (algName == "AicpuAllReduceSoleNHRMultiLink" || algName == "AicpuReduceScatterSoleNHRMultiLink") {
-                // 仅对dayu机型放行：层级不超过两级，且各层均为纯CLOS组网
+                // 仅对两级纯CLOS组网放行：层级不超过两级，且各层均为纯CLOS组网
                 return topoInfo->topoLevelNums <= TOPO_LEVEL_NUM_2 && IsEveryTopoLevelClos(topoInfo);
             }
             if (topoInfo->topoLevelNums != TOPO_LEVEL_NUM_1) {

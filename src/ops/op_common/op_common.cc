@@ -16,6 +16,7 @@
 #include <map>
 #include <set>
 #include <string>
+#include <vector>
 #include <memory>
 #include <mutex>
 #include <cstdlib> // 包含getenv函数
@@ -2700,7 +2701,7 @@ HcclResult GetMainThreadInfo(HcclComm comm, const OpParam& param, ThreadHandle& 
 
 // 支持 NDA 的机型 mainboard id，取自 ACL_DEV_ATTR_MAINBOARD_ID
 constexpr s64 UBX_350L_MAINBOARD_ID = 0x44; // UBX(350L)
-constexpr s64 DAYU_MAINBOARD_ID = 0x48;     // 大禹
+const std::vector<s64> MAINBOARD_ID = {0x48};
 
 static HcclResult CheckNdaMainboardSupported(bool& isSupported)
 {
@@ -2722,33 +2723,10 @@ static HcclResult CheckNdaMainboardSupported(bool& isSupported)
         return HCCL_SUCCESS;
     }
     // 严格相等的正向判断: 未识别的机型一律不支持NDA
-    isSupported = (mainBoardId == UBX_350L_MAINBOARD_ID || mainBoardId == DAYU_MAINBOARD_ID);
+    isSupported = (mainBoardId == UBX_350L_MAINBOARD_ID || mainBoardId == MAINBOARD_ID[0]);
     HCCL_INFO(
         "[CheckNdaMainboardSupported] userDevId[%d] mainBoardId[0x%llx] isSupportNdaBoard[%d]", userDevId,
         static_cast<u64>(mainBoardId), static_cast<s32>(isSupported));
-    return HCCL_SUCCESS;
-}
-
-static HcclResult CheckDayuMainboard(bool& isDayu)
-{
-    isDayu = false;
-    s32 userDevId = 0;
-    aclError aclRet = aclrtGetDevice(&userDevId);
-    if (aclRet != ACL_SUCCESS) {
-        HCCL_WARNING("[CheckDayuMainboard] get current device failed, ret[%d]. treat as not dayu.", aclRet);
-        return HCCL_SUCCESS;
-    }
-    s64 mainBoardId = 0;
-    HcclResult ret = hcalrtGetDeviceInfo(static_cast<u32>(userDevId), ACL_DEV_ATTR_MAINBOARD_ID, mainBoardId, true);
-    if (ret != HCCL_SUCCESS) {
-        HCCL_WARNING(
-            "[CheckDayuMainboard] get mainboard id failed, ret[%d], userDevId[%d]. treat as not dayu.", ret, userDevId);
-        return HCCL_SUCCESS;
-    }
-    isDayu = (mainBoardId == DAYU_MAINBOARD_ID);
-    HCCL_INFO(
-        "[CheckDayuMainboard] userDevId[%d] mainBoardId[0x%llx] isDayu[%d]", userDevId, static_cast<u64>(mainBoardId),
-        static_cast<s32>(isDayu));
     return HCCL_SUCCESS;
 }
 
@@ -5418,7 +5396,7 @@ HcclResult CheckSupportNda(const HcclComm comm, const TopoInfoWithNetLayerDetail
     bool isNdaBoard = false;
     CHK_RET(CheckNdaMainboardSupported(isNdaBoard));
     if (!isNdaBoard) {
-        HCCL_INFO("Not support NDA because mainboard id is neither 0x44(UBX 350L) nor 0x48(Dayu)");
+        HCCL_INFO("Not support NDA because mainboard id is neither 0x44(UBX 350L) nor 0x48");
         return HCCL_SUCCESS;
     }
 
@@ -5739,7 +5717,7 @@ static bool IsUbxAivSymAlg(const OpParam& param, uint32_t rankSize)
     }
 }
 
-static bool IsDayuSymMemAllowedOp(HcclCMDType opType)
+static bool IsTwoLevelClosSymMemAllowedOp(HcclCMDType opType)
 {
     switch (opType) {
         case HcclCMDType::HCCL_CMD_ALLGATHER:
@@ -5757,7 +5735,7 @@ HcclResult RefreshSymmetricMemory(OpParam& param, const TopoInfoWithNetLayerDeta
     // 基础门禁与算子入口一致：版本、单算子模式、非 PCIe（含混合）组网；拓扑通道四类：
     // UBX（MESH_1D_CLOS，按「引擎+算法」白名单）、Server（一级拓扑为 MESH_1D + AICPU_TS）、
     // CLOS（仅 960 设备，各层均为纯 CLOS、不限拓扑级数，对称窗口零拷贝语义与 MESH_1D 一致，同口径放行）、
-    // 大禹机型（两级以内纯 CLOS + AICPU_TS，需大禹主板 ID）。
+    // 两级纯 CLOS（层级不超过两级、各层均为纯 CLOS + AICPU_TS）。
     // level0PcieMix 覆盖"L0 存在任何 PCIe 链路"（混合与纯 PCIe 均为 true）：此处与 scatter.cc /
     // reduce_scatter_v.cc 两个入口的 !level0PcieMix 对齐，作为公共层统一兜底——尤其覆盖 CCU→AICPU
     // 回退路径的补探测（入口条件不满足未探测、symMemChecked=false 时由本函数补测，若缺此检查
@@ -5779,22 +5757,21 @@ HcclResult RefreshSymmetricMemory(OpParam& param, const TopoInfoWithNetLayerDeta
     bool symMemAllowedUBX = isUBX && (ubxAicpuTsAlgOk || ubxAivAlgOk);
     bool symMemAllowedServer = topoInfo->level0Topo == Level0Shape::MESH_1D
                                && param.engine == CommEngine::COMM_ENGINE_AICPU_TS && !topoInfo->level0PcieMix;
-    // CLOS 通道仅对 960 设备生效：大禹机型只存在于 950，其 CLOS 组网由下方机型通道承接，两条通道互不重叠。
+    // CLOS 通道仅对 960 设备生效：950 的 CLOS 组网由下方两级纯 CLOS 通道承接，两条通道按机型互斥。
     // 通道不限制拓扑级数；IsEveryTopoLevelClos 逐层核对纯 CLOS，排除 Unknown topo 默认回退为 CLOS、
     // 但各层并非全交换的组网。!level0PcieMix 与 Server 通道口径对齐；MESH_1D_CLOS 不走本通道（由 UBX 通道
     // 白名单承接）。
     bool symMemAllowedClos = AutoSelectorBase::IsDevType960() && topoInfo->level0Topo == Level0Shape::CLOS
                              && IsEveryTopoLevelClos(topoInfo) && param.engine == CommEngine::COMM_ENGINE_AICPU_TS
                              && !topoInfo->level0PcieMix;
-    bool isDayu = false;
-    CHK_RET(CheckDayuMainboard(isDayu));
-    const bool symMemAllowedDayu = isDayu && param.engine == CommEngine::COMM_ENGINE_AICPU_TS
-                                   && !topoInfo->level0PcieMix && topoInfo->topoLevelNums <= TOPO_LEVEL_NUM_2
-                                   && IsEveryTopoLevelClos(topoInfo);
-    bool symMemAllowed = hcommVersion >= CANN_VERSION(9, 1, 0) && param.opMode == OpMode::OPBASE
-                         && (symMemAllowedUBX || symMemAllowedServer || symMemAllowedClos || symMemAllowedDayu)
-                         && IsOpSymMemAllowed(param, topoInfo);
-    if (symMemAllowed && symMemAllowedDayu && !IsDayuSymMemAllowedOp(param.opType)) {
+    const bool symMemAllowedTwoLevelClos950
+        = EqualTo950(param.deviceType) && param.engine == CommEngine::COMM_ENGINE_AICPU_TS && !topoInfo->level0PcieMix
+          && topoInfo->topoLevelNums <= TOPO_LEVEL_NUM_2 && IsEveryTopoLevelClos(topoInfo);
+    bool symMemAllowed
+        = hcommVersion >= CANN_VERSION(9, 1, 0) && param.opMode == OpMode::OPBASE
+          && (symMemAllowedUBX || symMemAllowedServer || symMemAllowedClos || symMemAllowedTwoLevelClos950)
+          && IsOpSymMemAllowed(param, topoInfo);
+    if (symMemAllowed && symMemAllowedTwoLevelClos950 && !IsTwoLevelClosSymMemAllowedOp(param.opType)) {
         symMemAllowed = false;
     }
 

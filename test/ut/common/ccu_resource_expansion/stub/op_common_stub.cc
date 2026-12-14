@@ -55,7 +55,7 @@ HcclResult ClearAivTagCb(HcclComm, HcclCommStatePhase, void*)
     return HCCL_E_NOT_SUPPORT;
 }
 
-// op_common.cc CheckNdaMainboardSupported/CheckDayuMainboard 引用，真实实现定义在 adapter_acl.cc（本 UT 不链接）；
+// op_common.cc CheckNdaMainboardSupported 引用，真实实现定义在 adapter_acl.cc（本 UT 不链接）；
 // 默认按取不到主板信息处理（NOT_SUPPORT，主板判定按不支持），NDA 判定用例经 ut::g_ndaStub 注入主板 id
 // 走真实判定分支
 HcclResult hcalrtGetDeviceInfo(u32 deviceId, aclrtDevAttr devAttr, s64& val, bool quiet)

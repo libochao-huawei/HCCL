@@ -19,10 +19,9 @@ using namespace ops_hccl;
 using namespace ut_stub;
 
 namespace {
-constexpr s64 UT_DAYU_MAINBOARD_ID = 0x48;
-constexpr s64 UT_OTHER_MAINBOARD_ID = 0x47;
+constexpr s64 UT_ALTERNATE_MAINBOARD_ID = 0x47;
 
-class DayuAllToAllGateTest : public testing::Test {
+class TwoLevelClosAllToAllGateTest : public testing::Test {
 protected:
     void SetUp() override
     {
@@ -32,6 +31,8 @@ protected:
         topo_ = TopoInfoWithNetLayerDetails{};
         param_.opMode = OpMode::OPBASE;
         param_.engine = CommEngine::COMM_ENGINE_AICPU_TS;
+        // 两级纯 CLOS 通道按入口机型放行：按 950 设备构造
+        param_.deviceType = HcclDevType::DEV_TYPE_950;
         param_.hcclComm = reinterpret_cast<void*>(0x1);
         param_.inputPtr = reinterpret_cast<void*>(0x1000);
         param_.inputSize = 4096;
@@ -63,7 +64,7 @@ protected:
 
     void SetAlg(const char* algName) { ASSERT_EQ(strcpy_s(param_.algName, sizeof(param_.algName), algName), EOK); }
 
-    void SetDayuMainboard(s64 mainboardId = UT_DAYU_MAINBOARD_ID)
+    void SetMainboard(s64 mainboardId)
     {
         g_utMainboardInfoOk = true;
         g_utMainboardId = mainboardId;
@@ -88,19 +89,17 @@ protected:
     u64 utAllToAllDispl_ = 0;
 };
 
-TEST_F(DayuAllToAllGateTest, DayuAllToAllAllowedOnSingleLevelClos)
+TEST_F(TwoLevelClosAllToAllGateTest, TwoLevelClosAllToAllAllowedOnSingleLevelClos)
 {
-    SetDayuMainboard();
     ExpectAllowed(true);
     EXPECT_EQ(g_utSymWinGetCalls, 2U);
     EXPECT_NE(param_.inputSymWindow, nullptr);
     EXPECT_NE(param_.outputSymWindow, nullptr);
 }
 
-TEST_F(DayuAllToAllGateTest, DayuAllToAllMultiJettySmallDataAllowedOnClos)
+TEST_F(TwoLevelClosAllToAllGateTest, TwoLevelClosAllToAllMultiJettySmallDataAllowedOnClos)
 {
     topo_.userRankSize = 8;
-    SetDayuMainboard();
     SetAllToAllOp(HcclCMDType::HCCL_CMD_ALLTOALL, "AicpuAllToAllSoleMeshMultiJetty");
     utAllToAllCount_ = 1024;
     param_.inputSize = 4096;
@@ -108,64 +107,58 @@ TEST_F(DayuAllToAllGateTest, DayuAllToAllMultiJettySmallDataAllowedOnClos)
     ExpectAllowed(true);
 }
 
-TEST_F(DayuAllToAllGateTest, DayuAllToAllAllowedOnTwoLevelClosTopology)
+TEST_F(TwoLevelClosAllToAllGateTest, TwoLevelClosAllToAllAllowedOnTwoLevelClosTopology)
 {
-    SetDayuMainboard();
     SetClosTopoLevels(TOPO_LEVEL_NUM_2);
     ExpectAllowed(true);
     EXPECT_EQ(g_utSymWinGetCalls, 2U);
 }
 
-TEST_F(DayuAllToAllGateTest, DayuAllToAllRejectedOnThreeLevelTopology)
+TEST_F(TwoLevelClosAllToAllGateTest, TwoLevelClosAllToAllRejectedOnThreeLevelTopology)
 {
-    SetDayuMainboard();
     SetClosTopoLevels(TOPO_LEVEL_NUM_3);
     ExpectAllowed(false);
     EXPECT_EQ(g_utSymWinGetCalls, 0U);
 }
 
-TEST_F(DayuAllToAllGateTest, DayuAllToAllRejectedOnOtherMainboard)
+TEST_F(TwoLevelClosAllToAllGateTest, TwoLevelClosAllToAllAllowedRegardlessOfMainboard)
 {
-    SetDayuMainboard(UT_OTHER_MAINBOARD_ID);
-    ExpectAllowed(false);
-    EXPECT_EQ(g_utSymWinGetCalls, 0U);
+    SetMainboard(UT_ALTERNATE_MAINBOARD_ID);
+    ExpectAllowed(true);
+    EXPECT_EQ(g_utSymWinGetCalls, 2U);
 }
 
-TEST_F(DayuAllToAllGateTest, DayuAllToAllPairwiseAllowedByAllToAllBranch)
+TEST_F(TwoLevelClosAllToAllGateTest, TwoLevelClosAllToAllPairwiseAllowedByAllToAllBranch)
 {
     // ALLTOALL 门禁分支不校验 algName，pairwise 与 SoleMesh 同口径放行；V/VC 算法名仅注册在 ALLTOALLV/VC 下，不在此覆盖
-    SetDayuMainboard();
     SetAllToAllOp(HcclCMDType::HCCL_CMD_ALLTOALL, "AicpuAllToAllSolePairwise");
     ExpectAllowed(true);
     EXPECT_EQ(g_utSymWinGetCalls, 2U);
 }
 
-TEST_F(DayuAllToAllGateTest, DayuAllToAllVRejectedByDefaultBranch)
+TEST_F(TwoLevelClosAllToAllGateTest, TwoLevelClosAllToAllVRejectedByDefaultBranch)
 {
-    SetDayuMainboard();
     SetAllToAllOp(HcclCMDType::HCCL_CMD_ALLTOALLV, "AicpuAllToAllVSoleMesh");
     ExpectAllowed(false);
     EXPECT_EQ(g_utSymWinGetCalls, 0U);
 }
 
-TEST_F(DayuAllToAllGateTest, DayuAllToAllVCRejectedByOpWhitelist)
+TEST_F(TwoLevelClosAllToAllGateTest, TwoLevelClosAllToAllVCRejectedByOpWhitelist)
 {
-    SetDayuMainboard();
     SetAllToAllOp(HcclCMDType::HCCL_CMD_ALLTOALLVC, "AicpuAllToAllVCSoleMesh");
     ExpectAllowed(false);
     EXPECT_EQ(g_utSymWinGetCalls, 0U);
 }
 
-TEST_F(DayuAllToAllGateTest, UbxAllToAllSoleMeshNotWhitelistedRejected)
+TEST_F(TwoLevelClosAllToAllGateTest, UbxAllToAllSoleMeshNotWhitelistedRejected)
 {
     topo_.level0Topo = Level0Shape::MESH_1D_CLOS;
     ExpectAllowed(false);
     EXPECT_EQ(g_utSymWinGetCalls, 0U);
 }
 
-TEST_F(DayuAllToAllGateTest, DayuAllToAllSymMemCheckedRestoresWithoutProbe)
+TEST_F(TwoLevelClosAllToAllGateTest, TwoLevelClosAllToAllSymMemCheckedRestoresWithoutProbe)
 {
-    SetDayuMainboard();
     PreprobeAsEntry();
     ExpectAllowed(true);
     EXPECT_EQ(g_utSymWinGetCalls, 0U);
