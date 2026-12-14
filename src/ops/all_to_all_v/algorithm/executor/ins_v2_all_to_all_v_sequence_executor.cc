@@ -25,6 +25,26 @@ template <typename AlgTopoMatch>
 HcclResult InsV2AlltoAllVSequenceExecutor<AlgTopoMatch>::CalcAlgHierarchyInfoV2(
     TopoInfoWithNetLayerDetails* topoInfo, AlgHierarchyInfoForAllLevel& algHierarchyInfo, const AlgAttrs& algAttrs)
 {
+    // 插件可以直接指定算法，资源构建阶段也需校验拓扑硬前提。
+    if (algAttrs.topo.topoPrecondCheck && !algAttrs.topo.topoPrecondCheck(topoInfo)) {
+        // 补拓扑证据诊断值，与 precond 三类拒绝分支对应：pcieMix 形态不符、netLayer 证据缺失、
+        // layer0 GCD<=1，避免现场只剩一条形态字段无法区分原因
+        const auto& netLayers = topoInfo->netLayerDetails.netLayers;
+        u32 layer0InstNum = 0;
+        u32 layer0Gcd = 0;
+        if (!netLayers.empty() && netLayers[0] < topoInfo->netLayerDetails.instSizeListOfLayer.size()) {
+            const auto& layer0List = topoInfo->netLayerDetails.instSizeListOfLayer[netLayers[0]];
+            layer0InstNum = static_cast<u32>(layer0List.size());
+            layer0Gcd = layer0List.empty() ? 0 : CalcGcd(layer0List);
+        }
+        HCCL_ERROR(
+            "[InsV2AlltoAllVSequenceExecutor][CalcAlgHierarchyInfoV2] topology hard precondition rejected, "
+            "level0Topo[%u], level0PcieMix[%d], topoLevelNums[%u], netLayerNum[%u], layer0InstNum[%u], "
+            "layer0Gcd[%u].",
+            static_cast<u32>(topoInfo->level0Topo), static_cast<int>(topoInfo->level0PcieMix), topoInfo->topoLevelNums,
+            static_cast<u32>(netLayers.size()), layer0InstNum, layer0Gcd);
+        return HCCL_E_NOT_SUPPORT;
+    }
     myRank_ = topoInfo->userRank;
     rankSize_ = topoInfo->userRankSize;
     devType_ = topoInfo->deviceType;
@@ -410,8 +430,21 @@ REGISTER_EXECUTOR_BY_TOPO(
 
 REGISTER_ALG_ATTRS(
     AicpuAllToAllVSequenceMeshMesh, topo.minTopoLevelNum = 2; topo.maxTopoLevelNum = 3;
-    topo.supportLevel0Topos = LEVEL0_TOPO_MESH_1D;
+    // 放开 CLOS 使 A6 交换式组网（level0=CLOS）可选入，含 topo_host 对未识别 level0 形态的默认
+    // 兜底分类（与 AllToAll 侧 PR#4640 同口径，兜底形态仍需过下方 precond）。MESH_1D_CLOS 不在
+    // 白名单且 precond 显式拒入：入口复检只跑 precond（位图仅在 selector 侧生效），显式拒绝才能
+    // 兜住插件/强制路径，UBX 非对称形态即便 GCD>1 也不放行
+    topo.supportLevel0Topos = LEVEL0_TOPO_MESH_1D | LEVEL0_TOPO_CLOS;
     topo.topoPrecondCheck = [](const TopoInfoWithNetLayerDetails* topo) -> bool {
+        // pcieMix 拒入口径与 selector 侧 cost_model 的 pcieMix 过滤实际范围一致（仅拒
+        // CLOS/MESH_1D_CLOS 形态，MESH_1D 直连不受影响），插件/强制路径同口径
+        if (topo->level0PcieMix && topo->level0Topo != Level0Shape::MESH_1D) {
+            return false;
+        }
+        // MESH_1D_CLOS 不在 supportLevel0Topos 白名单：显式拒入对齐白名单口径
+        if (topo->level0Topo == Level0Shape::MESH_1D_CLOS) {
+            return false;
+        }
         if (topo->netLayerDetails.netLayers.empty()) {
             return false;
         }
@@ -421,9 +454,16 @@ REGISTER_ALG_ATTRS(
 
 REGISTER_ALG_ATTRS(
     AicpuAllToAllVCSequenceMeshMesh, topo.minTopoLevelNum = 2; topo.maxTopoLevelNum = 3;
-    topo.supportLevel0Topos = LEVEL0_TOPO_MESH_1D;
-    // 同AicpuAllToAllVSequenceMeshMesh：拒绝非对称两级拓扑
+    // 同AicpuAllToAllVSequenceMeshMesh：放开 CLOS，MESH_1D_CLOS 显式拒入，GCD>1 拒非对称，
+    // pcieMix 仅拒 CLOS/MESH_1D_CLOS 形态（MESH_1D 直连不受影响）
+    topo.supportLevel0Topos = LEVEL0_TOPO_MESH_1D | LEVEL0_TOPO_CLOS;
     topo.topoPrecondCheck = [](const TopoInfoWithNetLayerDetails* topo) -> bool {
+        if (topo->level0PcieMix && topo->level0Topo != Level0Shape::MESH_1D) {
+            return false;
+        }
+        if (topo->level0Topo == Level0Shape::MESH_1D_CLOS) {
+            return false;
+        }
         if (topo->netLayerDetails.netLayers.empty()) {
             return false;
         }
