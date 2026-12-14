@@ -823,9 +823,11 @@ SelectorStatus AllReduceAutoSelector::SelectNdaAlgo(
                 return SelectorStatus::MATCH;
             }
         } else if (topoInfo->level0Topo == Level0Shape::CLOS) {
-            const bool useMeshNhrNda
-                = (topoInfo->userRankSize <= AR_NDA_NHR_MESH_MAX_RANK_SIZE && dataSize <= AR_NDA_NHR_MESH_MAX_DATA_SIZE)
-                  || IsDataTypeOrReduceTypeSpecial(opParam);
+            // 两级 CLOS 缺少框间层级，NHR 落点依赖三级拓扑，统一回退 Mesh NDA。
+            const bool useMeshNhrNda = topoInfo->topoLevelNums < TOPO_LEVEL_NUM_3
+                                       || (topoInfo->userRankSize <= AR_NDA_NHR_MESH_MAX_RANK_SIZE
+                                           && dataSize <= AR_NDA_NHR_MESH_MAX_DATA_SIZE)
+                                       || IsDataTypeOrReduceTypeSpecial(opParam);
             selectAlgName = useMeshNhrNda ? "DpuAllReduceSequenceMeshNHRNDA" : "DpuAllReduceSequenceNHRNHRNDA";
             HCCL_INFO(
                 "[AllReduceAutoSelector] Using algo %s, branch[level0-clos], userRankSize[%u], dataSize[%llu]",

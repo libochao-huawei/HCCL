@@ -576,8 +576,10 @@ SelectorStatus AllGatherAutoSelector::SelectNdaAlgo(
             }
         } else if (topoInfo->level0Topo == Level0Shape::CLOS) {
             const u64 totalDataSize = dataSize * topoInfo->userRankSize;
-            const bool useMeshNhrNda = (topoInfo->userRankSize == AG_NDA_MESH_8P_RANK_SIZE
-                                        && totalDataSize >= AG_NDA_MESH_8P_MIN_TOTAL_DATA_SIZE)
+            // 两级 CLOS 缺少框间层级，NHR 落点依赖三级拓扑，统一回退 Mesh NDA。
+            const bool useMeshNhrNda = topoInfo->topoLevelNums < TOPO_LEVEL_NUM_3
+                                       || (topoInfo->userRankSize == AG_NDA_MESH_8P_RANK_SIZE
+                                           && totalDataSize >= AG_NDA_MESH_8P_MIN_TOTAL_DATA_SIZE)
                                        || (topoInfo->userRankSize == AG_NDA_MESH_16P_RANK_SIZE
                                            && totalDataSize >= AG_NDA_MESH_16P_MIN_TOTAL_DATA_SIZE);
             selectAlgName = useMeshNhrNda ? "DpuAllGatherSequenceMeshNHRNDA" : "DpuAllGatherSequenceNHRNHRNDA";

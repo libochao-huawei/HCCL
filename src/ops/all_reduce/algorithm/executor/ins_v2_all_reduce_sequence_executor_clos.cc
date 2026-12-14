@@ -632,7 +632,7 @@ REGISTER_EXECUTOR_BY_FOUR_TEMPS(
     InsTempAllGatherNhrNdaInter,        // T2=AGL2: 框间 NDA AllGather
     InsTempAllGatherNHR);               // T3=AGL0: 框内 Clos NHR AllGather
 REGISTER_ALG_ATTRS(
-    DpuAllReduceSequenceNHRNHRNDA, topo.supportLevel0Topos = LEVEL0_TOPO_CLOS; topo.minTopoLevelNum = TOPO_LEVEL_NUM_2;
+    DpuAllReduceSequenceNHRNHRNDA, topo.supportLevel0Topos = LEVEL0_TOPO_CLOS; topo.minTopoLevelNum = TOPO_LEVEL_NUM_3;
     topo.maxTopoLevelNum = TOPO_LEVEL_NUM_3; topo.isHostDpuOnly = true; topo.isSupportLevel1Nhr = true;
     topo.isSupportLevel0PcieMix = false; topo.topoPrecondCheck = [](const TopoInfoWithNetLayerDetails* topo) -> bool {
         return !topo->level0PcieMix;

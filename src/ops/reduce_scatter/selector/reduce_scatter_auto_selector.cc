@@ -762,8 +762,10 @@ SelectorStatus ReduceScatterAutoSelector::SelectNdaAlgo(
             }
         } else if (topoInfo->level0Topo == Level0Shape::CLOS) {
             const u64 totalDataSize = dataSize * topoInfo->userRankSize;
-            const bool useMeshMeshNda = (topoInfo->userRankSize <= RS_NDA_NHR_MESH_MAX_RANK_SIZE
-                                         && totalDataSize <= RS_NDA_NHR_MESH_MAX_TOTAL_DATA_SIZE)
+            // 两级 CLOS 缺少框间层级，NHR 落点依赖三级拓扑，统一回退 Mesh NDA。
+            const bool useMeshMeshNda = topoInfo->topoLevelNums < TOPO_LEVEL_NUM_3
+                                        || (topoInfo->userRankSize <= RS_NDA_NHR_MESH_MAX_RANK_SIZE
+                                            && totalDataSize <= RS_NDA_NHR_MESH_MAX_TOTAL_DATA_SIZE)
                                         || IsDataTypeOrReduceTypeSpecial(opParam);
             selectAlgName
                 = useMeshMeshNda ? "DpuReduceScatterSequenceMeshMeshNDA" : "DpuReduceScatterSequenceNHRMeshNDA";
