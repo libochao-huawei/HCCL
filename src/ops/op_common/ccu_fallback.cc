@@ -69,21 +69,32 @@ HcclResult CheckCcuResNegotiation(HcclComm comm, const OpParam& param, bool loca
     }
 
     // 全域 AND 聚合本端资源可用性（公共协商机制，单rank/子通信域防递归由公共模块处理）；
-    // 协商基础设施失败（子通信域建链/原语执行/环境异常）按"全域资源不足"同语义处理，返回
-    // HCCL_E_UNAVAIL 交由上层释放已申请的CCU通道并回退，禁止上抛（环境抖动上抛会放大为算子执行失败）；
-    // 协商结果为"存在资源不足的rank"时同样返回 HCCL_E_UNAVAIL
+    bool isCcuOnlyMode
+        = param.commOpExpansionMode == static_cast<HcclOpExpansionMode>(HCCL_OP_EXPANSION_EXT_CCU_MS_ONLY)
+          || param.commOpExpansionMode == static_cast<HcclOpExpansionMode>(HCCL_OP_EXPANSION_EXT_CCU_SCHED_ONLY);
     bool allRanksCapable = false;
     HcclResult negoRet = NegotiateCommC(
         comm, CCU_NEGOTIATION_TAG, NEGOTIATE_OP_ALL_REDUCE_MIN, &localResAvailable, sizeof(bool), &allRanksCapable,
         sizeof(bool));
     if (negoRet != HCCL_SUCCESS) {
-        HCCL_WARNING(
-            "[%s] negotiation infrastructure failed, ret[%d], treat as insufficient resources, fallback.", __func__,
-            negoRet);
-        return HCCL_E_UNAVAIL;
+        if (negoRet == HCCL_E_UNAVAIL && !isCcuOnlyMode) {
+            HCCL_WARNING(
+                "[%s] negotiation infrastructure failed, ret[%d], upper layer will fallback.", __func__, negoRet);
+        } else {
+            HCCL_ERROR(
+                "[%s] negotiation infrastructure failed, ret[%d], upper layer will fail the op.", __func__, negoRet);
+        }
+        return negoRet;
     }
     if (!allRanksCapable) {
-        HCCL_WARNING("[%s] negotiation failed, some NPUs have insufficient resources, fallback.", __func__);
+        if (isCcuOnlyMode) {
+            HCCL_ERROR(
+                "[%s] negotiation failed, some NPUs have insufficient resources, ccu only mode does not support "
+                "fallback.",
+                __func__);
+        } else {
+            HCCL_WARNING("[%s] negotiation failed, some NPUs have insufficient resources, fallback.", __func__);
+        }
         return HCCL_E_UNAVAIL;
     }
 
@@ -260,20 +271,12 @@ HcclResult CheckCcuParamAndFallback(
         "[%s] param negotiation, tag[%s], count[%llu], config[%u], dataType[%u], opType[%u].", __func__, param.tag,
         localInfo.count, localInfo.opExecuteConfig, localInfo.dataType, localInfo.opType);
     std::vector<CheckParamInfo> recvInfos(rankSize);
-    // 协商基础设施失败（子通信域建链/原语执行/环境异常）按不支持处理：跳过参数比对，统一降级
-    // AICPU_TS，复用下方与配置不一致相同的 ONLY 模式拒绝 / ReSelector 回退 / 结果缓存路径；
-    // 禁止上抛（环境抖动上抛会放大为整图加载失败），缓存后同key后续算子直接应用降级结果不再重试
     OpExecuteConfig lowestConfig = OpExecuteConfig::DEFAULT;
     HcclResult negoRet = NegotiateCommC(
         comm, CCU_NEGOTIATION_TAG, NEGOTIATE_OP_ALL_GATHER, &localInfo, sizeof(CheckParamInfo), recvInfos.data(),
         recvInfos.size() * sizeof(CheckParamInfo));
-    if (negoRet != HCCL_SUCCESS) {
-        HCCL_WARNING("[%s] param negotiation infrastructure failed, ret[%d], fallback to aicpu.", __func__, negoRet);
-        lowestConfig = OpExecuteConfig::AICPU_TS;
-    } else if (!IsValidNegotiationPayload(recvInfos.data(), rankSize)) {
-        // 协商原语静默假成功：按协商基础设施失败同语义统一降级AICPU_TS，禁止把垃圾
-        // 参数当合法协商结果（变长算子无count比对，垃圾opExecuteConfig会导致误回退/
-        // CCU only模式误拒绝）
+    CHK_RET(negoRet);
+    if (!IsValidNegotiationPayload(recvInfos.data(), rankSize)) {
         lowestConfig = OpExecuteConfig::AICPU_TS;
     } else {
         u32 localRank = INVALID_VALUE_RANKID;

@@ -2344,12 +2344,10 @@ HcclResult GetAlgResWithEngine(
             } else {
                 bool localResAvailable = (ret == HCCL_SUCCESS);
                 auto negRet = CheckCcuResNegotiationC(comm, static_cast<const void*>(&param), localResAvailable);
-                if (negRet == HCCL_E_UNAVAIL) {
-                    // 多卡协商失败，释放本端已申请的CCU通道资源
+                if (negRet != HCCL_SUCCESS) {
                     ReleaseCcuAcquiredChannels(comm, resRequest);
-                    return HCCL_E_UNAVAIL;
+                    return negRet;
                 }
-                CHK_RET(negRet);
             }
         } else {
             CHK_RET(ret);

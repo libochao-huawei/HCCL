@@ -10,16 +10,17 @@
 
 /*
  * CCU 协商降级策略层（ccu_fallback）UT：
- * 1. 资源协商（CheckCcuResNegotiation）：协商基础设施失败按"全域资源不足"同语义返回
- *    HCCL_E_UNAVAIL 禁止上抛（环境抖动上抛会放大为算子执行失败）；send/recv/batch 跳过；
- * 2. 参数检视协商降级（CheckCcuParamAndFallback）：协商基础设施失败跳过参数比对、统一降级
- *    AICPU_TS，复用"配置不一致"回退通道（ReSelector + 结果缓存）；协商原语静默假成功
- *    （载荷 magic 校验失败）同语义降级，禁止垃圾参数被当合法协商结果；
+ * 1. 资源协商（CheckCcuResNegotiation）：协商基础设施失败保持重构前语义，原错误码上抛
+ *    （不折叠为 HCCL_E_UNAVAIL，避免把 E_PARA/E_RUNTIME 等确定性错误伪装成可回退）；
+ *    仅"存在资源不足的 rank"返回 HCCL_E_UNAVAIL；send/recv/batch 跳过；
+ * 2. 参数检视协商降级（CheckCcuParamAndFallback）：协商基础设施失败原错误码上抛（不降级）；
+ *    协商原语静默假成功（载荷 magic 校验失败）降级 AICPU_TS，禁止垃圾参数被当合法协商结果；
  *    CCU only 模式保持拒绝语义（HCCL_E_NOT_SUPPORT 不静默降级）；
  * 3. 既有路径回归：全域一致不回退、存在低配 rank 回退、缓存命中跳过协商/直接应用回退结果、
  *    非 ccu 模式/单 rank/send/recv/SelectAlg_ tag 跳过。
  */
 #include <gtest/gtest.h>
+#include <initializer_list>
 #include <string>
 #include <utility>
 
@@ -88,16 +89,16 @@ protected:
 
 /* ==================== 资源协商：CheckCcuResNegotiation ==================== */
 
-TEST_F(CcuFallbackTest, ResNegotiationInfraFailureReturnsUnavail)
+TEST_F(CcuFallbackTest, ResNegotiationInfraFailureReturnsOriginalError)
 {
-    // 协商基础设施失败（子通信域建链/原语执行/环境异常）：按"全域资源不足"同语义返回
-    // HCCL_E_UNAVAIL 交由上层释放已申请的 CCU 通道并回退，禁止原样上抛
+    // 协商基础设施失败保持重构前语义：原错误码上抛，不折叠为"全域资源不足"
     HcclComm comm = FakeComm(0x2001);
     OpParam param = MakeParam();
-    g_negStub.reduceMinRet = HCCL_E_INTERNAL;
-
-    ASSERT_EQ(CheckCcuResNegotiation(comm, param, true), HCCL_E_UNAVAIL);
-    EXPECT_EQ(g_negStub.reduceMinCnt, 1);
+    for (HcclResult expect : {HCCL_E_PARA, HCCL_E_RUNTIME, HCCL_E_MEMORY, HCCL_E_INTERNAL}) {
+        g_negStub.reduceMinRet = expect;
+        ASSERT_EQ(CheckCcuResNegotiation(comm, param, true), expect);
+    }
+    EXPECT_EQ(g_negStub.reduceMinCnt, 4);
 }
 
 TEST_F(CcuFallbackTest, ResNegotiationAllRanksCapableSuccess)
@@ -113,7 +114,7 @@ TEST_F(CcuFallbackTest, ResNegotiationAllRanksCapableSuccess)
 
 TEST_F(CcuFallbackTest, ResNegotiationSomeRankInsufficientUnavail)
 {
-    // 协商成功但存在资源不足的 rank：与基础设施失败同语义返回 HCCL_E_UNAVAIL
+    // 协商成功但存在资源不足的 rank：返回 HCCL_E_UNAVAIL 供上层回退（基础设施失败已改为原码上抛）
     HcclComm comm = FakeComm(0x2003);
     OpParam param = MakeParam();
     g_negStub.allRanksCapable = false;
@@ -133,39 +134,31 @@ TEST_F(CcuFallbackTest, ResNegotiationSendRecvSkip)
 
 /* ==================== 参数检视协商降级：CheckCcuParamAndFallback ==================== */
 
-TEST_F(CcuFallbackTest, ParamNegotiationInfraFailureFallsBackToAicpu)
+TEST_F(CcuFallbackTest, ParamNegotiationInfraFailureReturnsOriginalError)
 {
-    // 协商基础设施失败：跳过参数比对统一降级 AICPU_TS，复用配置不一致的 ReSelector 回退通道，
-    // 并写入结果缓存（同 key 后续算子直接应用降级结果不再重试）
+    // 协商基础设施失败保持重构前语义：原错误码上抛，不降级、不 ReSelector、不写缓存
     HcclComm comm = FakeComm(0x3001);
     OpParam param = MakeParam();
     std::string algName = "ut_alg";
     g_negStub.gatherRet = HCCL_E_INTERNAL;
 
-    ASSERT_EQ(CallParamCheck(comm, param, algName), HCCL_SUCCESS);
+    ASSERT_EQ(CallParamCheck(comm, param, algName), HCCL_E_INTERNAL);
     EXPECT_EQ(g_negStub.gatherCnt, 1);
-    EXPECT_EQ(g_ccuStub.reSelectorCnt, 1);
-    EXPECT_EQ(static_cast<uint32_t>(g_ccuStub.lastReSelectorConfig), static_cast<uint32_t>(OpExecuteConfig::AICPU_TS));
-    // ReSelector 桩保真首步行为：回退目标配置写入 param
-    EXPECT_EQ(static_cast<uint32_t>(param.opExecuteConfig), static_cast<uint32_t>(OpExecuteConfig::AICPU_TS));
-    // 回退终态写缓存：key 按调用时 algName/config 生成，缓存值为回退后 algName 与 AICPU_TS
-    FallbackCtxData cache{};
-    EXPECT_TRUE(ut::CcuStubGetCtx(comm, CacheKey("ut_alg", OpExecuteConfig::CCU_MS), cache));
-    EXPECT_EQ(static_cast<uint32_t>(cache.opExecuteConfig), static_cast<uint32_t>(OpExecuteConfig::AICPU_TS));
-    EXPECT_STREQ(cache.algName, "ut_alg_fallback");
+    EXPECT_EQ(g_ccuStub.reSelectorCnt, 0);
+    EXPECT_EQ(static_cast<uint32_t>(param.opExecuteConfig), static_cast<uint32_t>(OpExecuteConfig::CCU_MS));
+    EXPECT_FALSE(ut::CcuStubHasCtx(comm, CacheKey("ut_alg", OpExecuteConfig::CCU_MS)));
 }
 
-TEST_F(CcuFallbackTest, ParamNegotiationInfraFailureCcuOnlyRejects)
+TEST_F(CcuFallbackTest, ParamNegotiationInfraFailureCcuOnlyReturnsOriginalError)
 {
-    // CCU only 模式（强制 CCU 不静默降级）：协商基础设施失败与配置不一致同语义，
-    // 返回 HCCL_E_NOT_SUPPORT 且不写缓存
+    // CCU only 模式下协商基础设施失败同样原码上抛（不再转换为 NOT_SUPPORT），且不写缓存
     HcclComm comm = FakeComm(0x3002);
     OpParam param = MakeParam();
     param.commOpExpansionMode = static_cast<HcclOpExpansionMode>(HCCL_OP_EXPANSION_EXT_CCU_MS_ONLY);
     std::string algName = "ut_alg";
     g_negStub.gatherRet = HCCL_E_INTERNAL;
 
-    ASSERT_EQ(CallParamCheck(comm, param, algName), HCCL_E_NOT_SUPPORT);
+    ASSERT_EQ(CallParamCheck(comm, param, algName), HCCL_E_INTERNAL);
     EXPECT_EQ(g_ccuStub.reSelectorCnt, 0);
     EXPECT_FALSE(ut::CcuStubHasCtx(comm, CacheKey("ut_alg", OpExecuteConfig::CCU_MS)));
 }
@@ -192,7 +185,8 @@ TEST_F(CcuFallbackTest, ParamNegotiationConsistentNoFallback)
 
 TEST_F(CcuFallbackTest, ParamNegotiationLowestRankConfigFallsBack)
 {
-    // 存在低配 rank（配置不一致）：取全域最低配置回退，与基础设施失败降级共用 ReSelector 通道
+    // 存在低配 rank（配置不一致）：取全域最低配置回退；ReSelector 由本路径与 magic 校验降级共用
+    // （基础设施失败已改为原码上抛，不走降级）
     HcclComm comm = FakeComm(0x3004);
     OpParam param = MakeParam();
     std::string algName = "ut_alg";
@@ -206,11 +200,29 @@ TEST_F(CcuFallbackTest, ParamNegotiationLowestRankConfigFallsBack)
     EXPECT_EQ(static_cast<uint32_t>(param.opExecuteConfig), static_cast<uint32_t>(OpExecuteConfig::AICPU_TS));
 }
 
+TEST_F(CcuFallbackTest, ParamNegotiationConfigMismatchCcuOnlyRejects)
+{
+    // CCU only 模式下配置不一致：保持拒绝语义返回 HCCL_E_NOT_SUPPORT，不降级、不 ReSelector、不写缓存
+    HcclComm comm = FakeComm(0x3006);
+    OpParam param = MakeParam();
+    param.commOpExpansionMode = static_cast<HcclOpExpansionMode>(HCCL_OP_EXPANSION_EXT_CCU_MS_ONLY);
+    std::string algName = "ut_alg";
+    ut::NegCAddGatherOverride(
+        g_negStub, offsetof(ut::CheckParamInfoAbi, opExecuteConfig),
+        static_cast<uint32_t>(OpExecuteConfig::AICPU_TS)); // 其余 rank 为 AICPU_TS
+
+    ASSERT_EQ(CallParamCheck(comm, param, algName), HCCL_E_NOT_SUPPORT);
+    EXPECT_EQ(g_ccuStub.reSelectorCnt, 0);
+    EXPECT_EQ(static_cast<uint32_t>(param.opExecuteConfig), static_cast<uint32_t>(OpExecuteConfig::CCU_MS));
+    EXPECT_FALSE(ut::CcuStubHasCtx(comm, CacheKey("ut_alg", OpExecuteConfig::CCU_MS)));
+}
+
 TEST_F(CcuFallbackTest, ParamNegotiationSilentFakeSuccessFallsBackToAicpu)
 {
     // 协商原语静默假成功（设备侧任务失败但 host 全链路返回 SUCCESS，收包为协商前清零的
-    // 全 0 垃圾）：magic 校验拦截垃圾载荷，按基础设施失败同语义降级 AICPU_TS 并写缓存，
-    // 禁止垃圾 opExecuteConfig 被当合法协商结果（变长算子误回退 / CCU only 模式误拒绝）
+    // 全 0 垃圾）：magic 校验拦截垃圾载荷后降级 AICPU_TS 并写缓存（唯一降级路径，基础设施
+    // 失败已改为原码上抛不降级），禁止垃圾 opExecuteConfig 被当合法协商结果（变长算子误
+    // 回退 / CCU only 模式误拒绝）
     HcclComm comm = FakeComm(0x3005);
     OpParam param = MakeParam();
     std::string algName = "ut_alg";

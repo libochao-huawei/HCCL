@@ -39,7 +39,7 @@ const std::string NEGOTIATION_COMM_SUFFIX = "_negotiation";
 bool IsNegotiationComm(HcclComm comm);
 
 // 全域 AND 协商：全域子通信域 AllReduce(INT32, MIN) 聚合本端能力位，全部 rank 为 true 才输出 true。
-// 失败返回非 HCCL_SUCCESS，由调用方决定降级策略（协商类失败按不支持处理，禁止上抛）。
+// 失败返回非 HCCL_SUCCESS，由调用方按自身失败语义决定上抛或降级，本模块不折叠错误码。
 HcclResult
 NegotiateAllReduceMin(HcclComm comm, const std::string& typeTag, bool localCapability, bool& allRanksCapable);
 

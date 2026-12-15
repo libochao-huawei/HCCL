@@ -36,7 +36,7 @@ typedef enum {
 // 收发布局由 op 决定：
 // - NEGOTIATE_OP_ALL_REDUCE_MIN：sendSize/recvSize 须为 sizeof(bool)，全部 rank 为 true 才输出 true；
 // - NEGOTIATE_OP_ALL_GATHER：recvBufSize 须不小于 rankSize * sendSize，recvBuf[i * sendSize] 即 rank i 载荷。
-// 失败返回非 HCCL_SUCCESS，由调用方决定降级策略（协商类失败按不支持处理，禁止上抛）。
+// 失败返回非 HCCL_SUCCESS，由调用方按自身失败语义决定上抛或降级，本模块不折叠错误码。
 HcclResult NegotiateCommC(
     HcclComm comm, const char* typeTag, NegotiateOpC op, const void* sendBuf, uint64_t sendSize, void* recvBuf,
     uint64_t recvSize);
