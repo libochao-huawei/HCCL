@@ -421,4 +421,56 @@ ValidatePhysicalLevels(const std::vector<PhysicalLevelInfo>& levels, u32 userRan
     return ValidateUniqueSource(levels);
 }
 
+namespace {
+    // 虚拟内层使用的拓扑实例号。来源标识(netLayer, topoInstId)须全域唯一且不能取无效值,
+    // 而真实实例号是HCOMM分配的小整数, 这里取一个不会与之重复的保留值
+    constexpr u32 VIRTUAL_LOCAL_CARD_TOPO_INST_ID = INVALID_UINT - 1;
+} // namespace
+
+bool ExpandHostOnlySingleLevel(std::vector<PhysicalLevelInfo>& levels, u32 userRank, u32 userRankSize, u32 railLayer)
+{
+    // 只处理"仅一个层"的场景; 单rank通信域没有两层可言
+    if (levels.size() != 1 || userRankSize <= 1 || userRank >= userRankSize) {
+        return false;
+    }
+    const PhysicalLevelInfo& whole = levels.front();
+    // 该层须覆盖整个通信域且链路全部在主机侧, 才能作为两级结构的外层
+    if (whole.locType != EndpointLocType::ENDPOINT_LOC_TYPE_HOST || whole.localRanks.size() != userRankSize
+        || whole.ref.netLayer == INVALID_UINT) {
+        return false;
+    }
+
+    PhysicalLevelInfo localCard;
+    localCard.localRanks = {userRank};
+    // 该粒度上每个rank自成一个实例
+    localCard.view = PhysicalLevelView::GLOBAL;
+    localCard.instSizeListByLayer.assign(userRankSize, 1U);
+    // 来源网络层沿用外层; 单卡范围内没有真实的拓扑实例, 用保留的实例号区分
+    localCard.ref.netLayer = whole.ref.netLayer;
+    localCard.ref.topoInstId = VIRTUAL_LOCAL_CARD_TOPO_INST_ID;
+    // 没有TopoInstance支撑的层会被匹配阶段跳过, 因此按"有支撑"登记; 单卡形态视为一维mesh
+    localCard.hasTopoInst = true;
+    localCard.topoType = CommTopo::COMM_TOPO_1DMESH;
+    // 位置与链路属性沿用本卡在主机侧网络层上的链路: 位置为主机侧, 因此只有host-DPU引擎会使用这一层
+    localCard.locType = EndpointLocType::ENDPOINT_LOC_TYPE_HOST;
+    localCard.protocols = whole.protocols;
+    localCard.portNums = whole.portNums;
+    localCard.endpoints = whole.endpoints;
+
+    std::vector<PhysicalLevelInfo> expanded;
+    expanded.reserve(levels.size() + 1);
+    expanded.push_back(std::move(localCard));
+    expanded.push_back(levels.front());
+    // 补层后的结构必须仍然满足物理层的不变量, 否则保持原样
+    if (ValidatePhysicalLevels(expanded, userRank, userRankSize, railLayer) != HCCL_SUCCESS) {
+        HCCL_WARNING(
+            "[PhysicalLevel][Expand] rank[%u] local card level does not form a valid two-level view with layer[%u], "
+            "keep the original levels",
+            userRank, whole.ref.netLayer);
+        return false;
+    }
+    levels = std::move(expanded);
+    return true;
+}
+
 } // namespace ops_hccl

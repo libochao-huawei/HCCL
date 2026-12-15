@@ -456,8 +456,14 @@ struct TopoInfoWithNetLayerDetails : public TopoInfo { // 通信域拓扑ctx
         }
         // 结构完整不代表内容可信：长度字段仍可能自洽而标量被清零/覆盖。校验拓扑字段间的基本
         // 不变式，避免半解析出的脏值被上层当作有效拓扑使用。
+        // 层级数不超过网络层数。唯一的例外是只剩一个主机侧层的拓扑：建立物理层时会补一个只含本卡的内层，
+        // 层级数因此比网络层数多 1。此时每一级都须有对应的物理层，且最内层恰好只含本卡。
+        const bool hasLocalCardLevel = topoLevelNums == netLayerDetails.netLayerNum + 1
+                                       && physicalLevels.size() == topoLevelNums && topoLevelNums != 0
+                                       && physicalLevels.front().localRanks.size() == 1
+                                       && physicalLevels.front().localRanks.front() == userRank;
         if (userRankSize == 0 || userRank >= userRankSize || topoLevelNums == 0
-            || topoLevelNums > netLayerDetails.netLayerNum || netLayerDetails.netLayerNum == 0
+            || (topoLevelNums > netLayerDetails.netLayerNum && !hasLocalCardLevel) || netLayerDetails.netLayerNum == 0
             || netLayerDetails.netLayerNum > HCCL_LOGIC_TOPO_LEVEL_NUM
             || netLayerDetails.netLayers.size() != netLayerDetails.netLayerNum) {
             HCCL_ERROR(

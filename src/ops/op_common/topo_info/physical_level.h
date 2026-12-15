@@ -49,6 +49,15 @@ HcclResult NormalizePhysicalLevels(
     std::vector<PhysicalLevelInfo>& levels);
 
 /**
+ * 只剩一个层、链路全部在主机侧且覆盖整个通信域时(如显式选层只保留了主机侧网络层),
+ * 在最内层补一个只含当前rank的虚拟层, 使拓扑按两级处理: 内层仅本卡, 外层为原有的全域层。
+ * 虚拟层的链路属性沿用本卡在原有层上的链路; 它没有对应的真实拓扑实例,
+ * 来源标识使用保留值以区别于同一网络层上的真实实例。 补层后的结构仍须通过一致性校验,
+ * 校验不通过时levels保持原样。返回true表示已补层。
+ */
+bool ExpandHostOnlySingleLevel(std::vector<PhysicalLevelInfo>& levels, u32 userRank, u32 userRankSize, u32 railLayer);
+
+/**
  * 标准化结果的一致性校验, 逐条对应标准化后应当成立的不变量。
  */
 HcclResult

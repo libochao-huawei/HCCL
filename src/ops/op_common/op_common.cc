@@ -5443,13 +5443,7 @@ HcclResult CheckHostDPUOnly(const HcclComm comm, const TopoInfoWithNetLayerDetai
 {
     hostDPUOnly = false;
     HCCL_INFO("Start CheckHostDPUOnly");
-    // 只有一个server，不使用DPU
-    if (topoInfo->serverNum == 1) {
-        HCCL_INFO("Not using hostdpu because serverNum is 1");
-        return HCCL_SUCCESS;
-    }
-
-    // 只有一层topo，不使用DPU
+    // 只有一层topo，不使用DPU（只剩一个主机侧层的拓扑在建立物理层时已被补成两级，不会走到这里）
     if (topoInfo->topoLevelNums == 1) {
         HCCL_INFO("Not using hostdpu because topoLevelNums is 1");
         return HCCL_SUCCESS;
@@ -5461,6 +5455,12 @@ HcclResult CheckHostDPUOnly(const HcclComm comm, const TopoInfoWithNetLayerDetai
     if ((netLayers == nullptr) || (netLayerNum == 0)) {
         HCCL_WARNING("HcclRankGraphGetLayers fail");
         return HCCL_E_INTERNAL;
+    }
+    // 只有"单台服务器且多层拓扑"不使用DPU(服务器内的通信应走设备侧链路)。
+    // 单层拓扑即使只有一台服务器, 也继续按最高层的端点位置判断; 层数取网络层数, 补层不改变网络层数
+    if (topoInfo->serverNum == 1 && netLayerNum > 1) {
+        HCCL_INFO("Not using hostdpu because serverNum is 1 and netLayerNum[%u] is greater than 1", netLayerNum);
+        return HCCL_SUCCESS;
     }
 
     bool hostDPU = false;

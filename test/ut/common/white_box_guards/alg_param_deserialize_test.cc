@@ -187,6 +187,82 @@ namespace {
         EXPECT_FALSE(out.deserializeValid);
     }
 
+    // 只剩一个主机侧层的拓扑在建立物理层时会补一个只含本卡的内层, 层级数因此比网络层数多 1。
+    // 以下用例构造这类拓扑: 网络只有层 3, 层级数与各级物理层由用例指定。
+    void
+    SetSingleNetLayerTopo(TopoInfoWithNetLayerDetails& topo, uint32_t levelNums, std::vector<PhysicalLevelInfo> levels)
+    {
+        topo.topoLevelNums = levelNums;
+        topo.netLayerDetails.netLayerNum = 1;
+        topo.netLayerDetails.netLayers = {3};
+        topo.physicalLevels = std::move(levels);
+    }
+
+    PhysicalLevelInfo MakeLevel(const std::vector<u32>& ranks)
+    {
+        PhysicalLevelInfo level;
+        level.localRanks = ranks;
+        return level;
+    }
+
+    // 覆盖通信域内全部 rank 的一级
+    PhysicalLevelInfo MakeWholeLevel()
+    {
+        std::vector<u32> ranks;
+        for (uint32_t rank = 0; rank < USER_RANK_SIZE; rank++) {
+            ranks.push_back(rank);
+        }
+        return MakeLevel(ranks);
+    }
+
+    // 层级数比网络层数多 1, 多出来的是只含本卡的内层, 其余层级与网络层对应: 内容合法, 还原后应保留两级
+    TEST(AlgParamDeserializeTest, ExpandedLocalCardLevelAccepted)
+    {
+        AlgCtx ctx = MakeContext();
+        SetSingleNetLayerTopo(ctx.topoInfo, 2, {MakeLevel({USER_RANK}), MakeWholeLevel()});
+        std::vector<char> seq = ctx.topoInfo.Serialize();
+
+        TopoInfoWithNetLayerDetails parsed;
+        ASSERT_TRUE(parsed.DeSerialize(seq));
+        EXPECT_EQ(parsed.topoLevelNums, 2u);
+        ASSERT_EQ(parsed.physicalLevels.size(), 2u);
+        EXPECT_EQ(parsed.physicalLevels[0].localRanks, std::vector<u32>({USER_RANK}));
+        EXPECT_EQ(parsed.physicalLevels[1].localRanks.size(), USER_RANK_SIZE);
+    }
+
+    // 层级数比网络层数多 1, 但没有对应的物理层: 相当于层级数被改坏, 仍应拒绝
+    TEST(AlgParamDeserializeTest, ExtraTopoLevelWithoutPhysicalLevelsRejected)
+    {
+        AlgCtx ctx = MakeContext();
+        SetSingleNetLayerTopo(ctx.topoInfo, 2, {});
+        std::vector<char> seq = ctx.topoInfo.Serialize();
+
+        TopoInfoWithNetLayerDetails parsed;
+        EXPECT_FALSE(parsed.DeSerialize(seq));
+    }
+
+    // 层级数比网络层数多 1, 物理层数也对得上, 但最内层不只含本卡: 不是补层的结构, 仍应拒绝
+    TEST(AlgParamDeserializeTest, ExtraTopoLevelWhoseInnermostLevelIsNotLocalCardRejected)
+    {
+        AlgCtx ctx = MakeContext();
+        SetSingleNetLayerTopo(ctx.topoInfo, 2, {MakeLevel({USER_RANK, USER_RANK + 1}), MakeWholeLevel()});
+        std::vector<char> seq = ctx.topoInfo.Serialize();
+
+        TopoInfoWithNetLayerDetails parsed;
+        EXPECT_FALSE(parsed.DeSerialize(seq));
+    }
+
+    // 层级数比网络层数多出不止 1 级: 超出补层所能解释的范围, 仍应拒绝
+    TEST(AlgParamDeserializeTest, MoreThanOneExtraTopoLevelRejected)
+    {
+        AlgCtx ctx = MakeContext();
+        SetSingleNetLayerTopo(ctx.topoInfo, 3, {MakeLevel({USER_RANK}), MakeWholeLevel(), MakeWholeLevel()});
+        std::vector<char> seq = ctx.topoInfo.Serialize();
+
+        TopoInfoWithNetLayerDetails parsed;
+        EXPECT_FALSE(parsed.DeSerialize(seq));
+    }
+
     TEST(BinaryStreamTest, StringTruncatedLength)
     {
         std::vector<char> buffer(3, 0);

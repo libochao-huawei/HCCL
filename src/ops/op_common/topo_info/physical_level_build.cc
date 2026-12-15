@@ -639,6 +639,14 @@ HcclResult BuildPhysicalLevels(HcclComm comm, TopoInfoWithNetLayerDetails* topoI
         return HCCL_SUCCESS;
     }
 
+    // 只剩一个主机侧的层时(如显式选层只保留了主机侧网络层), 补一个只含本卡的内层, 拓扑按两级处理
+    if (ExpandHostOnlySingleLevel(levels, topoInfo->userRank, topoInfo->userRankSize, railLayer)) {
+        topoInfo->topoLevelNums = static_cast<u32>(levels.size());
+        HCCL_RUN_INFO(
+            "[PhysicalLevel][Build] rank[%u] single HOST level expanded to [%zu] levels, topoLevelNums[%u]",
+            topoInfo->userRank, levels.size(), topoInfo->topoLevelNums);
+    }
+
     topoInfo->physicalLevels = std::move(levels);
     const size_t levelNum = topoInfo->physicalLevels.size();
     HCCL_RUN_INFO("[PhysicalLevel][Build] rank[%u] built [%zu] physical levels", topoInfo->userRank, levelNum);

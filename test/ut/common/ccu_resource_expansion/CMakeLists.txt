@@ -57,10 +57,13 @@ add_executable(ccu_resource_expansion_test
     host_dpu_thread_flow_test.cc
     hostdpu_nda_channel_test.cc
     hostdpu_graph_mode_mem_reg_test.cc
+    check_hostdpu_only_test.cc
     stub/hcomm_stub.cc
     stub/op_common_stub.cc
     stub/hostdpu_feature_negotiation_stub.cc
     ${PROJECT_SOURCE_DIR}/src/ops/op_common/op_common.cc
+    ${PROJECT_SOURCE_DIR}/src/ops/op_common/topo_info/topo_host.cc
+    ${PROJECT_SOURCE_DIR}/src/ops/op_common/topo_info/physical_level_normalize.cc
     ${PROJECT_SOURCE_DIR}/src/ops/op_common/hostdpu_feature_negotiation.cc
     ${PROJECT_SOURCE_DIR}/src/ops/op_common/stream_capture.cc
     ${PROJECT_SOURCE_DIR}/src/ops/op_common/ccu_log.cc

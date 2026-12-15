@@ -924,15 +924,13 @@ HcclResult CalcHostDPUOnly(HcclComm comm, TopoInfoWithNetLayerDetails* topoInfo)
     // 同步清零代表端点（防止反序列化占位值干扰落存判断; 全零时locType=DEVICE表示未落存）
     topoInfo->hostDpuEndpoint = EndpointDesc{};
     HCCL_INFO("Start CalcHostDPUOnly");
-    // 只有一个server，不使用DPU
-    if (topoInfo->serverNum == 1) {
-        HCCL_INFO("[CalcHostDPUOnly] Not using hostdpu because serverNum is 1");
-        return HCCL_SUCCESS;
-    }
-
-    // 只有一层topo，不使用DPU
-    if (topoInfo->topoLevelNums == 1) {
-        HCCL_INFO("[CalcHostDPUOnly] Not using hostdpu because topoLevelNums is 1");
+    // 只有"单台服务器且多层拓扑"不使用DPU(服务器内的通信应走设备侧链路)。
+    // 单层拓扑即使只有一台服务器, 也继续按最高层的端点位置判断; 层数取网络层数,
+    // 不受"只剩一个主机侧层时补成本卡层"的影响
+    if (topoInfo->serverNum == 1 && topoInfo->netLayerDetails.netLayerNum > 1) {
+        HCCL_INFO(
+            "[CalcHostDPUOnly] Not using hostdpu because serverNum is 1 and netLayerNum[%u] is greater than 1",
+            topoInfo->netLayerDetails.netLayerNum);
         return HCCL_SUCCESS;
     }
 
