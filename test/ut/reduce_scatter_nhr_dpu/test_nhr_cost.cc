@@ -22,6 +22,7 @@ namespace {
         param.rankSize = 8;
         param.dataRatio = 0.5f;
         param.netType = CommTopo::COMM_TOPO_CLOS;
+        param.outputBuffer = BufferType::OUTPUT;
         param.portNum = {2, 3, 7};
         param.isPod = true;
 
@@ -43,7 +44,7 @@ namespace {
         EXPECT_FLOAT_EQ(costs[0].B, capture.localCopyB);
         EXPECT_FLOAT_EQ(costs[0].C, capture.dpuLatencyC);
         EXPECT_FLOAT_EQ(costs[0].D, 0.0f);
-        EXPECT_FLOAT_EQ(capture.localCopyN, 0.5f * (1.0f + 1.0f / 8.0f));
+        EXPECT_FLOAT_EQ(capture.localCopyN, param.dataRatio);
         EXPECT_EQ(capture.localCopyEngine, EngineType::AICPU);
         EXPECT_EQ(capture.dpuStepNum, static_cast<int>(GetNHRStepNum(param.rankSize)));
         EXPECT_EQ(capture.dpuSyncNum, 1);
@@ -58,6 +59,7 @@ namespace {
         param.rankSize = 4;
         param.dataRatio = 0.25f;
         param.netType = CommTopo::COMM_TOPO_CLOS;
+        param.outputBuffer = BufferType::OUTPUT;
         param.portNum = {6};
         param.isPod = true;
 
@@ -69,20 +71,25 @@ namespace {
         EXPECT_EQ(CostCalls().meshEngine, EngineType::CPU);
     }
 
-    TEST(NhrCostCoeffTest, KeepsFirstPortWhenNotPodClos)
+    TEST(NhrCostCoeffTest, CountsAllNhrSlicesOnMeshAndSkipsCclOutputCopy)
     {
         ResetStubState();
         CalcCostCoeffParam param{};
         param.rankSize = 4;
         param.dataRatio = 0.25f;
         param.netType = CommTopo::COMM_TOPO_1DMESH;
+        param.outputBuffer = BufferType::HCCL_BUFFER;
         param.portNum = {3, 4};
         param.isPod = true;
 
-        ASSERT_EQ(InsTempReduceScatterNhrDpu::CalcCostCoeff(param).size(), 1u);
+        const auto costs = InsTempReduceScatterNhrDpu::CalcCostCoeff(param);
+        ASSERT_EQ(costs.size(), 1u);
+        EXPECT_FLOAT_EQ(costs[0].B, 0.0f);
 
         EXPECT_EQ(CostCalls().meshPortNum, 3);
         EXPECT_EQ(CostCalls().meshEngine, EngineType::CPU);
+        EXPECT_FLOAT_EQ(CostCalls().meshN, 0.75f);
+        EXPECT_FLOAT_EQ(CostCalls().localCopyN, 0.0f);
     }
 
 } // namespace

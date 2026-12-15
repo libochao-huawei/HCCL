@@ -33,10 +33,14 @@ std::vector<CostModelParam> InsTempReduceScatterNhrDpu::CalcCostCoeff(CalcCostCo
     float C = 0.0f;
     float D = 0.0f;
 
+    // NHR 共发送 rankSize - 1 个分片，CalcMeshParam 只在 CLOS 分支乘这个因子。
+    const float sendRatio
+        = param.netType == CommTopo::COMM_TOPO_1DMESH ? param.dataRatio * (param.rankSize - 1) : param.dataRatio;
     CostModelManager::Global()->CalcMeshParam(
-        param.dataRatio, param.netType, portNum, param.rankSize, A, param.isPod, EngineType::CPU);
-    CostModelManager::Global()->CalcLocalCopyParams(
-        param.dataRatio * (1.0f + 1.0f / static_cast<float>(param.rankSize)), EngineType::AICPU, B);
+        sendRatio, param.netType, portNum, param.rankSize, A, param.isPod, EngineType::CPU);
+    if (param.outputBuffer == BufferType::OUTPUT) {
+        CostModelManager::Global()->CalcLocalCopyParams(param.dataRatio, EngineType::AICPU, B);
+    }
     CostModelManager::Global()->CalcDpuLatencyParams(
         static_cast<int>(GetNHRStepNum(param.rankSize)), 1, 2, static_cast<int>(param.rankSize - 1), C);
 

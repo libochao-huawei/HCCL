@@ -110,29 +110,35 @@ TEST_F(DpuWriteReduceTest, CalcResRequestsLevel1ChannelsAndZeroNotifyThreads)
     EXPECT_EQ(g_channelRequestSubCommRanks, (std::vector<std::vector<u32>>{{10, 20, 30, 40}}));
 }
 
-// CalcCostCoeff：只有 isPod + CLOS + 至少两个端口时才把前两个端口求和，否则取第一个端口。
-TEST_F(DpuWriteReduceTest, CalcCostCoeffAggregatesPortsOnlyForPodClosWithTwoOrMorePorts)
+// 只有 POD CLOS 聚合前两个端口，1DMESH 按 NHR 发送的全部分片计费。
+TEST_F(DpuWriteReduceTest, CalcCostCoeffUsesNhrSendVolumeAndPodClosPorts)
 {
     struct Case {
         bool isPod;
         CommTopo netType;
         std::vector<u32> portNum;
         u32 expectedPortNum;
+        float expectedSendRatio;
+        BufferType outputBuffer = BufferType::HCCL_BUFFER;
     };
-    const std::array<Case, 4> cases = {{
-        {true, CommTopo::COMM_TOPO_CLOS, {2, 3, 7}, 5},
-        {false, CommTopo::COMM_TOPO_CLOS, {2, 3}, 2},
-        {true, CommTopo::COMM_TOPO_1DMESH, {2, 3}, 2},
-        {true, CommTopo::COMM_TOPO_CLOS, {4}, 4},
+    const std::array<Case, 5> cases = {{
+        {true, CommTopo::COMM_TOPO_CLOS, {2, 3, 7}, 5, 0.5f},
+        {false, CommTopo::COMM_TOPO_CLOS, {2, 3}, 2, 0.5f},
+        {true, CommTopo::COMM_TOPO_1DMESH, {2, 3}, 2, 3.5f},
+        {true, CommTopo::COMM_TOPO_1DMESH, {2, 3}, 2, 3.5f, BufferType::OUTPUT},
+        {true, CommTopo::COMM_TOPO_CLOS, {4}, 4, 0.5f},
     }};
 
     for (const Case& c : cases) {
-        SCOPED_TRACE(testing::Message() << "isPod=" << c.isPod << " net=" << static_cast<int>(c.netType));
+        SCOPED_TRACE(
+            testing::Message() << "isPod=" << c.isPod << " net=" << static_cast<int>(c.netType)
+                               << " outputBuffer=" << static_cast<int>(c.outputBuffer));
         ResetHostPathCapture();
         CalcCostCoeffParam param{};
         param.rankSize = 8;
         param.dataRatio = 0.5f;
         param.netType = c.netType;
+        param.outputBuffer = c.outputBuffer;
         param.portNum = c.portNum;
         param.isPod = c.isPod;
 
@@ -140,25 +146,28 @@ TEST_F(DpuWriteReduceTest, CalcCostCoeffAggregatesPortsOnlyForPodClosWithTwoOrMo
         ASSERT_EQ(costs.size(), 1u);
         EXPECT_EQ(g_meshPortNum, static_cast<int>(c.expectedPortNum));
         EXPECT_EQ(g_meshNetType, c.netType);
-        EXPECT_FLOAT_EQ(g_meshN, param.dataRatio);
+        EXPECT_FLOAT_EQ(g_meshN, c.expectedSendRatio);
         EXPECT_EQ(g_meshRankSize, param.rankSize);
         EXPECT_EQ(g_meshEngine, EngineType::CPU);
 
+        const bool writesUserOutput = c.outputBuffer == BufferType::OUTPUT;
+        EXPECT_FLOAT_EQ(g_localCopyN, writesUserOutput ? param.dataRatio : 0.0f);
         EXPECT_FLOAT_EQ(costs[0].A, g_meshA);
-        EXPECT_FLOAT_EQ(costs[0].B, g_localCopyB);
+        EXPECT_FLOAT_EQ(costs[0].B, writesUserOutput ? g_localCopyB : 0.0f);
         EXPECT_FLOAT_EQ(costs[0].C, g_dpuLatencyC);
         EXPECT_FLOAT_EQ(costs[0].D, 0.0f);
         EXPECT_FLOAT_EQ(costs[0].reduceCopies, 0.0f);
     }
 }
 
-// CalcCostCoeff：B 用放大后的 dataRatio，C 用 NHR 步数与固定的 DPU 软件栈参数。
+// 用户输出只拷回一个分片，固定延迟沿用基线 NHR 的每步估算。
 TEST_F(DpuWriteReduceTest, CalcCostCoeffFeedsLocalCopyAndDpuLatencyParams)
 {
     CalcCostCoeffParam param{};
     param.rankSize = 4;
     param.dataRatio = 0.5f;
     param.netType = CommTopo::COMM_TOPO_CLOS;
+    param.outputBuffer = BufferType::OUTPUT;
     param.portNum = {1, 1};
     param.isPod = true;
 
@@ -166,7 +175,7 @@ TEST_F(DpuWriteReduceTest, CalcCostCoeffFeedsLocalCopyAndDpuLatencyParams)
 
     EXPECT_FLOAT_EQ(g_meshN, 0.5f);
     EXPECT_EQ(g_meshPortNum, 2);
-    EXPECT_FLOAT_EQ(g_localCopyN, 0.5f * (1.0f + 1.0f / 4.0f));
+    EXPECT_FLOAT_EQ(g_localCopyN, param.dataRatio);
     EXPECT_EQ(g_localCopyEngine, EngineType::AICPU);
     EXPECT_EQ(g_dpuStepNum, static_cast<int>(GetNHRStepNum(4)));
     EXPECT_EQ(g_dpuSyncNum, 1);
