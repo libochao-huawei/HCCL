@@ -4,7 +4,7 @@
 
 | 文档 | 覆盖 | 何时加载 |
 |------|------|---------|
-| [`coding-and-security.md`](./coding-and-security.md) | 判定原则、命名（语义判定）、格式/规模/清晰度（工具优先）、C++11/14/17 特性使用、注释与死代码治理、测试专用生产代码、内存/资源/并发/错误处理红线、全局/静态状态与单例 | 所有代码 PR 必读 |
+| [`coding-and-security.md`](./coding-and-security.md) | 判定原则、命名（语义判定）、格式/规模/清晰度（工具优先）、C++11/14/17 特性使用、注释与死代码治理、测试专用生产代码、内存/资源/并发/错误处理红线、全局/静态状态与单例、鉴权 token 扫描、指针与参数校验、数值计算安全（除零/整数溢出）、命令注入与路径穿越防护、拒绝服务防护、环境变量校验 | 所有代码 PR 必读 |
 | [`async-and-lifecycle.md`](./async-and-lifecycle.md) | 异步任务与回调、资源所有权、Host/Device 内存、多通信域与多设备隔离、Stream/Event/Notify、插件动态加载卸载 | PR 触碰异步/回调/设备资源/插件/通信域代码时 |
 | [`external-api.md`](./external-api.md) | 对外头文件（include/）C 接口、ABI、命名一致性、兼容性、模块变更 | PR 触碰 include/ 或新增类/文件/目录时 |
 | [`architecture.md`](./architecture.md) | 分层依赖、控制面/数据面分离、仓间解耦、新算子落标准结构、高风险区 | PR 触碰 src/ 时 |
