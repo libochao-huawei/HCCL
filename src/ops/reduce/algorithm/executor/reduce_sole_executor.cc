@@ -59,9 +59,20 @@ std::vector<CostModelParam> ReduceSoleExecutor<AlgTopoMatch, AlgTemplate>::CalcC
         HCCL_WARNING("[ReduceSoleExecutor][CalcCostCoeff] portNum is empty");
         return {};
     }
+    // 匹配层链路含 PCIe 时模板走 read 模式(与运行态 IsPcieProtocol 同判据), 供 ReduceNHR B 口径分流
+    bool isDmaRead = false;
+    u32 physIdx0 = static_cast<u32>(algHierarchyInfo.physicalIdxForAlgoLevels[0][0]);
+    if (physIdx0 < topoInfo->physicalLevels.size()) {
+        for (CommProtocol protocol : topoInfo->physicalLevels[physIdx0].protocols) {
+            if (protocol == CommProtocol::COMM_PROTOCOL_PCIE) {
+                isDmaRead = true;
+                break;
+            }
+        }
+    }
     HCCL_INFO(
-        "[ReduceSoleExecutor][CalcCostCoeff] rankSize=%d, portNumLevel0=%u, netTypeLevel0=%d", myTRankSize,
-        portNumLevel0[0], static_cast<int>(netTypeLevel0));
+        "[ReduceSoleExecutor][CalcCostCoeff] rankSize=%d, portNumLevel0=%u, netTypeLevel0=%d, isDmaRead=%d",
+        myTRankSize, portNumLevel0[0], static_cast<int>(netTypeLevel0), isDmaRead);
     // 逐物理层下传类型与端口数；单来源的 CLOS 锚点补齐同层平行平面，供 NHR 模板聚合端口
     std::vector<PhysicalLevelIndex> phyLevelIdxs = algHierarchyInfo.physicalIdxForAlgoLevels[0];
     std::vector<CommTopo> phyLevelNetTypes;
@@ -73,7 +84,8 @@ std::vector<CostModelParam> ReduceSoleExecutor<AlgTopoMatch, AlgTemplate>::CalcC
     AppendParallelPlaneInfo(topoInfo, algName, phyLevelIdxs, phyLevelNetTypes, phyLevelPortNums);
     return AlgTemplate::CalcCostCoeff(CalcCostCoeffParam{
         myTRankSize, 1.0f / myTRankSize, netTypeLevel0, BufferType::INPUT, BufferType::OUTPUT, BufferType::HCCL_BUFFER,
-        portNumLevel0, isPod, algName, comm, topoInfo, 1u, phyLevelIdxs, phyLevelNetTypes, phyLevelPortNums});
+        portNumLevel0, isPod, algName, comm, topoInfo, 1u, phyLevelIdxs, phyLevelNetTypes, phyLevelPortNums,
+        isDmaRead});
 }
 
 template <typename AlgTopoMatch, typename AlgTemplate>
@@ -201,7 +213,7 @@ HcclResult ReduceSoleExecutor<AlgTopoMatch, AlgTemplate>::OrchestrateLoop(
     // 计算最小传输大小
     u64 maxDataSizePerLoop = 0;
     maxTmpMemSize_ = tempAlgParams.buffInfo.hcclBuff.size;
-    u64 transportBoundDataSize = UB_MAX_DATA_SIZE;
+    u64 transportBoundDataSize = (param.engine == COMM_ENGINE_AICPU_TS) ? maxTmpMemSize_ : UB_MAX_DATA_SIZE;
     HCCL_INFO("[ReduceSoleExecutor]maxTmpMemSize_ [%llu bytes]", maxTmpMemSize_);
     HCCL_INFO("[ReduceSoleExecutor]templateScratchMultiplier [%u]", templateScratchMultiplier);
     if (templateScratchMultiplier != 0) {

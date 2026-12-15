@@ -11,6 +11,8 @@
 #ifndef AICPU_REDUCE_NHR_H
 #define AICPU_REDUCE_NHR_H
 
+#include <set>
+
 #include "alg_v2_template_base.h"
 #include "executor_base.h"
 #include "alg_data_trans_wrapper.h"
@@ -61,7 +63,7 @@ private:
         const std::vector<ThreadHandle>& threads, const std::map<u32, std::vector<ChannelInfo>>& channels,
         u32 channelIdx);
     HcclResult
-    PostCopy(const TemplateDataParams& tempAlgParams, const std::vector<ThreadHandle>& threads, u32 channelIdx) const;
+    PostCopy(const TemplateDataParams& tempAlgParams, const std::vector<ThreadHandle>& threads, u32 channelIdx);
 
     HcclResult GetStepInfoList(std::vector<AicpuNHRStepInfo>& stepInfoList) const;
     HcclResult GetStepInfo(u32 step, u32 nSteps, AicpuNHRStepInfo& stepInfo) const;
@@ -83,8 +85,17 @@ private:
     u64 reduceInBuffBaseOff_ = 0;
     u64 reduceOutBuffBaseOff_ = 0;
     RankSliceInfo sliceInfoVec_;
+    // CalcSlice 记忆化: 按 dataSize 缓存切分表(多通道子区大小不同, 单槽会跨通道抖动);
+    // PreCopy/主循环/PostCopy 同入参复用, KernelRun 入口清空
+    std::vector<std::pair<u64, RankSliceInfo>> sliceCache_;
     bool isDmaRead_{false};
     bool rootUsesOutputWorkspace_{false};
+    // 首步 tx 切片从 userIn 直发, 免对应 PreCopy
+    bool skipStep0TxPreCopy_{false};
+    std::set<u32> step0TxSliceIdxs_;
+    // 末步 gather 翻转为 Read, root 直读 userOut, 免对应 PostCopy
+    bool readLastStepToOutput_{false};
+    std::set<u32> lastStepReadSliceIdxs_;
     std::vector<u64> sizeOut_;
     std::vector<u64> elemOffset_;
     std::vector<u32> notifyIdxMainToSub_;

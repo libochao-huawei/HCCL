@@ -32,13 +32,19 @@ std::vector<CostModelParam> ReduceNHR::CalcCostCoeff(CalcCostCoeffParam param)
     CostModelManager::Global()->CalcNHRParams(param.dataRatio * 2, netType, portNum, param.rankSize, A, param.isPod);
     float savedB = 0.0f;
     if (param.inputBuffer != param.scratchBuffer) {
-        CostModelManager::Global()->CalcLocalCopyParams(param.dataRatio * param.rankSize * 2, EngineType::AICPU, B);
-        // 非对称 root: PreCopy(input→CCL) + PostCopy(CCL→userOut) = 2 份全量;
-        // 对称 root 工作区改到 userOut, PostCopy 整段免, 仅保留 PreCopy 1 份全量。
+        // B 对齐运行态拷贝量: 非 PCIe 且 N>1 时首步直发免半份 PreCopy + 末步 Read 免半份 PostCopy,
+        // 关键路径合计 1 份全量; PCIe(read 模式)/N=1 无优化, 保持 2 份全量。
+        // 仅 Sole 路径(executor 传 topoInfo)启用新口径; ConcurMeshNHR 复用不传 topoInfo, 保持旧口径。
+        const bool optActive = (param.topoInfo != nullptr) && !param.isDmaRead && (param.rankSize > 1);
+        const float copies = optActive ? 1.0f : 2.0f;
+        CostModelManager::Global()->CalcLocalCopyParams(
+            param.dataRatio * param.rankSize * copies, EngineType::AICPU, B);
+        // 对称 root 工作区改到 userOut, PostCopy 整段免, 仅保留 PreCopy 1 份全量;
+        // optActive 时 B 已是 1 份, savedB=0(对称/非对称 effB 同为 1 份)。
         // ReduceNHR 被 AicpuReduceConcurMeshNHR 复用时, savedB 由 cost model 的算法白名单清零。
         float retainedB = 0.0f;
         CostModelManager::Global()->CalcLocalCopyParams(param.dataRatio * param.rankSize, EngineType::AICPU, retainedB);
-        savedB = B - retainedB;
+        savedB = std::max(B - retainedB, 0.0f);
     }
     C = 4e-6 * kernelNum;
     D = 1e-6 * taskNum;
@@ -155,6 +161,7 @@ HcclResult
 ReduceNHR::KernelRun(const OpParam& param, const TemplateDataParams& tempAlgParams, TemplateResource& templateResource)
 {
     HCCL_INFO("[ReduceNHR] rank[%d] KernelRun start", myRank_);
+    sliceCache_.clear(); // 每次调用清空切分表缓存
     // 处理数据量为0的场景
     CHK_PRT_RET(
         tempAlgParams.sliceSize == 0, HCCL_INFO("[ReduceNHR] sliceSize is 0, no need to process"), HCCL_SUCCESS);
@@ -183,6 +190,28 @@ ReduceNHR::KernelRun(const OpParam& param, const TemplateDataParams& tempAlgPara
     processSize_ = tempAlgParams.sliceSize;
     count_ = tempAlgParams.count;
     HCCL_INFO("[KernelRun] sliceSize: %u, count_: %u, typeSize: %u", tempAlgParams.sliceSize, count_, dataTypeSize);
+
+    // 写模式下首步 tx 切片从 userIn 直接 WriteReduce 到对端工作区,
+    // 本地后续不再使用, 可免对应 PreCopy (对称内存 / DMA Read / 输入已在 CCL 缓冲时保持原路径)
+    skipStep0TxPreCopy_ = (!param.supportSymmetricMemory) && (!isDmaRead_) && (templateRankSize_ > 1)
+                          && (buffInfo_.inBuffType != BufferType::HCCL_BUFFER);
+    step0TxSliceIdxs_.clear();
+    if (skipStep0TxPreCopy_) {
+        std::vector<AicpuNHRStepInfo> reduceSteps;
+        CHK_RET(GetStepInfoList(reduceSteps));
+        for (u32 txIdx : reduceSteps.front().txSliceIdxs) {
+            step0TxSliceIdxs_.insert(txIdx);
+        }
+        HCCL_INFO("[ReduceNHR] Skip step0 tx pre-copy enabled, sliceNum[%zu]", step0TxSliceIdxs_.size());
+    }
+    // 末步 gather 翻转为 Read —— 各 rank 从对端工作区读末步 rx 切片,
+    // root 直读 userOut (免对应 PostCopy), 其余 rank 仍读入自身工作区。
+    // 翻转条件须全网一致(协议配对), 不依赖各 rank 可能不同的 outBuffType。
+    readLastStepToOutput_ = (!param.supportSymmetricMemory) && (!isDmaRead_) && (templateRankSize_ > 1);
+    lastStepReadSliceIdxs_.clear();
+    if (readLastStepToOutput_) {
+        HCCL_INFO("[ReduceNHR] Read last gather step enabled, rank[%u]", myRank_);
+    }
 
     const std::map<u32, std::vector<ChannelInfo>>& channels = templateResource.channels;
     CHK_PRT_RET(channels.empty(), HCCL_ERROR("[ReduceNHR] channels is empty."), HCCL_E_INTERNAL);
@@ -259,6 +288,12 @@ ReduceNHR::KernelRun(const OpParam& param, const TemplateDataParams& tempAlgPara
  */
 HcclResult ReduceNHR::CalcSlice(u64 dataSize)
 {
+    for (const auto& cached : sliceCache_) {
+        if (cached.first == dataSize) {
+            sliceInfoVec_ = cached.second; // 同入参已算过, 直接复用切分表
+            return HcclResult::HCCL_SUCCESS;
+        }
+    }
     HCCL_INFO("[ReduceNHR] dataSize[%llu] CalcSlice start", dataSize);
     // 按 rank 切分数据（与 AllReduceNHR 保持一致）
     sliceInfoVec_ = RankSliceInfo(templateRankSize_);
@@ -280,6 +315,7 @@ HcclResult ReduceNHR::CalcSlice(u64 dataSize)
         HCCL_ERROR("[ReduceNHR] chunkSize:[%llu], Rank:[%d], SliceInfo calculation error!", chunkSize, myRank_),
         HcclResult::HCCL_E_INTERNAL);
 
+    sliceCache_.emplace_back(dataSize, sliceInfoVec_);
     return HcclResult::HCCL_SUCCESS;
 }
 
@@ -316,11 +352,25 @@ ReduceNHR::PreCopy(const TemplateDataParams& tempAlgParams, const std::vector<Th
             HCCL_INFO("[ReduceNHR][PreCopy] symmetric root skip precopy, channelIdx[%u]", channelIdx);
         }
     } else if (buffInfo.inBuffType != BufferType::HCCL_BUFFER) {
-        HCCL_INFO("[ReduceNHR][PreCopy] Opbase copy userIn to scratchBuffer, channelIdx[%u]", channelIdx);
-        void* const src = static_cast<void*>(static_cast<u8*>(buffInfo.inputPtr) + buffInfo.inBuffBaseOff + chOff);
-        void* const dst
-            = static_cast<void*>(static_cast<u8*>(buffInfo.hcclBuff.addr) + buffInfo.hcclBuffBaseOff + chOff);
-        CHK_RET(static_cast<HcclResult>(HcommLocalCopyOnThread(threads[channelIdx], dst, src, chSize)));
+        // 按 rank 切片拆成 LocalCopy 小任务, 并跳过首步直发切片;
+        // 网络只需等本地归约要用的切片拷完即可开始, 避免单个大任务队头阻塞
+        HCCL_INFO("[ReduceNHR][PreCopy] Opbase copy userIn to scratchBuffer per slice, channelIdx[%u]", channelIdx);
+        CHK_RET(CalcSlice(chSize));
+        const u64 dataTypeSize = DATATYPE_SIZE_TABLE[dataType_];
+        for (u32 rankIdx = 0; rankIdx < templateRankSize_; ++rankIdx) {
+            if (skipStep0TxPreCopy_ && step0TxSliceIdxs_.count(rankIdx) > 0) {
+                continue;
+            }
+            const SliceInfo& sliceInfo = sliceInfoVec_[rankIdx][0];
+            if (sliceInfo.size == 0) {
+                continue;
+            }
+            const u64 srcOff = buffInfo.inBuffBaseOff + chOff + sliceInfo.offset;
+            const u64 dstOff = buffInfo.hcclBuffBaseOff + chOff + sliceInfo.offset;
+            DataSlice srcSlice(buffInfo.inputPtr, srcOff, sliceInfo.size, sliceInfo.size / dataTypeSize);
+            DataSlice dstSlice(buffInfo.hcclBuff.addr, dstOff, sliceInfo.size, sliceInfo.size / dataTypeSize);
+            CHK_RET(LocalCopy(threads[channelIdx], srcSlice, dstSlice));
+        }
     } else {
         HCCL_INFO("[ReduceNHR][PreCopy] skip precopy, channelIdx[%u]", channelIdx);
     }
@@ -381,16 +431,20 @@ HcclResult ReduceNHR::RunReduce(
         // 硬性不变量：同一步内各 rx slice 取自 sliceInfoVec_ 的不同分片，root/local 目标区间互不重叠；
         // 因此 root 直写 userOut 后 SendRecvBatchWriteReduce 的融合归约加法序仍然确定。
         // 在 inBuff 上进行 ReduceScatter 操作(多通道: 叠加本通道子区偏移)
+        // 首步 tx 切片从 userIn 直发(PreCopy 已跳过), 后续步骤仍从工作区发送
+        const bool txFromInput = skipStep0TxPreCopy_ && (stepInfo.step == 0);
+        void* const txSrcPtr = txFromInput ? buffInfo_.inputPtr : localPtr;
+        const u64 txSrcBaseOff = txFromInput ? buffInfo_.inBuffBaseOff : localBaseOff;
         for (u32 i = 0; i < stepInfo.nSlices; i++) {
             const u64 txSliceOff = sliceInfoVec_[stepInfo.txSliceIdxs[i]][0].offset;
             const u64 txSize = sliceInfoVec_[stepInfo.txSliceIdxs[i]][0].size;
             const u64 rxSliceOff = sliceInfoVec_[stepInfo.rxSliceIdxs[i]][0].offset;
             const u64 rxSize = sliceInfoVec_[stepInfo.rxSliceIdxs[i]][0].size;
-            const u64 txSrcOffset = txSliceOff + elemOffset_[channelIdx] + localBaseOff;
+            const u64 txSrcOffset = txSliceOff + elemOffset_[channelIdx] + txSrcBaseOff;
             const u64 txDstOffset = txSliceOff + elemOffset_[channelIdx] + sendBaseOff;
             const u64 rxSrcOffset = rxSliceOff + elemOffset_[channelIdx] + recvBaseOff;
             const u64 rxDstOffset = rxSliceOff + elemOffset_[channelIdx] + localBaseOff;
-            DataSlice txSrcSlice = DataSlice(localPtr, txSrcOffset, txSize, txSize / dataTypeSize);
+            DataSlice txSrcSlice = DataSlice(txSrcPtr, txSrcOffset, txSize, txSize / dataTypeSize);
             DataSlice txDstSlice = DataSlice(sendPtr, txDstOffset, txSize, txSize / dataTypeSize);
             DataSlice rxSrcSlice = DataSlice(recvPtr, rxSrcOffset, rxSize, rxSize / dataTypeSize);
             DataSlice rxDstSlice = DataSlice(localPtr, rxDstOffset, rxSize, rxSize / dataTypeSize);
@@ -467,6 +521,14 @@ HcclResult ReduceNHR::RunGather(
         std::vector<DataSlice> txDstSlices;
         std::vector<DataSlice> rxSrcSlices;
         std::vector<DataSlice> rxDstSlices;
+        // 末步翻转为 Read —— 本 rank 不发数据(tx 置空, 对端同样翻转, 仅留信号同步),
+        // 从对端工作区读末步 rx 切片; root 直读 userOut(免对应 PostCopy), 其余 rank 读入自身工作区
+        const bool lastStepRead = readLastStepToOutput_ && (step == nSteps - 1);
+        const bool rootReadToOutput = lastStepRead && (myRank_ == root_)
+                                      && (buffInfo_.outBuffType == BufferType::OUTPUT)
+                                      && !(
+                                          buffInfo_.outputPtr == buffInfo_.hcclBuff.addr
+                                          && buffInfo_.outBuffBaseOff == buffInfo_.hcclBuffBaseOff);
         for (u32 i = 0; i < stepInfo.nSlices; i++) {
             const u64 txSliceOff = sliceInfoVec_[stepInfo.txSliceIdxs[i]][0].offset;
             const u64 txSize = sliceInfoVec_[stepInfo.txSliceIdxs[i]][0].size;
@@ -477,32 +539,50 @@ HcclResult ReduceNHR::RunGather(
             const u64 rxSrcOffset = rxSliceOff + elemOffset_[channelIdx] + recvBaseOff;
             const u64 rxDstOffset = rxSliceOff + elemOffset_[channelIdx] + localBaseOff;
 
-            txSrcSlices.push_back(DataSlice(localPtr, txSrcOffset, txSize, txSize / dataTypeSize));
-            txDstSlices.push_back(DataSlice(sendPtr, txDstOffset, txSize, txSize / dataTypeSize));
-            rxSrcSlices.push_back(DataSlice(recvPtr, rxSrcOffset, rxSize, rxSize / dataTypeSize));
-            rxDstSlices.push_back(DataSlice(localPtr, rxDstOffset, rxSize, rxSize / dataTypeSize));
+            if (lastStepRead) {
+                rxSrcSlices.push_back(DataSlice(recvPtr, rxSrcOffset, rxSize, rxSize / dataTypeSize));
+                if (rootReadToOutput) {
+                    const u64 rxOutOffset = rxSliceOff + elemOffset_[channelIdx] + buffInfo_.outBuffBaseOff;
+                    rxDstSlices.push_back(DataSlice(buffInfo_.outputPtr, rxOutOffset, rxSize, rxSize / dataTypeSize));
+                    lastStepReadSliceIdxs_.insert(stepInfo.rxSliceIdxs[i]);
+                } else {
+                    rxDstSlices.push_back(DataSlice(localPtr, rxDstOffset, rxSize, rxSize / dataTypeSize));
+                }
+            } else {
+                txSrcSlices.push_back(DataSlice(localPtr, txSrcOffset, txSize, txSize / dataTypeSize));
+                txDstSlices.push_back(DataSlice(sendPtr, txDstOffset, txSize, txSize / dataTypeSize));
+                rxSrcSlices.push_back(DataSlice(recvPtr, rxSrcOffset, rxSize, rxSize / dataTypeSize));
+                rxDstSlices.push_back(DataSlice(localPtr, rxDstOffset, rxSize, rxSize / dataTypeSize));
+            }
         }
 
         TxRxChannels sendRecvChannels(channelSend, channelRecv);
         TxRxSlicesList sendRecvSlicesList({txSrcSlices, txDstSlices}, {rxSrcSlices, rxDstSlices});
 
-        SendRecvInfo sendRecvInfo(sendRecvChannels, sendRecvSlicesList, dataType_);
-        if (isDmaRead_) {
+        if (lastStepRead) {
+            SendRecvInfo readInfo(sendRecvChannels, sendRecvSlicesList);
             CHK_PRT_RET(
-                SendRecvRead(sendRecvInfo, q), HCCL_ERROR("[ReduceNHR] RunGather send/recv failed"),
+                SendRecvBatchRead(readInfo, q), HCCL_ERROR("[ReduceNHR] RunGather last-step read failed"),
                 HcclResult::HCCL_E_INTERNAL);
         } else {
-            CHK_PRT_RET(
-                SendRecvBatchWrite(sendRecvInfo, q), HCCL_ERROR("[ReduceNHR] RunGather send/recv failed"),
-                HcclResult::HCCL_E_INTERNAL);
+            SendRecvInfo sendRecvInfo(sendRecvChannels, sendRecvSlicesList, dataType_);
+            if (isDmaRead_) {
+                CHK_PRT_RET(
+                    SendRecvRead(sendRecvInfo, q), HCCL_ERROR("[ReduceNHR] RunGather send/recv failed"),
+                    HcclResult::HCCL_E_INTERNAL);
+            } else {
+                CHK_PRT_RET(
+                    SendRecvBatchWrite(sendRecvInfo, q), HCCL_ERROR("[ReduceNHR] RunGather send/recv failed"),
+                    HcclResult::HCCL_E_INTERNAL);
+            }
         }
     }
 
     return HcclResult::HCCL_SUCCESS;
 }
 
-HcclResult ReduceNHR::PostCopy(
-    const TemplateDataParams& tempAlgParams, const std::vector<ThreadHandle>& threads, u32 channelIdx) const
+HcclResult
+ReduceNHR::PostCopy(const TemplateDataParams& tempAlgParams, const std::vector<ThreadHandle>& threads, u32 channelIdx)
 {
     if (reduceOutBuffType_ == BufferType::HCCL_BUFFER) {
         HCCL_DEBUG("[ReduceNHR][PostCopy] skip postcopy rank[%d]", myRank_);
@@ -528,14 +608,26 @@ HcclResult ReduceNHR::PostCopy(
         return HcclResult::HCCL_SUCCESS; // 空通道(小消息非均匀切分), 无数据可回拷
     }
 
-    HCCL_INFO("[ReduceNHR][PostCopy] Opbase root copy scratchBuffer to userOut, channelIdx[%u]", channelIdx);
+    // 按 rank 切片拆成 LocalCopy 小任务, 跳过末步已直读 userOut 的切片
+    HCCL_INFO("[ReduceNHR][PostCopy] Opbase root copy scratchBuffer to userOut per slice, channelIdx[%u]", channelIdx);
+    CHK_RET(CalcSlice(sizeOut_[channelIdx]));
     void* const srcBasePtr
         = (reduceInBuffType_ == BufferType::HCCL_BUFFER) ? buffInfo.hcclBuff.addr : buffInfo.inputPtr;
-    void* const dstBasePtr = buffInfo.outputPtr;
-    void* const src = static_cast<void*>(static_cast<u8*>(srcBasePtr) + reduceInBuffBaseOff_ + elemOffset_[channelIdx]);
-    void* const dst
-        = static_cast<void*>(static_cast<u8*>(dstBasePtr) + reduceOutBuffBaseOff_ + elemOffset_[channelIdx]);
-    CHK_RET(static_cast<HcclResult>(HcommLocalCopyOnThread(threads[channelIdx], dst, src, sizeOut_[channelIdx])));
+    const u64 dataTypeSize = DATATYPE_SIZE_TABLE[dataType_];
+    for (u32 rankIdx = 0; rankIdx < templateRankSize_; ++rankIdx) {
+        if (lastStepReadSliceIdxs_.count(rankIdx) > 0) {
+            continue;
+        }
+        const SliceInfo& sliceInfo = sliceInfoVec_[rankIdx][0];
+        if (sliceInfo.size == 0) {
+            continue;
+        }
+        const u64 srcOff = reduceInBuffBaseOff_ + elemOffset_[channelIdx] + sliceInfo.offset;
+        const u64 dstOff = reduceOutBuffBaseOff_ + elemOffset_[channelIdx] + sliceInfo.offset;
+        DataSlice srcSlice(srcBasePtr, srcOff, sliceInfo.size, sliceInfo.size / dataTypeSize);
+        DataSlice dstSlice(buffInfo.outputPtr, dstOff, sliceInfo.size, sliceInfo.size / dataTypeSize);
+        CHK_RET(LocalCopy(threads[channelIdx], srcSlice, dstSlice));
+    }
 
     return HcclResult::HCCL_SUCCESS;
 }
