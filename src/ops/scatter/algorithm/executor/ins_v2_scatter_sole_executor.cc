@@ -49,6 +49,17 @@ std::vector<CostModelParam> InsV2ScatterSoleExecutor<AlgTopoMatch, InsAlgTemplat
     u32 physIdx = static_cast<u32>(algHierarchyInfo.physicalIdxForAlgoLevels[0][0]);
     CommTopo netType = GetPhysicalLevelTopoType(topoInfo, physIdx);
     std::vector<u32> portNum = GetPhysicalLevelPortNums(topoInfo, physIdx);
+    // NHR 优先使能 CLOS 链路: 调 FixNhrNetType 将 netType 与 portNum 修正为 CLOS 层口径,
+    // 须在 portNum.empty() 降级之前(匹配层降级时仍可从 CLOS 层取值)
+    if ((algName != nullptr) && (std::string(algName) == "AicpuScatterSoleNHR")
+        && (netType == CommTopo::COMM_TOPO_1DMESH)) {
+        bool fixed = FixNhrNetType(netType, portNum, topoInfo);
+        if (fixed) {
+            HCCL_INFO(
+                "[InsV2ScatterSoleExecutor][CalcCostCoeff] NHR CLOS fix: netType=MESH->CLOS, portNumCnt=%zu",
+                portNum.size());
+        }
+    }
     // 匹配层链路降级(portNums 为空)时算法不参与 costmodel(与其余算子统一口径)
     if (portNum.empty()) {
         HCCL_WARNING("[InsV2ScatterSoleExecutor][CalcCostCoeff] portNum is empty");
@@ -82,11 +93,19 @@ std::vector<CostModelParam> InsV2ScatterSoleExecutor<AlgTopoMatch, InsAlgTemplat
     std::vector<CostModelParam> params = InsAlgTemplate::CalcCostCoeff(CalcCostCoeffParam{
         rankSize, 1.0f, netType, BufferType::INPUT, BufferType::OUTPUT, BufferType::HCCL_BUFFER, portNum, isPod,
         algName, comm, topoInfo, 1u, phyLevelIdxs, phyLevelNetTypes, phyLevelPortNums, isDmaRead});
+    // AICPU 算法 D 下限: 真机实测 aicpu mesh/nhr 的 task 提交开销至少 35µs(小规模时模板 taskNum 算出的 D 偏低)
+    constexpr float AICPU_SCATTER_D_FLOOR = 0.000035f;
     // AICPU SoleNHR 框架开销(每 op 一次, 真机实测锚定 8P=32us = 模板 16.5 + 10):
     // 模板口径只覆盖 kernel 内 task 提交, 未覆盖 executor/host 侧固定开销
     if (strncmp(algName, "AicpuScatterSoleNHR", 19) == 0) {
         for (auto& p : params) {
             p.D += 0.000010f;
+            p.D = std::max(p.D, AICPU_SCATTER_D_FLOOR);
+        }
+    }
+    if (strncmp(algName, "AicpuScatterSoleMesh", 20) == 0) {
+        for (auto& p : params) {
+            p.D = std::max(p.D, AICPU_SCATTER_D_FLOOR);
         }
     }
     return params;
@@ -108,6 +127,12 @@ AlgNetMeta InsV2ScatterSoleExecutor<AlgTopoMatch, InsAlgTemplate>::GetAlgNetMeta
     u32 rankSize = (topoInfo != nullptr) ? topoInfo->userRankSize : 1;
     CommTopo netType
         = GetPhysicalLevelTopoType(topoInfo, static_cast<u32>(algHierarchyInfo.physicalIdxForAlgoLevels[0][0]));
+    // NHR 优先使能 CLOS 链路: 与 CalcCostCoeff 同口径, meta 的 netType 同步改 CLOS(驱动 UB 利用率表)
+    if ((algName != nullptr) && (std::string(algName) == "AicpuScatterSoleNHR")
+        && (netType == CommTopo::COMM_TOPO_1DMESH)) {
+        std::vector<u32> dummyPortNum;
+        FixNhrNetType(netType, dummyPortNum, topoInfo);
+    }
     AlgNetMeta meta;
     meta.netTypes.push_back(netType);
     meta.intraGroupMode = CostAggMode::SUM;

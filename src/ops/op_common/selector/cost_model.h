@@ -249,6 +249,23 @@ struct CalcCostCoeffParam {
     bool isSoleExec = false;
 };
 
+// NHR 优先使能 CLOS 链路: 遍历 physicalLevels 找 CLOS 层, netType 与 portNum 一并修正;
+// 找不到 CLOS 层或 portNums 为空时保持原值。返回是否修正。
+inline bool FixNhrNetType(CommTopo& netType, std::vector<u32>& portNum, const TopoInfoWithNetLayerDetails* topoInfo)
+{
+    if (topoInfo == nullptr) {
+        return false;
+    }
+    for (const auto& level : topoInfo->physicalLevels) {
+        if (level.topoType == CommTopo::COMM_TOPO_CLOS && !level.portNums.empty()) {
+            netType = CommTopo::COMM_TOPO_CLOS;
+            portNum = level.portNums;
+            return true;
+        }
+    }
+    return false;
+}
+
 } // namespace ops_hccl
 
 #endif
