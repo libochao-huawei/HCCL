@@ -94,7 +94,7 @@ HcclResult HcclReduceScatterV(void *sendBuf, const void *sendCounts, const void 
 | HCCL_SUCCESS | 接口调用成功。 |
 | HCCL_E_PTR | 传入的指针参数为空，如comm、sendCounts、sendDispls、stream等为nullptr（recvCount大于0时recvBuf也不能为nullptr）。 |
 | HCCL_E_PARA | 传入的参数无效，如recvCount超过上限等。 |
-| HCCL_E_NOT_SUPPORT | 操作不被支持，如dataType非法或当前型号不支持、prod操作不支持int16/bfp16数据类型等。 |
+| HCCL_E_NOT_SUPPORT | 操作不被支持，如dataType非法或当前型号不支持、prod操作不支持int16/bfp16数据类型、通过HCCL_ALGO强制指定MeshChunk算法但某一rank的sendCounts为0等。 |
 | HCCL_E_INTERNAL | 内部错误。 |
 | HCCL_E_UNAVAIL | 资源不可用，如CCU资源复用异常（复用线程为空、线程数超限）等。 |
 | HCCL_E_RUNTIME | 调用底层运行时接口（如内存拷贝、内存清零）失败。 |
@@ -123,12 +123,10 @@ HcclResult HcclReduceScatterV(void *sendBuf, const void *sendCounts, const void 
 <!-- npu="950" id20 -->
 ### 对称内存（零拷贝）
 
-针对Ascend 950PR&950DT系列产品，ReduceScatterV支持对称内存（零拷贝）路径：总输入数据量大于128MB时选择MeshChunk（环形在途归约）算法，各rank在自身recvBuf原位累加、不经CCL Buffer中转。
-
+针对Ascend 950PR&950DT系列产品，ReduceScatterV支持对称内存（零拷贝）路径：MeshChunk算法，各rank在自身recvBuf原位累加、不经CCL Buffer中转。
 - 仅一级MESH_1D拓扑、非PCIe（含混合）组网、单算子（OPBASE）+ AICPU引擎、非in-place且所有rank的sendCounts均大于0时启用。
-- 全rank的sendBuf与recvBuf均需注册对称窗口。
+- 全rank的sendBuf与recvBuf均需注册对称窗口，要求全rank全部注册或全不注册，禁止部分rank注册；对称窗口未注册时自动回退CCL Buffer中转路径。
 - int64等64位类型与PROD归约将自动回退至CCL Buffer中转路径。
-- MeshChunk（环形N-1步在途归约）与既有SoleMesh（fullmesh分轮）归约结构不同，超过128MB切换后浮点SUM结果可能与原有路径存在预期内的最低位差异（结构性差异，非精度回归）；固定环序重复执行结果逐位一致。
 <!-- end id20 -->
 
 ## 调用示例
