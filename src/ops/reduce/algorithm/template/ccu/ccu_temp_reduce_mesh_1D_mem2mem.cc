@@ -31,8 +31,12 @@ std::vector<CostModelParam> CcuTempReduceMesh1DMem2Mem::CalcCostCoeff(CalcCostCo
     float C = 0.0f;
     float D = 0.0f;
     float n = param.dataRatio * param.rankSize;
+    float B1 = 0.0f;
+    float B2 = 0.0f;
     CostModelManager::Global()->CalcMeshParam(n, param.netType, portNum, param.rankSize, A, param.isPod);
-    CostModelManager::Global()->CalcLocalCopyParams(n, EngineType::CCU, B);
+    CostModelManager::Global()->CalcLocalCopyParams(n, EngineType::CCU, B1);
+    CostModelManager::Global()->CalcLocalReduceParams(n, EngineType::CCU, B2);
+    B = B1 + B2;
     CostModelManager::Global()->CalcLatencyParams(kernelNum, EngineType::CCU, C);
 
     std::vector<CostModelParam> params;
