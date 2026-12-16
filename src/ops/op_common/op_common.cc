@@ -908,9 +908,14 @@ HcclResult HcclExecOpCcuFastLaunch(HcclComm comm, OpParam& param, const CcuFastL
     // 卡死计数：fast launch 重放同样只在主流成对打点，避免同 tag 的后续调用完全不计数
     OpCounterInfo stuckCounter = {};
     (void)GetStuckDetectCounterInfo(comm, stuckCounter);
-    const bool stuckHeadPosted = CcuStuckCounterHead(threadTemps, stuckCounter.headCountMem, stuckCounter.addOneMem);
+    bool stuckHeadPosted = false;
+    if (stuckCounter.isEnableCounter) {
+        stuckHeadPosted = CcuStuckCounterHead(threadTemps, stuckCounter.headCountMem, stuckCounter.addOneMem);
+    }
     HcclResult fastLaunchRet = executor->FastLaunch(param, ccuFastLaunchCtx);
-    (void)CcuStuckCounterTail(threadTemps, stuckCounter.tailCountMem, stuckCounter.addOneMem, stuckHeadPosted);
+    if (stuckCounter.isEnableCounter) {
+        (void)CcuStuckCounterTail(threadTemps, stuckCounter.tailCountMem, stuckCounter.addOneMem, stuckHeadPosted);
+    }
     CHK_RET(fastLaunchRet);
     CHK_RET(HcclProfilingReportOp(comm, beginTime));
     HCCL_INFO("[HcclExecOpCcuFastLaunch] HcclExecOpCcuFastLaunch end");
@@ -1658,12 +1663,17 @@ HcclResult HcclExecOp(
         // 卡死计数：只在主流（threads[0]）发一对 head/tail，主流的 tail 覆盖全部子线程；失败也补 tail
         OpCounterInfo stuckCounter = {};
         (void)GetStuckDetectCounterInfo(comm, stuckCounter);
-        const bool stuckHeadPosted
-            = CcuStuckCounterHead(resCtxHost->threads, stuckCounter.headCountMem, stuckCounter.addOneMem);
+        bool stuckHeadPosted = false;
+        if (stuckCounter.isEnableCounter) {
+            stuckHeadPosted
+                = CcuStuckCounterHead(resCtxHost->threads, stuckCounter.headCountMem, stuckCounter.addOneMem);
+        }
         HcclResult orchestrateRet = executor->Orchestrate(param, *resCtxHost);
         // 失败也补 tail，避免 head/tail 单边偏移
-        (void)CcuStuckCounterTail(
-            resCtxHost->threads, stuckCounter.tailCountMem, stuckCounter.addOneMem, stuckHeadPosted);
+        if (stuckCounter.isEnableCounter) {
+            (void)CcuStuckCounterTail(
+                resCtxHost->threads, stuckCounter.tailCountMem, stuckCounter.addOneMem, stuckHeadPosted);
+        }
         CHK_RET(orchestrateRet);
     } else {
         if (isResourceReused) {
@@ -1759,13 +1769,15 @@ HcclResult HcclAicpuKernelEntranceLaunch(
     param.resCtx = resCtxSequence;
     param.aicpuRecordCpuIdx = HOST_WAIT_AICPU_NOTIFYIDX;
 
+    // AICPU插桩计数地址填入OpParam
     OpCounterInfo stuckCounter = {};
     (void)GetStuckDetectCounterInfo(comm, stuckCounter);
-    // AICPU插桩计数地址填入OpParam
-    param.counterHeadAddr = stuckCounter.headCountMem;
-    param.counterTailAddr = stuckCounter.tailCountMem;
-    param.counterAddOneAddr = stuckCounter.addOneMem;
-    param.isEnableCounter = stuckCounter.isEnableCounter ? 1U : 0U;
+    if (stuckCounter.isEnableCounter) {
+        param.counterHeadAddr = stuckCounter.headCountMem;
+        param.counterTailAddr = stuckCounter.tailCountMem;
+        param.counterAddOneAddr = stuckCounter.addOneMem;
+        param.isEnableCounter = 1U;
+    }
 
     if (param.engine == COMM_ENGINE_CPU && !IsHostDpuThreadNewFlowEnabled(comm)) {
         // 共享内存请求接口需要注册DPU回调；DPU线程接口直接提交任务，无需注册回调。
