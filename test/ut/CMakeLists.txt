@@ -113,6 +113,7 @@ add_subdirectory(sym_win_dlsym)
 # recursive_executor 测试仅在 --experimental 构建（ENABLE_EXPERIMENTAL=ON）时编译
 if(ENABLE_EXPERIMENTAL)
     add_subdirectory(all_gather_nhr_dual)
+    add_subdirectory(hdd_k)
     add_subdirectory(reduce_scatter_birs)
     add_subdirectory(recursive_executor)
     add_subdirectory(all_reduce_biar)

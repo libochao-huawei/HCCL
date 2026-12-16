@@ -17,6 +17,7 @@ add_subdirectory(all_gather/nhr_dual)
 add_subdirectory(all_reduce)
 add_subdirectory(reduce_scatter)
 add_subdirectory(reduce_scatter_v)
+add_subdirectory(all_reduce/hdd_k)
 
 set(EXPERIMENTAL_INCLUDE_LIST
     ${CMAKE_CURRENT_SOURCE_DIR}/../
@@ -38,6 +39,9 @@ set(EXPERIMENTAL_INCLUDE_LIST
     ${CMAKE_CURRENT_SOURCE_DIR}/reduce_scatter_v/
     ${CMAKE_CURRENT_SOURCE_DIR}/reduce_scatter_v/birs/
     ${CMAKE_CURRENT_SOURCE_DIR}/reduce_scatter_v/birs/template/
+    ${CMAKE_CURRENT_SOURCE_DIR}/all_reduce/hdd_k/
+    ${CMAKE_CURRENT_SOURCE_DIR}/all_reduce/hdd_k/template/aicpu/
+    ${CMAKE_CURRENT_SOURCE_DIR}/all_reduce/hdd_k/executor/
 )
 
 if(TARGET hccl_aicpu_kernel)
@@ -58,6 +62,8 @@ if(TARGET hccl_aicpu_kernel)
         ${CMAKE_CURRENT_SOURCE_DIR}/reduce_scatter_v/birs/reduce_scatter_v_executor_base.cc
         ${CMAKE_CURRENT_SOURCE_DIR}/reduce_scatter_v/birs/template/reduce_scatter_v_birs.cc
         ${CMAKE_CURRENT_SOURCE_DIR}/reduce_scatter_v/birs/template/reduce_scatter_v_birs_inter.cc
+        ${CMAKE_CURRENT_SOURCE_DIR}/all_reduce/hdd_k/template/aicpu/ins_temp_all_reduce_hdd_k.cc
+        ${CMAKE_CURRENT_SOURCE_DIR}/all_reduce/hdd_k/executor/ins_v2_all_reduce_hdd_k_executor.cc
     )
 endif()
 # host 构建存在 hccl 目标; device 构建无 hccl 目标(仅 hccl_aicpu_kernel),此处需守护以兼容 device 复用本目录

@@ -486,6 +486,7 @@ function build_ut() {
               -DENABLE_TEST=${ENABLE_TEST} \
               -DENABLE_UT=${ENABLE_UT} \
               -DENABLE_ST=${ENABLE_ST} \
+              -DENABLE_EXPERIMENTAL=${ENABLE_EXPERIMENTAL} \
               -DOUTPUT_PATH=${OUTPUT_PATH} \
  	          -DLLT_KILL_TIME=${llt_kill_time}"
 

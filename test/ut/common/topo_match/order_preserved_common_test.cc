@@ -194,5 +194,50 @@ namespace {
         }
     }
 
+    TEST(OrderPreservedCommonTest, ReportsAllCommunicatorDeterministicLevels)
+    {
+        int commToken = 0;
+        for (auto level :
+             {DeterministicEnableLevel::DETERMINISTIC_DISABLE, DeterministicEnableLevel::DETERMINISTIC_ENABLE,
+              DeterministicEnableLevel::DETERMINISTIC_STRICT}) {
+            SetCommDeterministicLevel(static_cast<uint32_t>(level));
+            EXPECT_EQ(GetDeterministicLevel(&commToken), static_cast<u8>(level));
+            EXPECT_EQ(g_queriedComm, &commToken);
+        }
+    }
+
+    TEST(OrderPreservedCommonTest, CommunicatorDeterministicLevelOverridesEnvironment)
+    {
+        g_environmentLevel = static_cast<u8>(DeterministicEnableLevel::DETERMINISTIC_ENABLE);
+        SetCommDeterministicLevel(static_cast<uint32_t>(DeterministicEnableLevel::DETERMINISTIC_DISABLE));
+        EXPECT_EQ(GetDeterministicLevel(nullptr), static_cast<u8>(DeterministicEnableLevel::DETERMINISTIC_DISABLE));
+
+        g_environmentLevel = static_cast<u8>(DeterministicEnableLevel::DETERMINISTIC_DISABLE);
+        SetCommDeterministicLevel(static_cast<uint32_t>(DeterministicEnableLevel::DETERMINISTIC_ENABLE));
+        EXPECT_EQ(GetDeterministicLevel(nullptr), static_cast<u8>(DeterministicEnableLevel::DETERMINISTIC_ENABLE));
+    }
+
+    TEST(OrderPreservedCommonTest, FallsBackToEnvironmentWhenQueryIsUnavailable)
+    {
+        g_environmentLevel = static_cast<u8>(DeterministicEnableLevel::DETERMINISTIC_ENABLE);
+        SetCommDeterministicLevel(static_cast<uint32_t>(DeterministicEnableLevel::DETERMINISTIC_DISABLE));
+        g_hcommVersion = CANN_VERSION(9, 3, 0, 1);
+        EXPECT_EQ(GetDeterministicLevel(nullptr), g_environmentLevel);
+
+        g_hcommVersion = CANN_VERSION(9, 3, 0, 2);
+        DlHcommFunction::GetInstance().dlHcclConfigGetInfo = nullptr;
+        EXPECT_EQ(GetDeterministicLevel(nullptr), g_environmentLevel);
+
+        DlHcommFunction::GetInstance().dlHcclConfigGetInfo
+            = [](HcclComm, HcclConfigType, uint32_t, void*) -> HcclResult {
+            return HCCL_E_NOT_SUPPORT;
+        };
+        EXPECT_EQ(GetDeterministicLevel(nullptr), g_environmentLevel);
+
+        SetCommDeterministicLevel(static_cast<uint32_t>(DeterministicEnableLevel::DETERMINISTIC_STRICT) + 1);
+        EXPECT_EQ(GetDeterministicLevel(nullptr), g_environmentLevel);
+        g_environmentLevel = static_cast<u8>(DeterministicEnableLevel::DETERMINISTIC_DISABLE);
+    }
+
 } // namespace
 } // namespace ops_hccl

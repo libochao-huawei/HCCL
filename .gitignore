@@ -1,0 +1,6 @@
+build/
+build_out/
+build_device/
+third_party/
+.vscode/
+.agents/
