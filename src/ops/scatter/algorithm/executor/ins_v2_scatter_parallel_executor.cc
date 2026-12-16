@@ -119,16 +119,17 @@ std::vector<CostModelParam> InsV2ScatterParallelExecutor<AlgTopoMatch, InsAlgTem
         v.insert(v.end(), p3.begin(), p3.end());
         return v;
     }();
-    // AICPU parallel totalD 锚定: 30 + 15×L1 + 10×log2(L1) us
-    // (L0=8 机型实测: 16P(L1=2)=70, 32P(L1=4)=110, 64P(L1=8)=180, 128P(L1=16)=310;
-    //  L1 随拓扑自适应, 不绑定具体 L0). 差值均摊进各段
     if (strncmp(algName, "Aicpu", 5) == 0) {
         int log2L1 = 0;
         for (u32 r = rankSizeLevel1; r > 1; r >>= 1) {
             log2L1++;
         }
+        // AICPU parallel totalD 锚定: 30 + 7.5×L1 + 10×log2(L1) us
+        // 端到端实测 512K: 128P(L1=16)=208, 256P(L1=32)=303, 512P(L1=64)=565, 1024P(L1=128)=1160,
+        // 4 点最大偏差 <10%. 旧口径锚点 16P=70/32P=110/64P=180/128P=310 偏大(其 128P 值已超新口径
+        // 端到端 208), 已按新口径整体下调. L1 随拓扑自适应, 不绑定具体 L0. 差值均摊进各段
         float targetD
-            = (30.0f + 15.0f * static_cast<float>(rankSizeLevel1) + 10.0f * static_cast<float>(log2L1)) * 1e-6f;
+            = (30.0f + 7.5f * static_cast<float>(rankSizeLevel1) + 10.0f * static_cast<float>(log2L1)) * 1e-6f;
         float currentD = 0.0f;
         for (const auto& p : params) {
             currentD += p.D;
@@ -142,6 +143,20 @@ std::vector<CostModelParam> InsV2ScatterParallelExecutor<AlgTopoMatch, InsAlgTem
     if (strncmp(algName, "Ccu", strlen("Ccu")) == 0) {
         for (auto& p : params) {
             p.A *= 2.0f;
+        }
+    }
+    // CCU parallel totalC 锚定: 固定 70 + 4×rankSize us(调度开销随 rank 线性,
+    // 端到端实测 512K: 128P=595, 256P=1197, 512P=2243, 1024P=4285), 仅精确匹配
+    // CcuSchedScatterParallelMeshNHR(MultiJetty 变体口径未标定). 差值均摊进各段
+    if ((algName != nullptr) && (std::string(algName) == "CcuSchedScatterParallelMeshNHR")) {
+        float targetC = (70.0f + 4.0f * static_cast<float>(rankSize)) * 1e-6f;
+        float currentC = 0.0f;
+        for (const auto& p : params) {
+            currentC += p.C;
+        }
+        float cExtra = (targetC - currentC) / static_cast<float>(params.size());
+        for (auto& p : params) {
+            p.C += cExtra;
         }
     }
     return params;
