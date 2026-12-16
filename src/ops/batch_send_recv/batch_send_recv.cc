@@ -43,6 +43,12 @@ HcclResult HcclBatchSendRecv(HcclSendRecvItem* sendRecvInfo, uint32_t itemNum, H
     for (u32 i = 0; i < itemNum; i++) {
         CHK_RET(CheckCount(sendRecvInfo[i].count));
         CHK_RET(CheckDataType(sendRecvInfo[i].dataType, false));
+        if (sendRecvInfo[i].count > 0 && sendRecvInfo[i].buf == nullptr) {
+            HCCL_ERROR(
+                "[Check][BatchSendRecv]errNo[0x%016llx]item[%u]buf is nullptr, count[%llu], remoteRank[%u]",
+                HCCL_ERROR_CODE(HCCL_E_PTR), i, sendRecvInfo[i].count, sendRecvInfo[i].remoteRank);
+            return HCCL_E_PTR;
+        }
     }
     u32 rankSize = INVALID_VALUE_RANKSIZE;
     CHK_RET(HcclGetRankSize(comm, &rankSize));

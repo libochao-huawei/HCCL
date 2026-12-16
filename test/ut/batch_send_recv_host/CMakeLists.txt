@@ -8,20 +8,7 @@
 # See LICENSE in the root of the software repository for the full text of the License.
 # -----------------------------------------------------------------------------------------------------------
 
-# batch_send_recv_host: BSR AIV 的 host 侧 CPU 级覆盖，被测对象是生产的模板与 executor 源文件本身。
-# 覆盖 tag 只由轮次决定（值域与其它 AIV 算子隔离、越界回绕后仍留在本值域）、收发两侧对同一 pair 切出
-# 一致的 (peer, sliceIdx, byteCount)、对端分桶与 recv 落自己桶、自收发的目的地址来自配对 recv 项、
-# 零任务 rank 不下发/不推进轮次、CalcRes 只为本次真正通信的对端建链，以及算法注册的 rank/拓扑准入门槛。
-#
-# stub/ 只补 CANN 基础类型（hccl_types.h、acl/acl_rt.h）与若干 host 侧基类，hccl_aiv_utils.h 等仍走
-# 生产头，好让 ExtraArgsBsr 的 sizeof/offset 断言在 UT 里真跑一遍。
-#
-# 被测 .cc 若新增了生产头的直接 include，记得在 stub/ 里补同名桩，或把该头所在目录加进下面的
-# include 列表：本目标的 include 路径是白名单（含 stub 优先级最高），src/CMakeLists.txt 的
-# INCLUDE_LIST 对它不生效，生产侧能编过不代表这里能编过。
-#
-# 注意：executor 是模板类且成员定义在 .cc 里，由测试文件直接 #include 引入；不要把
-# ins_v2_aiv_batch_send_recv_sole_executor.cc 加进源列表，否则符号重复定义。
+
 add_executable(batch_send_recv_host_test
     batch_send_recv_host_test.cc
     ${PROJECT_SOURCE_DIR}/src/ops/batch_send_recv/algorithm/template/aiv/aiv_temp_batch_send_recv_mesh_1D.cc
@@ -35,3 +22,98 @@ target_include_directories(batch_send_recv_host_test PRIVATE
 )
 target_link_libraries(batch_send_recv_host_test PRIVATE $<BUILD_INTERFACE:intf_llt_pub> GTest::gtest_main)
 run_llt_test(TARGET batch_send_recv_host_test TASK_NUM 1)
+
+# 入口用例：直接编译生产 batch_send_recv.cc，桩掉流程判定与后续步骤，
+# 用 --gc-sections 裁掉未触达的函数；CANN 版本头或 ascend_hal 缺失时跳过本用例
+set(_bsr_entry_cann_root "${ASCEND_CANN_PACKAGE_PATH}")
+if(IS_DIRECTORY "${_bsr_entry_cann_root}/${CMAKE_SYSTEM_PROCESSOR}-linux")
+    set(_bsr_entry_cann_root "${_bsr_entry_cann_root}/${CMAKE_SYSTEM_PROCESSOR}-linux")
+endif()
+set(_bsr_entry_version_header "${_bsr_entry_cann_root}/include/version/cann_version.h")
+if(NOT EXISTS "${_bsr_entry_version_header}")
+    message(STATUS "[UT] batch_send_recv_entry skipped: ${_bsr_entry_version_header} not found.")
+    return()
+endif()
+file(STRINGS "${_bsr_entry_version_header}" _bsr_entry_version_line
+    REGEX "^#define[ \t]+CANN_VERSION_NUM[ \t]+")
+if(NOT _bsr_entry_version_line)
+    message(STATUS "[UT] batch_send_recv_entry skipped: CANN_VERSION_NUM not found.")
+    return()
+endif()
+string(REGEX REPLACE "^#define[ \t]+CANN_VERSION_NUM[ \t]+(.+)$" "\\1"
+    _bsr_entry_version_expr "${_bsr_entry_version_line}")
+if(NOT _bsr_entry_version_expr MATCHES "^[0-9() \t+*/-]+$")
+    message(STATUS "[UT] batch_send_recv_entry skipped: unrecognized CANN_VERSION_NUM expression.")
+    return()
+endif()
+math(EXPR _bsr_entry_cann_version_num "${_bsr_entry_version_expr}" OUTPUT_FORMAT DECIMAL)
+
+# 生产头分散在 src/common 与 src/ops 各层，按实际位置补 include 路径
+file(GLOB_RECURSE BSR_ENTRY_HEADERS CONFIGURE_DEPENDS
+    "${PROJECT_SOURCE_DIR}/src/common/*.h" "${PROJECT_SOURCE_DIR}/src/common/*.hpp"
+    "${PROJECT_SOURCE_DIR}/src/ops/*.h" "${PROJECT_SOURCE_DIR}/src/ops/*.hpp")
+set(BSR_ENTRY_INCLUDE_DIRS
+    "${PROJECT_SOURCE_DIR}/include"
+    "${PROJECT_SOURCE_DIR}/src/common"
+    "${PROJECT_SOURCE_DIR}/src/common/hcomm_dlsym"
+    "${PROJECT_SOURCE_DIR}/src/common/hcomm_dlsym/ccu"
+    "${PROJECT_SOURCE_DIR}/src/ops/op_common/inc")
+foreach(header IN LISTS BSR_ENTRY_HEADERS)
+    get_filename_component(header_dir "${header}" DIRECTORY)
+    list(APPEND BSR_ENTRY_INCLUDE_DIRS "${header_dir}")
+endforeach()
+list(REMOVE_DUPLICATES BSR_ENTRY_INCLUDE_DIRS)
+
+set(_bsr_entry_cann_include_dirs
+    "${_bsr_entry_cann_root}/include" "${_bsr_entry_cann_root}/include/hccl"
+    "${_bsr_entry_cann_root}/include/hcomm" "${_bsr_entry_cann_root}/include/hcomm/ccu"
+    "${_bsr_entry_cann_root}/include/acl" "${_bsr_entry_cann_root}/include/acl/error_codes"
+    "${_bsr_entry_cann_root}/include/mmpa" "${_bsr_entry_cann_root}/include/mmpa/sub_inc"
+    "${_bsr_entry_cann_root}/pkg_inc" "${_bsr_entry_cann_root}/pkg_inc/base"
+    "${_bsr_entry_cann_root}/pkg_inc/hccl" "${_bsr_entry_cann_root}/pkg_inc/hcomm"
+    "${_bsr_entry_cann_root}/pkg_inc/hcomm/ccu" "${_bsr_entry_cann_root}/pkg_inc/runtime"
+    "${_bsr_entry_cann_root}/pkg_inc/runtime/runtime" "${_bsr_entry_cann_root}/pkg_inc/runtime/runtime/rts"
+    "${_bsr_entry_cann_root}/pkg_inc/aicpu" "${_bsr_entry_cann_root}/pkg_inc/aicpu/common"
+    "${_bsr_entry_cann_root}/pkg_inc/toolchain" "${_bsr_entry_cann_root}/pkg_inc/profiling")
+
+# 日志宏依赖 libascend_hal，未命中时跳过本用例
+find_library(ASCEND_HAL_LIBRARY ascend_hal HINTS
+    "${_bsr_entry_cann_root}/devlib"
+    "${_bsr_entry_cann_root}/devlib/linux/${CMAKE_SYSTEM_PROCESSOR}"
+    "${_bsr_entry_cann_root}/devlib/${CMAKE_SYSTEM_PROCESSOR}"
+    "${_bsr_entry_cann_root}/lib64"
+    "${ASCEND_CANN_PACKAGE_PATH}/devlib")
+if(NOT ASCEND_HAL_LIBRARY)
+    message(STATUS "[UT] batch_send_recv_entry skipped: ascend_hal not found.")
+    return()
+endif()
+get_filename_component(ASCEND_HAL_DIR "${ASCEND_HAL_LIBRARY}" DIRECTORY)
+
+add_executable(batch_send_recv_entry_test
+    batch_send_recv_entry_test.cc
+    ${PROJECT_SOURCE_DIR}/src/ops/batch_send_recv/batch_send_recv.cc
+    ${CMAKE_CURRENT_SOURCE_DIR}/../common/topo_match/stub/log_stub.cc
+)
+target_compile_features(batch_send_recv_entry_test PRIVATE cxx_std_17)
+# 编译宏与仓内其它直编生产源码的 UT 目标保持一致
+target_compile_definitions(batch_send_recv_entry_test PRIVATE
+    HOST_COMPILE ORION_MODE OPEN_BUILD_PROJECT CANN_VERSION_NUM=${_bsr_entry_cann_version_num})
+# 按函数裁剪入口中未被触达的算法选择/下发路径
+target_compile_options(batch_send_recv_entry_test PRIVATE
+    -O0 -g -ffunction-sections -fdata-sections -fno-inline -U_FORTIFY_SOURCE)
+target_link_options(batch_send_recv_entry_test PRIVATE -Wl,--gc-sections)
+target_include_directories(batch_send_recv_entry_test PRIVATE ${BSR_ENTRY_INCLUDE_DIRS})
+target_include_directories(batch_send_recv_entry_test SYSTEM PRIVATE ${_bsr_entry_cann_include_dirs})
+target_link_directories(batch_send_recv_entry_test PRIVATE
+    "${_bsr_entry_cann_root}/lib64"
+    "${_bsr_entry_cann_root}/devlib"
+    "${_bsr_entry_cann_root}/devlib/${CMAKE_SYSTEM_PROCESSOR}"
+    "${ASCEND_HAL_DIR}")
+set_target_properties(batch_send_recv_entry_test PROPERTIES
+    BUILD_RPATH "${_bsr_entry_cann_root}/lib64;${_bsr_entry_cann_root}/devlib;${ASCEND_HAL_DIR}")
+target_link_libraries(batch_send_recv_entry_test PRIVATE
+    $<BUILD_INTERFACE:intf_llt_pub>
+    GTest::gtest_main
+    -lpthread
+    hcomm acl_rt c_sec unified_dlog runtime mmpa error_manager "${ASCEND_HAL_LIBRARY}")
+run_llt_test(TARGET batch_send_recv_entry_test TASK_NUM 1)
