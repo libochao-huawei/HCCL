@@ -96,6 +96,7 @@ const std::unordered_map<std::string, HcclDevType> HCCL_SOC_VER_CONVERT{
     {"Ascend910_9363", HcclDevType::DEV_TYPE_910_93},
     {"Ascend950PR_958b", HcclDevType::DEV_TYPE_950},
     {"Ascend350_355e", HcclDevType::DEV_TYPE_950},
+    {"Ascend350_354f", HcclDevType::DEV_TYPE_950},
     {"nosoc", HcclDevType::DEV_TYPE_NOSOC}};
 
 #define hccl_weak_alias(name, aliasname) _hccl_weak_alias(name, aliasname)
