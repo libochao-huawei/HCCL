@@ -5569,13 +5569,13 @@ HcclResult SetExecTimeout(OpParam& param)
         HCCL_INFO("[OpCommon] Exec timeout is not set, use default value: %u seconds", CUSTOM_TIMEOUT);
     } else {
         // 验证转换后的值是否合理
-        if (execTimeoutValue < 0 || execTimeoutValue > UINT32_MAX) {
+        if (execTimeoutValue < 0 || execTimeoutValue > INT32_MAX) {
             HCCL_WARNING(
                 "[OpCommon] Exec timeout value %.2f s out of range, use default: %u seconds", execTimeoutValue,
                 CUSTOM_TIMEOUT);
             param.opConfig.execTimeout = CUSTOM_TIMEOUT;
         } else {
-            param.opConfig.execTimeout = static_cast<uint32_t>(execTimeoutValue);
+            param.opConfig.execTimeout = static_cast<uint32_t>(std::ceil(execTimeoutValue));
             if (param.opConfig.execTimeout == 0) {
                 HCCL_INFO("[OpCommon] Exec timeout is disabled (never timeout).");
             } else {

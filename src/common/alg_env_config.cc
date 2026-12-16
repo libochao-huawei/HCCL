@@ -15,6 +15,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <cctype>
+#include <cmath>
 #include <cstdlib>
 #include <string>
 #include <array>
@@ -87,7 +88,8 @@ HcclResult ParseExecTimeout()
     u32 timeoutSize = 2;
     if (!IsValidNumberFormat(execTimeOutEnv, timeoutSize)) {
         HCCL_WARNING(
-            "[ParseExecTimeout] HCCL_EXEC_TIMEOUT[%s] format is invalid, use default.", execTimeOutEnv.c_str());
+            "[ParseExecTimeout] HCCL_EXEC_TIMEOUT[%s] format is invalid, initialization will fail.",
+            execTimeOutEnv.c_str());
         g_algEnvConfig.execTimeOutSet = false;
         g_algEnvConfig.execTimeout = 0;
         return HCCL_E_PARA;
@@ -95,23 +97,27 @@ HcclResult ParseExecTimeout()
 
     double execTimeOut = 0;
     if (SalStrToDouble(execTimeOutEnv, execTimeOut) != HCCL_SUCCESS) {
-        HCCL_WARNING("[ParseExecTimeout] HCCL_EXEC_TIMEOUT[%s] parse failed, use default.", execTimeOutEnv.c_str());
+        HCCL_WARNING(
+            "[ParseExecTimeout] HCCL_EXEC_TIMEOUT[%s] parse failed, initialization will fail.", execTimeOutEnv.c_str());
         g_algEnvConfig.execTimeOutSet = false;
         g_algEnvConfig.execTimeout = 0;
         return HCCL_E_PARA;
     }
 
-    if (execTimeOut > static_cast<double>(UINT32_MAX)) {
+    if (execTimeOut > static_cast<double>(INT32_MAX)) {
         g_algEnvConfig.execTimeOutSet = false;
         g_algEnvConfig.execTimeout = 0;
         HCCL_WARNING(
-            "[ParseExecTimeout] HCCL_EXEC_TIMEOUT[%s] is too large, max is %u, use default.", execTimeOutEnv.c_str(),
-            UINT32_MAX);
+            "[ParseExecTimeout] HCCL_EXEC_TIMEOUT[%s] is too large, max is %d, initialization will fail.",
+            execTimeOutEnv.c_str(), INT32_MAX);
         return HCCL_E_PARA;
     }
     g_algEnvConfig.execTimeOutSet = true;
     g_algEnvConfig.execTimeout = execTimeOut;
-    HCCL_INFO("HCCL_EXEC_TIMEOUT set by environment to [%s] s", execTimeOutEnv.c_str());
+
+    HCCL_RUN_INFO(
+        "[HCCL_ENV] HCCL_EXEC_TIMEOUT set by environment: original[%s]s, execTimeout[%u]s, aivTimeout[%.2f]s.",
+        execTimeOutEnv.c_str(), static_cast<u32>(std::ceil(execTimeOut)), execTimeOut);
     return HCCL_SUCCESS;
 }
 
@@ -333,7 +339,7 @@ HcclResult InitEnvConfig()
         ret != HCCL_SUCCESS, "EI0001", std::vector<std::string>({"value", "env", "expect"}),
         std::vector<std::string>(
             {GetEnv("HCCL_EXEC_TIMEOUT"), "HCCL_EXEC_TIMEOUT",
-             "a non-negative number of seconds with up to 2 decimals"}));
+             "a non-negative number of seconds with up to 2 decimals, not greater than 2147483647"}));
     CHK_PRT_RET(
         ret != HCCL_SUCCESS,
         HCCL_ERROR(

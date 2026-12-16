@@ -24,6 +24,8 @@ add_subdirectory(common/executor)
 add_subdirectory(broadcast_sequence_executor)
 add_subdirectory(common/channel_process_link)
 add_subdirectory(common/ccu_resource_expansion)
+# exec_timeout: op_common.cc SetExecTimeout 对 HCCL_EXEC_TIMEOUT 小数秒的向上取整。
+add_subdirectory(common/exec_timeout)
 # white_box_guards: 序列化反序列化边界校验、图模式资源计算零值守卫的防御性 UT。
 add_subdirectory(common/white_box_guards)
 # sym_mem_gate: 对称内存公共层门禁矩阵（opType/算法白名单/类型门禁/input侧探测策略/探测失败回退）
