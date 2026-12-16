@@ -897,6 +897,10 @@ REGISTER_ALG_ATTRS(
             return !topo->level0PcieMix;
         }
         return topo->topoLevelNums == TOPO_LEVEL_NUM_3 && topo->level0Symmetric && !IsOnlyThirdAxisTopo(topo);
+    };
+    topo.topoCustomCheck = [](const TopoInfoWithNetLayerDetails* topo) -> bool {
+        // 标准机型下流水算法 cost 与实测均不如三级串行，禁止参与自动选路；
+        return topo->level0Topo != Level0Shape::MESH_1D;
     });
 
 REGISTER_EXEC_V2_MULTI(
