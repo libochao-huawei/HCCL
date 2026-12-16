@@ -114,9 +114,14 @@ constexpr u32 TOPO_LEVEL_NUM_2 = 2;
 constexpr u32 TOPO_LEVEL_NUM_3 = 3;
 constexpr u32 MIN_SUBGROUP_NUM = 2; // Concurrent匹配器每层所需的最少子组数(intra+inter)
 
-// 按序下发需要
-constexpr u32 ORDER_UNFOLD_THREAD_NOTIFY_IDX = 0;
-constexpr u32 ORDER_UNFOLD_THREAD_NOTIFY_NUM = 1;
+// 展开流的notify数量
+constexpr u32 UNFOLD_THREAD_NOTIFY_NUM = HCCL_UNFOLD_THREAD_NOTIFY_NUM;
+// GE专用展开流的notify数量
+constexpr u32 ORDER_UNFOLD_THREAD_NOTIFY_NUM_GE = 1;
+// 展开流notify索引按启动模式区分
+constexpr u32 ORDER_UNFOLD_THREAD_NOTIFY_IDX_OPBASE = 0;
+constexpr u32 ORDER_UNFOLD_THREAD_NOTIFY_IDX_ACLGRAPH = 3;
+constexpr u32 ORDER_UNFOLD_THREAD_NOTIFY_IDX_GE = 0;
 constexpr u32 HOST_ORDER_THREAD_NOTIFY_IDX = 0;
 constexpr u32 HOST_ORDER_THREAD_NOTIFY_NUM = 1;
 constexpr u32 DEVICE_ORDER_THREAD_NOTIFY_NUM = 0;

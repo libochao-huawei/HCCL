@@ -45,6 +45,10 @@ extern uint32_t g_callSeq;
 extern uint32_t g_addSeq;               // 首次入图的序号
 extern uint32_t g_firstNotifyRecordSeq; // 首次 notify record 的序号
 extern uint32_t g_lastNotifyWaitSeq;    // 最近一次 notify wait 的序号
+// notify索引旋钮：握手未执行时保持 INVALID_NOTIFY_IDX（初值见 hcomm_stub.cc）
+extern uint32_t g_lastNotifyRecordIdx;      // 最近一次 notify record 的索引
+extern uint32_t g_lastNotifyWaitIdx;        // 最近一次 notify wait 的索引
+extern uint32_t g_geUnfoldAcquireNotifyNum; // GE专用展开线程最近一次申请的notify数量
 
 void Reset();
 } // namespace OrderLaunchUtStub

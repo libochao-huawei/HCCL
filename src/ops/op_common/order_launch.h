@@ -39,7 +39,7 @@ public:
     OrderLaunch& operator=(const OrderLaunch&) = delete;
 
     HcclResult HcclOrderLaunchPrepare(HcclComm comm, const OpParam& param, ThreadHandle& unfoldThread);
-    HcclResult HcclOrderLaunchToOrderStream(HcclComm comm, OpParam& param, ThreadHandle unfoldThread, u32 notifyIdx);
+    HcclResult HcclOrderLaunchToOrderStream(HcclComm comm, OpParam& param, ThreadHandle unfoldThread);
     HcclResult HcclOrderLaunchToKernelStream(HcclComm comm, u32 notifyIdx);
 
 private:

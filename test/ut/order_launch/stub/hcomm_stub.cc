@@ -16,6 +16,9 @@
 #include "rt_external.h"
 
 namespace OrderLaunchUtStub {
+// notify索引旋钮初值，握手未执行时保持不变
+constexpr uint32_t INVALID_NOTIFY_IDX = 0xFFFFFFFF;
+
 std::vector<AddToModelCall> g_addCalls;
 int32_t g_notifyWaitCalls = 0;
 int32_t g_notifyRecordCalls = 0;
@@ -38,6 +41,9 @@ uint32_t g_callSeq = 0;
 uint32_t g_addSeq = 0;
 uint32_t g_firstNotifyRecordSeq = 0;
 uint32_t g_lastNotifyWaitSeq = 0;
+uint32_t g_lastNotifyRecordIdx = INVALID_NOTIFY_IDX;
+uint32_t g_lastNotifyWaitIdx = INVALID_NOTIFY_IDX;
+uint32_t g_geUnfoldAcquireNotifyNum = 0;
 
 void Reset()
 {
@@ -63,6 +69,9 @@ void Reset()
     g_addSeq = 0;
     g_firstNotifyRecordSeq = 0;
     g_lastNotifyWaitSeq = 0;
+    g_lastNotifyRecordIdx = INVALID_NOTIFY_IDX;
+    g_lastNotifyWaitIdx = INVALID_NOTIFY_IDX;
+    g_geUnfoldAcquireNotifyNum = 0;
 }
 } // namespace OrderLaunchUtStub
 
@@ -84,7 +93,9 @@ HcclResult HcclDedicatedThreadAcquire(
     HcclComm comm, HcclDedicatedThreadType useType, uint32_t notifyNumPerThread, ThreadHandle* thread)
 {
     (void)comm;
-    (void)notifyNumPerThread;
+    if (useType == HCCL_DED_THREAD_TYPE_AICPU_LAUNCH_GE) {
+        g_geUnfoldAcquireNotifyNum = notifyNumPerThread;
+    }
     if (thread != nullptr) {
         // DEVICE 类句柄独立旋钮
         *thread = (useType == HCCL_DED_THREAD_TYPE_AICPU_ORDER_LAUNCH_DEVICE) ? g_deviceAcqThread : g_acqThread;
@@ -118,7 +129,7 @@ int32_t HcommThreadNotifyRecordOnThread(ThreadHandle thread, ThreadHandle dstThr
 {
     (void)thread;
     (void)dstThread;
-    (void)dstNotifyIdx;
+    g_lastNotifyRecordIdx = dstNotifyIdx;
     ++g_notifyRecordCalls;
     uint32_t seq = ++g_callSeq;
     if (g_firstNotifyRecordSeq == 0) {
@@ -130,8 +141,8 @@ int32_t HcommThreadNotifyRecordOnThread(ThreadHandle thread, ThreadHandle dstThr
 int32_t HcommThreadNotifyWaitOnThread(ThreadHandle thread, uint32_t notifyIdx, uint32_t timeOut)
 {
     (void)thread;
-    (void)notifyIdx;
     (void)timeOut;
+    g_lastNotifyWaitIdx = notifyIdx;
     ++g_notifyWaitCalls;
     g_lastNotifyWaitSeq = ++g_callSeq;
     return g_notifyWaitRet;

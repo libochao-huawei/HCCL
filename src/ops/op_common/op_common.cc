@@ -1840,7 +1840,7 @@ HcclResult HcclAicpuKernelEntranceLaunch(
         HCCL_INFO("[HcclAicpuKernelEntranceLaunch] P2P add Order Launch");
         OrderLaunch orderLaunch;
         CHK_RET(orderLaunch.HcclOrderLaunchPrepare(comm, param, unfoldThread));
-        CHK_RET(orderLaunch.HcclOrderLaunchToOrderStream(comm, param, unfoldThread, ORDER_UNFOLD_THREAD_NOTIFY_IDX));
+        CHK_RET(orderLaunch.HcclOrderLaunchToOrderStream(comm, param, unfoldThread));
 
         // Prepare可能在GE模式下覆盖unfoldThread，须在Prepare之后解析P2P展开流，保证P2P任务流与保序流一致
         aclrtStream p2pUnfoldStream;
@@ -1864,7 +1864,7 @@ HcclResult HcclAicpuKernelEntranceLaunch(
     // OrderLaunch第一阶段
     OrderLaunch orderLaunch;
     CHK_RET(orderLaunch.HcclOrderLaunchPrepare(comm, param, unfoldThread));
-    CHK_RET(orderLaunch.HcclOrderLaunchToOrderStream(comm, param, unfoldThread, ORDER_UNFOLD_THREAD_NOTIFY_IDX));
+    CHK_RET(orderLaunch.HcclOrderLaunchToOrderStream(comm, param, unfoldThread));
 
     // AicpuKernel report
     uint64_t beginTime = HcommGetProfilingSysCycleTime();
@@ -2594,7 +2594,7 @@ static HcclResult HcclGetThreadWithConfig(
     }
     CHK_RET(HcclThreadAcquireWithConfig(
         comm, COMM_ENGINE_AICPU, threadNum, THREAD_TYPE_TS, threadConfigs.data(), threads.data()));
-    // 申请展开流对应的Thread，展开流需要一个Notify用于 AICPU按序下发
+    // 申请展开流对应的Thread，展开流notify数量见UNFOLD_THREAD_NOTIFY_NUM
     if (!unfoldReady) {
         // hcomm>=9.3.0 且导出 HcclDedicatedThreadAcquire
         // 时，展开线程改走专用线程接口（按useType在通信域内缓存复用）
@@ -2602,11 +2602,11 @@ static HcclResult HcclGetThreadWithConfig(
         CHK_RET(GetHcommVersion(&hcommVersion));
         if (hcommVersion >= CANN_VERSION(9, 3, 0) && HcommIsSupportHcclDedicatedThreadAcquire()) {
             CHK_RET(HcclDedicatedThreadAcquire(
-                comm, HCCL_DED_THREAD_TYPE_AICPU_LAUNCH, ORDER_UNFOLD_THREAD_NOTIFY_NUM, &resCtxHost->unfoldThread));
+                comm, HCCL_DED_THREAD_TYPE_AICPU_LAUNCH, UNFOLD_THREAD_NOTIFY_NUM, &resCtxHost->unfoldThread));
         } else {
             ThreadConfig unfoldThreadConfig;
             CHK_RET(static_cast<HcclResult>(ThreadConfigInit(&unfoldThreadConfig, 1)));
-            unfoldThreadConfig.notifyNumPerThread = ORDER_UNFOLD_THREAD_NOTIFY_NUM;
+            unfoldThreadConfig.notifyNumPerThread = UNFOLD_THREAD_NOTIFY_NUM;
             CHK_RET(HcclThreadAcquireWithConfig(
                 comm, COMM_ENGINE_CPU, 1, THREAD_TYPE_TS, &unfoldThreadConfig, &resCtxHost->unfoldThread));
         }
@@ -2646,18 +2646,17 @@ static HcclResult HcclGetAicpuThread(
         HCCL_DEBUG("[HcclGetThread] require maxNotifyNum[%u] for all AICPU threads.", maxNotifyNum);
         CHK_RET(HcclThreadAcquire(comm, COMM_ENGINE_AICPU_TS, threadNum, maxNotifyNum + 1, threads.data()));
         if (!unfoldReady) {
-            // 展开流需要一个Notify用于 AICPU按序下发
+            // 展开流notify数量见UNFOLD_THREAD_NOTIFY_NUM
             // hcomm>=9.3.0 且导出 HcclDedicatedThreadAcquire
             // 时，展开线程改走专用线程接口（按useType在通信域内缓存复用）
             int32_t hcommVersion = 0;
             CHK_RET(GetHcommVersion(&hcommVersion));
             if (hcommVersion >= CANN_VERSION(9, 3, 0) && HcommIsSupportHcclDedicatedThreadAcquire()) {
                 CHK_RET(HcclDedicatedThreadAcquire(
-                    comm, HCCL_DED_THREAD_TYPE_AICPU_LAUNCH, ORDER_UNFOLD_THREAD_NOTIFY_NUM,
-                    &resCtxHost->unfoldThread));
+                    comm, HCCL_DED_THREAD_TYPE_AICPU_LAUNCH, UNFOLD_THREAD_NOTIFY_NUM, &resCtxHost->unfoldThread));
             } else {
                 CHK_RET(HcclThreadAcquire(
-                    comm, COMM_ENGINE_CPU_TS, 1, ORDER_UNFOLD_THREAD_NOTIFY_NUM, &resCtxHost->unfoldThread));
+                    comm, COMM_ENGINE_CPU_TS, 1, UNFOLD_THREAD_NOTIFY_NUM, &resCtxHost->unfoldThread));
             }
         }
         CHK_RET(SaveMainThreadInfo(comm, param, threads[0], maxNotifyNum + 1));
@@ -2724,7 +2723,7 @@ HcclResult GeGetThread(
                     HCCL_E_INTERNAL);
                 if (reserveUnfoldThread) {
                     // 预留的第0条给按需展开流，按其已知notify需求预填
-                    threadConfigs[0].notifyNumPerThread = ORDER_UNFOLD_THREAD_NOTIFY_NUM;
+                    threadConfigs[0].notifyNumPerThread = UNFOLD_THREAD_NOTIFY_NUM;
                 }
                 for (u32 i = 0; i < threadNum; i++) {
                     threadConfigs[slaveOffset + i].notifyNumPerThread = resRequest.notifyNumPerThread[i];

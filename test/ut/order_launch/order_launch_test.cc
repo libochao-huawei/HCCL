@@ -69,9 +69,7 @@ TEST_F(OrderLaunchUtTest, aclgraph_add_host_order_stream_to_model)
     OpParam param = MakeParam(true, OpMode::OPBASE);
     HcclComm comm = MakeComm();
     ASSERT_EQ(orderLaunch.HcclOrderLaunchPrepare(comm, param, unfoldThread), HCCL_SUCCESS);
-    EXPECT_EQ(
-        orderLaunch.HcclOrderLaunchToOrderStream(comm, param, unfoldThread, ORDER_UNFOLD_THREAD_NOTIFY_IDX),
-        HCCL_SUCCESS);
+    EXPECT_EQ(orderLaunch.HcclOrderLaunchToOrderStream(comm, param, unfoldThread), HCCL_SUCCESS);
     ASSERT_EQ(OrderLaunchUtStub::g_addCalls.size(), 1u);
     EXPECT_EQ(OrderLaunchUtStub::g_addCalls[0].stream, OrderLaunchUtStub::g_threadResStream);
     EXPECT_EQ(OrderLaunchUtStub::g_addCalls[0].model, OrderLaunchUtStub::g_rtModel);
@@ -86,9 +84,7 @@ TEST_F(OrderLaunchUtTest, aclgraph_capture_none_skip_add)
     ThreadHandle unfoldThread = UT_UNFOLD_THREAD;
     OpParam param = MakeParam(true, OpMode::OPBASE);
     ASSERT_EQ(orderLaunch.HcclOrderLaunchPrepare(MakeComm(), param, unfoldThread), HCCL_SUCCESS);
-    EXPECT_EQ(
-        orderLaunch.HcclOrderLaunchToOrderStream(MakeComm(), param, unfoldThread, ORDER_UNFOLD_THREAD_NOTIFY_IDX),
-        HCCL_SUCCESS);
+    EXPECT_EQ(orderLaunch.HcclOrderLaunchToOrderStream(MakeComm(), param, unfoldThread), HCCL_SUCCESS);
     EXPECT_TRUE(OrderLaunchUtStub::g_addCalls.empty());
     // 降级契约：仅跳过入图，握手照常
     EXPECT_EQ(OrderLaunchUtStub::g_notifyRecordCalls, 1);
@@ -103,9 +99,7 @@ TEST_F(OrderLaunchUtTest, aclgraph_capture_feature_not_support_degrade)
     ThreadHandle unfoldThread = UT_UNFOLD_THREAD;
     OpParam param = MakeParam(true, OpMode::OPBASE);
     ASSERT_EQ(orderLaunch.HcclOrderLaunchPrepare(MakeComm(), param, unfoldThread), HCCL_SUCCESS);
-    EXPECT_EQ(
-        orderLaunch.HcclOrderLaunchToOrderStream(MakeComm(), param, unfoldThread, ORDER_UNFOLD_THREAD_NOTIFY_IDX),
-        HCCL_SUCCESS);
+    EXPECT_EQ(orderLaunch.HcclOrderLaunchToOrderStream(MakeComm(), param, unfoldThread), HCCL_SUCCESS);
     EXPECT_TRUE(OrderLaunchUtStub::g_addCalls.empty());
     // 降级契约：仅跳过入图，握手照常
     EXPECT_EQ(OrderLaunchUtStub::g_notifyRecordCalls, 1);
@@ -120,9 +114,7 @@ TEST_F(OrderLaunchUtTest, aclgraph_capture_getinfo_error)
     ThreadHandle unfoldThread = UT_UNFOLD_THREAD;
     OpParam param = MakeParam(true, OpMode::OPBASE);
     ASSERT_EQ(orderLaunch.HcclOrderLaunchPrepare(MakeComm(), param, unfoldThread), HCCL_SUCCESS);
-    EXPECT_EQ(
-        orderLaunch.HcclOrderLaunchToOrderStream(MakeComm(), param, unfoldThread, ORDER_UNFOLD_THREAD_NOTIFY_IDX),
-        HCCL_E_RUNTIME);
+    EXPECT_EQ(orderLaunch.HcclOrderLaunchToOrderStream(MakeComm(), param, unfoldThread), HCCL_E_RUNTIME);
     EXPECT_TRUE(OrderLaunchUtStub::g_addCalls.empty());
     EXPECT_EQ(OrderLaunchUtStub::g_notifyRecordCalls, 0);
     EXPECT_EQ(OrderLaunchUtStub::g_notifyWaitCalls, 0);
@@ -136,9 +128,7 @@ TEST_F(OrderLaunchUtTest, aclgraph_host_order_stream_null)
     ThreadHandle unfoldThread = UT_UNFOLD_THREAD;
     OpParam param = MakeParam(true, OpMode::OPBASE);
     ASSERT_EQ(orderLaunch.HcclOrderLaunchPrepare(MakeComm(), param, unfoldThread), HCCL_SUCCESS);
-    EXPECT_EQ(
-        orderLaunch.HcclOrderLaunchToOrderStream(MakeComm(), param, unfoldThread, ORDER_UNFOLD_THREAD_NOTIFY_IDX),
-        HCCL_E_RUNTIME);
+    EXPECT_EQ(orderLaunch.HcclOrderLaunchToOrderStream(MakeComm(), param, unfoldThread), HCCL_E_RUNTIME);
     EXPECT_TRUE(OrderLaunchUtStub::g_addCalls.empty());
     EXPECT_EQ(OrderLaunchUtStub::g_notifyRecordCalls, 0);
     EXPECT_EQ(OrderLaunchUtStub::g_notifyWaitCalls, 0);
@@ -152,9 +142,7 @@ TEST_F(OrderLaunchUtTest, aclgraph_add_to_model_fail)
     ThreadHandle unfoldThread = UT_UNFOLD_THREAD;
     OpParam param = MakeParam(true, OpMode::OPBASE);
     ASSERT_EQ(orderLaunch.HcclOrderLaunchPrepare(MakeComm(), param, unfoldThread), HCCL_SUCCESS);
-    EXPECT_EQ(
-        orderLaunch.HcclOrderLaunchToOrderStream(MakeComm(), param, unfoldThread, ORDER_UNFOLD_THREAD_NOTIFY_IDX),
-        HCCL_E_RUNTIME);
+    EXPECT_EQ(orderLaunch.HcclOrderLaunchToOrderStream(MakeComm(), param, unfoldThread), HCCL_E_RUNTIME);
     EXPECT_EQ(OrderLaunchUtStub::g_addCalls.size(), 1u); // 入图被尝试恰一次后失败
     EXPECT_EQ(OrderLaunchUtStub::g_notifyRecordCalls, 0);
     EXPECT_EQ(OrderLaunchUtStub::g_notifyWaitCalls, 0);
@@ -168,9 +156,7 @@ TEST_F(OrderLaunchUtTest, aclgraph_export_fail_returns_error)
     ThreadHandle unfoldThread = UT_UNFOLD_THREAD;
     OpParam param = MakeParam(true, OpMode::OPBASE);
     ASSERT_EQ(orderLaunch.HcclOrderLaunchPrepare(MakeComm(), param, unfoldThread), HCCL_SUCCESS);
-    EXPECT_EQ(
-        orderLaunch.HcclOrderLaunchToOrderStream(MakeComm(), param, unfoldThread, ORDER_UNFOLD_THREAD_NOTIFY_IDX),
-        HCCL_E_INTERNAL);
+    EXPECT_EQ(orderLaunch.HcclOrderLaunchToOrderStream(MakeComm(), param, unfoldThread), HCCL_E_INTERNAL);
     EXPECT_TRUE(OrderLaunchUtStub::g_addCalls.empty());
     EXPECT_EQ(OrderLaunchUtStub::g_notifyRecordCalls, 0);
     EXPECT_EQ(OrderLaunchUtStub::g_notifyWaitCalls, 0);
@@ -184,9 +170,7 @@ TEST_F(OrderLaunchUtTest, aclgraph_notify_record_fail_returns_error)
     ThreadHandle unfoldThread = UT_UNFOLD_THREAD;
     OpParam param = MakeParam(true, OpMode::OPBASE);
     ASSERT_EQ(orderLaunch.HcclOrderLaunchPrepare(MakeComm(), param, unfoldThread), HCCL_SUCCESS);
-    EXPECT_EQ(
-        orderLaunch.HcclOrderLaunchToOrderStream(MakeComm(), param, unfoldThread, ORDER_UNFOLD_THREAD_NOTIFY_IDX),
-        HCCL_E_INTERNAL);
+    EXPECT_EQ(orderLaunch.HcclOrderLaunchToOrderStream(MakeComm(), param, unfoldThread), HCCL_E_INTERNAL);
     EXPECT_EQ(OrderLaunchUtStub::g_addCalls.size(), 1u); // 入图先于 record
     EXPECT_EQ(OrderLaunchUtStub::g_notifyRecordCalls, 1);
     EXPECT_EQ(OrderLaunchUtStub::g_notifyWaitCalls, 0);
@@ -200,15 +184,13 @@ TEST_F(OrderLaunchUtTest, aclgraph_acq_host_fail_returns_error)
     ThreadHandle unfoldThread = UT_UNFOLD_THREAD;
     OpParam param = MakeParam(true, OpMode::OPBASE);
     ASSERT_EQ(orderLaunch.HcclOrderLaunchPrepare(MakeComm(), param, unfoldThread), HCCL_SUCCESS);
-    EXPECT_EQ(
-        orderLaunch.HcclOrderLaunchToOrderStream(MakeComm(), param, unfoldThread, ORDER_UNFOLD_THREAD_NOTIFY_IDX),
-        HCCL_E_INTERNAL);
+    EXPECT_EQ(orderLaunch.HcclOrderLaunchToOrderStream(MakeComm(), param, unfoldThread), HCCL_E_INTERNAL);
     EXPECT_TRUE(OrderLaunchUtStub::g_addCalls.empty());
     EXPECT_EQ(OrderLaunchUtStub::g_notifyRecordCalls, 0);
     EXPECT_EQ(OrderLaunchUtStub::g_notifyWaitCalls, 0);
 }
 
-// device acquire 失败：host 链路完成（入图恰一次），短路于 notify0 之前
+// device acquire 失败：host 链路完成（入图恰一次），短路于 notify 握手之前
 TEST_F(OrderLaunchUtTest, aclgraph_acq_device_fail_returns_error)
 {
     OrderLaunchUtStub::g_deviceAcqRet = HCCL_E_INTERNAL;
@@ -216,9 +198,7 @@ TEST_F(OrderLaunchUtTest, aclgraph_acq_device_fail_returns_error)
     ThreadHandle unfoldThread = UT_UNFOLD_THREAD;
     OpParam param = MakeParam(true, OpMode::OPBASE);
     ASSERT_EQ(orderLaunch.HcclOrderLaunchPrepare(MakeComm(), param, unfoldThread), HCCL_SUCCESS);
-    EXPECT_EQ(
-        orderLaunch.HcclOrderLaunchToOrderStream(MakeComm(), param, unfoldThread, ORDER_UNFOLD_THREAD_NOTIFY_IDX),
-        HCCL_E_INTERNAL);
+    EXPECT_EQ(orderLaunch.HcclOrderLaunchToOrderStream(MakeComm(), param, unfoldThread), HCCL_E_INTERNAL);
     EXPECT_EQ(OrderLaunchUtStub::g_addCalls.size(), 1u);
     EXPECT_EQ(OrderLaunchUtStub::g_notifyRecordCalls, 0);
 }
@@ -231,9 +211,7 @@ TEST_F(OrderLaunchUtTest, aclgraph_notify_wait_fail_returns_error)
     ThreadHandle unfoldThread = UT_UNFOLD_THREAD;
     OpParam param = MakeParam(true, OpMode::OPBASE);
     ASSERT_EQ(orderLaunch.HcclOrderLaunchPrepare(MakeComm(), param, unfoldThread), HCCL_SUCCESS);
-    EXPECT_EQ(
-        orderLaunch.HcclOrderLaunchToOrderStream(MakeComm(), param, unfoldThread, ORDER_UNFOLD_THREAD_NOTIFY_IDX),
-        HCCL_E_INTERNAL);
+    EXPECT_EQ(orderLaunch.HcclOrderLaunchToOrderStream(MakeComm(), param, unfoldThread), HCCL_E_INTERNAL);
     EXPECT_EQ(OrderLaunchUtStub::g_addCalls.size(), 1u);
     EXPECT_EQ(OrderLaunchUtStub::g_notifyRecordCalls, 1);
     EXPECT_EQ(OrderLaunchUtStub::g_notifyWaitCalls, 1);
@@ -247,9 +225,7 @@ TEST_F(OrderLaunchUtTest, aclgraph_thread_res_getinfo_not_success)
     ThreadHandle unfoldThread = UT_UNFOLD_THREAD;
     OpParam param = MakeParam(true, OpMode::OPBASE);
     ASSERT_EQ(orderLaunch.HcclOrderLaunchPrepare(MakeComm(), param, unfoldThread), HCCL_SUCCESS);
-    EXPECT_EQ(
-        orderLaunch.HcclOrderLaunchToOrderStream(MakeComm(), param, unfoldThread, ORDER_UNFOLD_THREAD_NOTIFY_IDX),
-        HCCL_E_RUNTIME);
+    EXPECT_EQ(orderLaunch.HcclOrderLaunchToOrderStream(MakeComm(), param, unfoldThread), HCCL_E_RUNTIME);
     EXPECT_TRUE(OrderLaunchUtStub::g_addCalls.empty());
     EXPECT_EQ(OrderLaunchUtStub::g_notifyRecordCalls, 0);
     EXPECT_EQ(OrderLaunchUtStub::g_notifyWaitCalls, 0);
@@ -265,9 +241,7 @@ TEST_F(OrderLaunchUtTest, aclgraph_dlsym_missing_returns_error)
     ThreadHandle unfoldThread = UT_UNFOLD_THREAD;
     OpParam param = MakeParam(true, OpMode::OPBASE);
     ASSERT_EQ(orderLaunch.HcclOrderLaunchPrepare(MakeComm(), param, unfoldThread), HCCL_SUCCESS);
-    EXPECT_EQ(
-        orderLaunch.HcclOrderLaunchToOrderStream(MakeComm(), param, unfoldThread, ORDER_UNFOLD_THREAD_NOTIFY_IDX),
-        HCCL_E_RUNTIME);
+    EXPECT_EQ(orderLaunch.HcclOrderLaunchToOrderStream(MakeComm(), param, unfoldThread), HCCL_E_RUNTIME);
     EXPECT_TRUE(OrderLaunchUtStub::g_addCalls.empty());
     EXPECT_EQ(OrderLaunchUtStub::g_notifyRecordCalls, 0);
     EXPECT_EQ(OrderLaunchUtStub::g_notifyWaitCalls, 0);
@@ -282,9 +256,7 @@ TEST_F(OrderLaunchUtTest, aclgraph_null_stream_fail_closed)
     OpParam param = MakeParam(true, OpMode::OPBASE);
     param.stream = nullptr;
     ASSERT_EQ(orderLaunch.HcclOrderLaunchPrepare(MakeComm(), param, unfoldThread), HCCL_SUCCESS);
-    EXPECT_EQ(
-        orderLaunch.HcclOrderLaunchToOrderStream(MakeComm(), param, unfoldThread, ORDER_UNFOLD_THREAD_NOTIFY_IDX),
-        HCCL_E_RUNTIME);
+    EXPECT_EQ(orderLaunch.HcclOrderLaunchToOrderStream(MakeComm(), param, unfoldThread), HCCL_E_RUNTIME);
     EXPECT_TRUE(OrderLaunchUtStub::g_addCalls.empty());
     EXPECT_EQ(OrderLaunchUtStub::g_notifyRecordCalls, 0);
     EXPECT_EQ(OrderLaunchUtStub::g_notifyWaitCalls, 0);
@@ -297,9 +269,7 @@ TEST_F(OrderLaunchUtTest, opbase_mode_no_add)
     ThreadHandle unfoldThread = UT_UNFOLD_THREAD;
     OpParam param = MakeParam(false, OpMode::OPBASE);
     ASSERT_EQ(orderLaunch.HcclOrderLaunchPrepare(MakeComm(), param, unfoldThread), HCCL_SUCCESS);
-    EXPECT_EQ(
-        orderLaunch.HcclOrderLaunchToOrderStream(MakeComm(), param, unfoldThread, ORDER_UNFOLD_THREAD_NOTIFY_IDX),
-        HCCL_SUCCESS);
+    EXPECT_EQ(orderLaunch.HcclOrderLaunchToOrderStream(MakeComm(), param, unfoldThread), HCCL_SUCCESS);
     EXPECT_TRUE(OrderLaunchUtStub::g_addCalls.empty());
 }
 
@@ -310,9 +280,7 @@ TEST_F(OrderLaunchUtTest, ge_mode_no_add)
     ThreadHandle unfoldThread = UT_UNFOLD_THREAD;
     OpParam param = MakeParam(false, OpMode::OFFLOAD);
     ASSERT_EQ(orderLaunch.HcclOrderLaunchPrepare(MakeComm(), param, unfoldThread), HCCL_SUCCESS);
-    EXPECT_EQ(
-        orderLaunch.HcclOrderLaunchToOrderStream(MakeComm(), param, unfoldThread, ORDER_UNFOLD_THREAD_NOTIFY_IDX),
-        HCCL_SUCCESS);
+    EXPECT_EQ(orderLaunch.HcclOrderLaunchToOrderStream(MakeComm(), param, unfoldThread), HCCL_SUCCESS);
     EXPECT_TRUE(OrderLaunchUtStub::g_addCalls.empty());
 }
 
@@ -333,9 +301,7 @@ TEST_F(OrderLaunchUtTest, skip_when_unfold_thread_null)
     ThreadHandle unfoldThread = 0;
     OpParam param = MakeParam(true, OpMode::OPBASE);
     ASSERT_EQ(orderLaunch.HcclOrderLaunchPrepare(MakeComm(), param, unfoldThread), HCCL_SUCCESS);
-    EXPECT_EQ(
-        orderLaunch.HcclOrderLaunchToOrderStream(MakeComm(), param, unfoldThread, ORDER_UNFOLD_THREAD_NOTIFY_IDX),
-        HCCL_SUCCESS);
+    EXPECT_EQ(orderLaunch.HcclOrderLaunchToOrderStream(MakeComm(), param, unfoldThread), HCCL_SUCCESS);
     EXPECT_TRUE(OrderLaunchUtStub::g_addCalls.empty());
     EXPECT_EQ(OrderLaunchUtStub::g_notifyRecordCalls, 0);
 }
@@ -348,9 +314,7 @@ TEST_F(OrderLaunchUtTest, skip_when_dedicated_thread_unsupported)
     ThreadHandle unfoldThread = UT_UNFOLD_THREAD;
     OpParam param = MakeParam(true, OpMode::OPBASE);
     ASSERT_EQ(orderLaunch.HcclOrderLaunchPrepare(MakeComm(), param, unfoldThread), HCCL_SUCCESS);
-    EXPECT_EQ(
-        orderLaunch.HcclOrderLaunchToOrderStream(MakeComm(), param, unfoldThread, ORDER_UNFOLD_THREAD_NOTIFY_IDX),
-        HCCL_SUCCESS);
+    EXPECT_EQ(orderLaunch.HcclOrderLaunchToOrderStream(MakeComm(), param, unfoldThread), HCCL_SUCCESS);
     EXPECT_TRUE(OrderLaunchUtStub::g_addCalls.empty());
 }
 
@@ -376,9 +340,7 @@ TEST_F(OrderLaunchUtTest, skip_when_order_launch_config_disabled)
     param.deviceOrderThread = UT_STALE_ORDER_THREAD;
     HcclComm comm = MakeComm();
     ASSERT_EQ(orderLaunch.HcclOrderLaunchPrepare(comm, param, unfoldThread), HCCL_SUCCESS);
-    EXPECT_EQ(
-        orderLaunch.HcclOrderLaunchToOrderStream(comm, param, unfoldThread, ORDER_UNFOLD_THREAD_NOTIFY_IDX),
-        HCCL_SUCCESS);
+    EXPECT_EQ(orderLaunch.HcclOrderLaunchToOrderStream(comm, param, unfoldThread), HCCL_SUCCESS);
     EXPECT_TRUE(OrderLaunchUtStub::g_addCalls.empty());
     EXPECT_EQ(OrderLaunchUtStub::g_notifyRecordCalls, 0);
     EXPECT_EQ(OrderLaunchUtStub::g_notifyWaitCalls, 0);
@@ -407,10 +369,8 @@ TEST_F(OrderLaunchUtTest, order_launch_config_query_fail_fallback_enable)
     OpParam param = MakeParam(true, OpMode::OPBASE);
     HcclComm comm = MakeComm();
     ASSERT_EQ(orderLaunch.HcclOrderLaunchPrepare(comm, param, unfoldThread), HCCL_SUCCESS);
-    EXPECT_EQ(
-        orderLaunch.HcclOrderLaunchToOrderStream(comm, param, unfoldThread, ORDER_UNFOLD_THREAD_NOTIFY_IDX),
-        HCCL_SUCCESS);
-    // 降级契约：默认开启，握手照常（入图+notify0 record/wait各1次）
+    EXPECT_EQ(orderLaunch.HcclOrderLaunchToOrderStream(comm, param, unfoldThread), HCCL_SUCCESS);
+    // 降级契约：默认开启，握手照常（入图+notify record/wait各1次）
     EXPECT_EQ(OrderLaunchUtStub::g_addCalls.size(), 1u);
     EXPECT_EQ(OrderLaunchUtStub::g_notifyRecordCalls, 1);
     EXPECT_EQ(OrderLaunchUtStub::g_notifyWaitCalls, 1);
@@ -455,9 +415,7 @@ TEST_F(OrderLaunchUtTest, order_launch_config_query_cached_once)
         param.deviceOrderThread = UT_STALE_ORDER_THREAD;
         HcclComm comm = MakeComm();
         ASSERT_EQ(orderLaunch.HcclOrderLaunchPrepare(comm, param, unfoldThread), HCCL_SUCCESS);
-        EXPECT_EQ(
-            orderLaunch.HcclOrderLaunchToOrderStream(comm, param, unfoldThread, ORDER_UNFOLD_THREAD_NOTIFY_IDX),
-            HCCL_SUCCESS);
+        EXPECT_EQ(orderLaunch.HcclOrderLaunchToOrderStream(comm, param, unfoldThread), HCCL_SUCCESS);
         EXPECT_EQ(param.exportHostOrderThread, 0);
         EXPECT_EQ(param.deviceOrderThread, 0);
     }
@@ -473,9 +431,7 @@ TEST_F(OrderLaunchUtTest, order_launch_config_query_cached_once)
         param.deviceOrderThread = UT_STALE_ORDER_THREAD;
         HcclComm comm = MakeComm();
         ASSERT_EQ(orderLaunch.HcclOrderLaunchPrepare(comm, param, unfoldThread), HCCL_SUCCESS);
-        EXPECT_EQ(
-            orderLaunch.HcclOrderLaunchToOrderStream(comm, param, unfoldThread, ORDER_UNFOLD_THREAD_NOTIFY_IDX),
-            HCCL_SUCCESS);
+        EXPECT_EQ(orderLaunch.HcclOrderLaunchToOrderStream(comm, param, unfoldThread), HCCL_SUCCESS);
         EXPECT_EQ(param.exportHostOrderThread, 0);
         EXPECT_EQ(param.deviceOrderThread, 0);
     }
@@ -495,9 +451,7 @@ TEST_F(OrderLaunchUtTest, skip_when_hcomm_version_below_order_launch)
     param.deviceOrderThread = UT_STALE_ORDER_THREAD;
     HcclComm comm = MakeComm();
     ASSERT_EQ(orderLaunch.HcclOrderLaunchPrepare(comm, param, unfoldThread), HCCL_SUCCESS);
-    EXPECT_EQ(
-        orderLaunch.HcclOrderLaunchToOrderStream(comm, param, unfoldThread, ORDER_UNFOLD_THREAD_NOTIFY_IDX),
-        HCCL_SUCCESS);
+    EXPECT_EQ(orderLaunch.HcclOrderLaunchToOrderStream(comm, param, unfoldThread), HCCL_SUCCESS);
     EXPECT_TRUE(OrderLaunchUtStub::g_addCalls.empty());
     EXPECT_EQ(OrderLaunchUtStub::g_notifyRecordCalls, 0);
     EXPECT_EQ(OrderLaunchUtStub::g_notifyWaitCalls, 0);
@@ -518,9 +472,7 @@ TEST_F(OrderLaunchUtTest, skip_when_hcomm_version_unknown)
     param.deviceOrderThread = UT_STALE_ORDER_THREAD;
     HcclComm comm = MakeComm();
     ASSERT_EQ(orderLaunch.HcclOrderLaunchPrepare(comm, param, unfoldThread), HCCL_SUCCESS);
-    EXPECT_EQ(
-        orderLaunch.HcclOrderLaunchToOrderStream(comm, param, unfoldThread, ORDER_UNFOLD_THREAD_NOTIFY_IDX),
-        HCCL_SUCCESS);
+    EXPECT_EQ(orderLaunch.HcclOrderLaunchToOrderStream(comm, param, unfoldThread), HCCL_SUCCESS);
     EXPECT_TRUE(OrderLaunchUtStub::g_addCalls.empty());
     EXPECT_EQ(OrderLaunchUtStub::g_notifyRecordCalls, 0);
     EXPECT_EQ(OrderLaunchUtStub::g_notifyWaitCalls, 0);
@@ -540,9 +492,7 @@ TEST_F(OrderLaunchUtTest, skip_when_device_order_thread_null)
     param.deviceOrderThread = UT_STALE_ORDER_THREAD; // 预置非零device句柄，验证清零
     HcclComm comm = MakeComm();
     ASSERT_EQ(orderLaunch.HcclOrderLaunchPrepare(comm, param, unfoldThread), HCCL_SUCCESS);
-    EXPECT_EQ(
-        orderLaunch.HcclOrderLaunchToOrderStream(comm, param, unfoldThread, ORDER_UNFOLD_THREAD_NOTIFY_IDX),
-        HCCL_SUCCESS);
+    EXPECT_EQ(orderLaunch.HcclOrderLaunchToOrderStream(comm, param, unfoldThread), HCCL_SUCCESS);
     EXPECT_EQ(OrderLaunchUtStub::g_addCalls.size(), 1u);
     EXPECT_EQ(OrderLaunchUtStub::g_notifyRecordCalls, 0);
     EXPECT_EQ(OrderLaunchUtStub::g_notifyWaitCalls, 0);
@@ -559,9 +509,7 @@ TEST_F(OrderLaunchUtTest, phase2_wait_notify_once)
     ThreadHandle unfoldThread = UT_UNFOLD_THREAD;
     OpParam param = MakeParam(true, OpMode::OPBASE);
     ASSERT_EQ(orderLaunch.HcclOrderLaunchPrepare(MakeComm(), param, unfoldThread), HCCL_SUCCESS);
-    ASSERT_EQ(
-        orderLaunch.HcclOrderLaunchToOrderStream(MakeComm(), param, unfoldThread, ORDER_UNFOLD_THREAD_NOTIFY_IDX),
-        HCCL_SUCCESS);
+    ASSERT_EQ(orderLaunch.HcclOrderLaunchToOrderStream(MakeComm(), param, unfoldThread), HCCL_SUCCESS);
     int32_t waitCallsBeforePhase2 = OrderLaunchUtStub::g_notifyWaitCalls;
     EXPECT_EQ(orderLaunch.HcclOrderLaunchToKernelStream(MakeComm(), HOST_ORDER_THREAD_NOTIFY_IDX), HCCL_SUCCESS);
     EXPECT_EQ(OrderLaunchUtStub::g_notifyWaitCalls - waitCallsBeforePhase2, 1);
@@ -577,9 +525,7 @@ TEST_F(OrderLaunchUtTest, phase2_notify_wait_fail_returns_error)
     OpParam param = MakeParam(true, OpMode::OPBASE);
     HcclComm comm = MakeComm();
     ASSERT_EQ(orderLaunch.HcclOrderLaunchPrepare(comm, param, unfoldThread), HCCL_SUCCESS);
-    ASSERT_EQ(
-        orderLaunch.HcclOrderLaunchToOrderStream(comm, param, unfoldThread, ORDER_UNFOLD_THREAD_NOTIFY_IDX),
-        HCCL_SUCCESS);
+    ASSERT_EQ(orderLaunch.HcclOrderLaunchToOrderStream(comm, param, unfoldThread), HCCL_SUCCESS);
     OrderLaunchUtStub::g_notifyWaitRet = HCCL_E_INTERNAL; // Phase1 完成后注入
     EXPECT_EQ(orderLaunch.HcclOrderLaunchToKernelStream(comm, HOST_ORDER_THREAD_NOTIFY_IDX), HCCL_E_INTERNAL);
     EXPECT_EQ(OrderLaunchUtStub::g_notifyWaitCalls, 2); // Phase1 与 Phase2 各一次
@@ -592,9 +538,57 @@ TEST_F(OrderLaunchUtTest, phase2_skip_when_not_required)
     ThreadHandle unfoldThread = 0;
     OpParam param = MakeParam(true, OpMode::OPBASE);
     ASSERT_EQ(orderLaunch.HcclOrderLaunchPrepare(MakeComm(), param, unfoldThread), HCCL_SUCCESS);
-    ASSERT_EQ(
-        orderLaunch.HcclOrderLaunchToOrderStream(MakeComm(), param, unfoldThread, ORDER_UNFOLD_THREAD_NOTIFY_IDX),
-        HCCL_SUCCESS);
+    ASSERT_EQ(orderLaunch.HcclOrderLaunchToOrderStream(MakeComm(), param, unfoldThread), HCCL_SUCCESS);
     EXPECT_EQ(orderLaunch.HcclOrderLaunchToKernelStream(MakeComm(), HOST_ORDER_THREAD_NOTIFY_IDX), HCCL_SUCCESS);
     EXPECT_EQ(OrderLaunchUtStub::g_notifyWaitCalls, 0);
+}
+
+// opbase 模式：record 与 wait 各一次，notify 索引均为 0
+TEST_F(OrderLaunchUtTest, opbase_mode_uses_notify_idx_zero)
+{
+    OrderLaunch orderLaunch;
+    ThreadHandle unfoldThread = UT_UNFOLD_THREAD;
+    OpParam param = MakeParam(false, OpMode::OPBASE);
+    ASSERT_EQ(orderLaunch.HcclOrderLaunchPrepare(MakeComm(), param, unfoldThread), HCCL_SUCCESS);
+    ASSERT_EQ(orderLaunch.HcclOrderLaunchToOrderStream(MakeComm(), param, unfoldThread), HCCL_SUCCESS);
+    EXPECT_EQ(OrderLaunchUtStub::g_notifyRecordCalls, 1);
+    EXPECT_EQ(OrderLaunchUtStub::g_notifyWaitCalls, 1);
+    EXPECT_LT(OrderLaunchUtStub::g_lastNotifyRecordIdx, UNFOLD_THREAD_NOTIFY_NUM);
+    EXPECT_LT(OrderLaunchUtStub::g_lastNotifyWaitIdx, UNFOLD_THREAD_NOTIFY_NUM);
+    EXPECT_EQ(OrderLaunchUtStub::g_lastNotifyRecordIdx, ORDER_UNFOLD_THREAD_NOTIFY_IDX_OPBASE);
+    EXPECT_EQ(OrderLaunchUtStub::g_lastNotifyWaitIdx, ORDER_UNFOLD_THREAD_NOTIFY_IDX_OPBASE);
+}
+
+// aclgraph 模式：record 与 wait 各一次，notify 索引均为 3
+TEST_F(OrderLaunchUtTest, aclgraph_mode_uses_notify_idx_three)
+{
+    OrderLaunch orderLaunch;
+    ThreadHandle unfoldThread = UT_UNFOLD_THREAD;
+    OpParam param = MakeParam(true, OpMode::OPBASE);
+    ASSERT_EQ(orderLaunch.HcclOrderLaunchPrepare(MakeComm(), param, unfoldThread), HCCL_SUCCESS);
+    ASSERT_EQ(orderLaunch.HcclOrderLaunchToOrderStream(MakeComm(), param, unfoldThread), HCCL_SUCCESS);
+    EXPECT_EQ(OrderLaunchUtStub::g_notifyRecordCalls, 1);
+    EXPECT_EQ(OrderLaunchUtStub::g_notifyWaitCalls, 1);
+    // 「index 3 不越界」的核心前提：所用索引须小于共用展开流的notify数量
+    EXPECT_LT(OrderLaunchUtStub::g_lastNotifyRecordIdx, UNFOLD_THREAD_NOTIFY_NUM);
+    EXPECT_LT(OrderLaunchUtStub::g_lastNotifyWaitIdx, UNFOLD_THREAD_NOTIFY_NUM);
+    EXPECT_EQ(OrderLaunchUtStub::g_lastNotifyRecordIdx, ORDER_UNFOLD_THREAD_NOTIFY_IDX_ACLGRAPH);
+    EXPECT_EQ(OrderLaunchUtStub::g_lastNotifyWaitIdx, ORDER_UNFOLD_THREAD_NOTIFY_IDX_ACLGRAPH);
+}
+
+// GE 模式：notify 索引为 0，GE 专用展开线程申请数量保持 1
+TEST_F(OrderLaunchUtTest, ge_mode_keeps_notify_idx_zero)
+{
+    OrderLaunch orderLaunch;
+    ThreadHandle unfoldThread = UT_UNFOLD_THREAD;
+    OpParam param = MakeParam(false, OpMode::OFFLOAD);
+    ASSERT_EQ(orderLaunch.HcclOrderLaunchPrepare(MakeComm(), param, unfoldThread), HCCL_SUCCESS);
+    ASSERT_EQ(orderLaunch.HcclOrderLaunchToOrderStream(MakeComm(), param, unfoldThread), HCCL_SUCCESS);
+    EXPECT_EQ(OrderLaunchUtStub::g_notifyRecordCalls, 1);
+    EXPECT_EQ(OrderLaunchUtStub::g_notifyWaitCalls, 1);
+    EXPECT_LT(OrderLaunchUtStub::g_lastNotifyRecordIdx, ORDER_UNFOLD_THREAD_NOTIFY_NUM_GE);
+    EXPECT_LT(OrderLaunchUtStub::g_lastNotifyWaitIdx, ORDER_UNFOLD_THREAD_NOTIFY_NUM_GE);
+    EXPECT_EQ(OrderLaunchUtStub::g_lastNotifyRecordIdx, ORDER_UNFOLD_THREAD_NOTIFY_IDX_GE);
+    EXPECT_EQ(OrderLaunchUtStub::g_lastNotifyWaitIdx, ORDER_UNFOLD_THREAD_NOTIFY_IDX_GE);
+    EXPECT_EQ(OrderLaunchUtStub::g_geUnfoldAcquireNotifyNum, ORDER_UNFOLD_THREAD_NOTIFY_NUM_GE);
 }

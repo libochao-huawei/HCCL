@@ -232,6 +232,8 @@ constexpr u32 HCCL_ALGO_LEVEL_2 = 2;     // HCCL 算法层级2
 constexpr u32 HCCL_ALGO_LEVEL_3 = 3;     // HCCL 算法层级3
 constexpr u32 HCCL_ALGO_LEVEL_NUM = 4;   // HCCL 算法层级最多4级
 constexpr u32 HCCL_INVALID_PORT = 65536; // HCCL 默认无效端口号
+// AICPU按序下发(opbase与aclgraph模式)、外部MC2组件共用的展开流notify数量
+constexpr u32 HCCL_UNFOLD_THREAD_NOTIFY_NUM = 4;
 
 inline std::string GetDataTypeEnumStr(u32 dataType)
 {

@@ -21,6 +21,7 @@
 #include "hccl/hcom.h"
 #include "hccl/hccl_res.h"
 #include "acl/acl_rt.h"
+#include "hccl_common.h"
 #include "hcomm_dlsym/hccl_dl.h"
 #include "log.h"
 #include "runtime/rt_external_model.h"
@@ -326,7 +327,8 @@ static HcclResult GetHcclUnfoldStream(HcclComm comm, const char* group, const ch
         ThreadHandle unfoldThread = 0;
         ctxSize = sizeof(ThreadHandle);
         // 经动态符号查找指针表调用 (注册门控保证过则指针必非空, 调用点不重复判)
-        ret = GetHcommResApiTable().acquire(comm, HCCL_DED_THREAD_TYPE_AICPU_LAUNCH, 1, &unfoldThread);
+        ret = GetHcommResApiTable().acquire(
+            comm, HCCL_DED_THREAD_TYPE_AICPU_LAUNCH, HCCL_UNFOLD_THREAD_NOTIFY_NUM, &unfoldThread);
         if (ret != HCCL_SUCCESS) {
             HCCL_ERROR(
                 "[GetHcclUnfoldStream] HcclDedicatedThreadAcquire failed, opType='%s', ret=%d.", opType,
