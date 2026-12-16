@@ -31,6 +31,7 @@ Communicators can be created in the following ways, depending on the user scenar
 - Multi-machine collective communication scenario
   - If a complete rank table file that describes the cluster information is available, a communicator can be created by using the `HcclCommInitClusterInfo` API, or a communicator with specific configurations can be created by using the `HcclCommInitClusterInfoConfig` API.
   - If a complete rank table file is not available, the HcclGetRootInfo interface can be used together with the HcclCommInitRootInfo/HcclCommInitRootInfoConfig interface to create a communicator based on root node information.
+  - In a multi-root (scalable) networking scenario, the HcclGetRootInfoScalable interface can be used together with the HcclCommInitRootInfoScalable interface to collaboratively initialize a multi-root communicator based on nRoot rootInfo entries.
 
 - In a single-machine collective communication scenario, the HcclCommInitAll interface can be used to create communicators in batches within a single machine.
 - Based on an existing communicator, the HcclCreateSubCommConfig interface can be used to split a sub-communicator with a specific configuration.
@@ -87,7 +88,7 @@ If the service runs in a single-card multi-process scenario, it is recommended t
 
 ### Creating a Communicator Based on Root Node Information
 
-In multi-machine collective communication scenarios, if a complete cluster information configuration file (rank table file) is not available, HCCL provides a method for creating a communicator based on root node information. **The following two typical usage scenarios are mainly involved**:
+In multi-machine collective communication scenarios, if a complete cluster information configuration file (rank table file) is not available, HCCL provides a method for creating a communicator based on root node information. **The following three typical usage scenarios are mainly involved**:
 
 - Scenario where each Device corresponds to one business process. The implementation process is as follows:
        <!-- npu="950" id5 -->
@@ -140,6 +141,8 @@ In multi-machine collective communication scenarios, if a complete cluster infor
     2. Refer to [Step 2 of the "Each Device Corresponds to One Business Process" scenario](#set_host_nic) to specify the communication IP address or communication NIC used by the host node during HCCL initialization (optional).
     3. In the main process, loop through "specifying different Devices + calling the HcclGetRootInfo API" to obtain multiple "rootInfo" entries.
     4. Each device is matched with a thread, and based on different "rootInfo" information, the [HcclCommInitRootInfo](https://gitcode.com/cann/hcomm/blob/master/docs/en/api_ref/comm_mgr_c/HcclCommInitRootInfo.md) or [HcclCommInitRootInfoConfig](https://gitcode.com/cann/hcomm/blob/master/docs/en/api_ref/comm_mgr_c/HcclCommInitRootInfoConfig.md) API is concurrently called to initialize the communicator.
+
+- In a multi-root (scalable) networking scenario (that is, creating the communicator by grouping based on multi-root node information), the nRanks ranks in the cluster are divided into nRoot groups. Each group is managed by one root, and the roots complete communicator initialization collaboratively through a fully interconnected mesh. For the implementation process, code examples, supported products, and usage constraints (including concurrent call restrictions, timeout, port reservation, and explicit layer selection restrictions) of this scenario, see the [HcclGetRootInfoScalable](https://gitcode.com/cann/hcomm/blob/master/docs/en/api_ref/comm_mgr_c/HcclGetRootInfoScalable.md) and [HcclCommInitRootInfoScalable](https://gitcode.com/cann/hcomm/blob/master/docs/en/api_ref/comm_mgr_c/HcclCommInitRootInfoScalable.md) API documentation.
 
 **Note**:
 

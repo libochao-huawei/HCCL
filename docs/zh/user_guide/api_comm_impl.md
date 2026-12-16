@@ -29,6 +29,7 @@ HCCL提供了C与Python两种语言的开发接口，用于实现分布式能力
 - 多机集合通信场景
   - 如果有完整的描述集群信息的rank table文件，可通过HcclCommInitClusterInfo接口创建通信域，或者通过HcclCommInitClusterInfoConfig接口创建具有特定配置的通信域。
   - 如果无完整的rank table文件，可通过HcclGetRootInfo接口与HcclCommInitRootInfo/HcclCommInitRootInfoConfig接口配合使用，基于root节点信息创建通信域。
+  - 多root（scalable）组网场景，可通过HcclGetRootInfoScalable接口与HcclCommInitRootInfoScalable接口配合使用，基于nRoot个rootInfo协同初始化多root通信域。
 
 - 单机集合通信场景，可通过HcclCommInitAll接口在单机内批量创建通信域。
 - 基于已有的通信域，可通过HcclCreateSubCommConfig接口切分具有特定配置的子通信域。
@@ -85,7 +86,7 @@ HCCL提供了C与Python两种语言的开发接口，用于实现分布式能力
 
 ### 基于root节点信息创建通信域
 
-多机集合通信场景，若无完整的集群信息配置文件（rank table文件），HCCL提供了基于root节点信息创建通信域的方式，**主要有如下两种典型使用场景**：
+多机集合通信场景，若无完整的集群信息配置文件（rank table文件），HCCL提供了基于root节点信息创建通信域的方式，**主要有如下三种典型使用场景**：
 
 - 每个Device对应一个业务进程的场景，实现流程如下所示：
        <!-- npu="950" id5 -->
@@ -138,6 +139,8 @@ HCCL提供了C与Python两种语言的开发接口，用于实现分布式能力
     2. 参见[“每个Device对应一个业务进程”场景的步骤2](#set_host_nic)，指定HCCL初始化时Host节点使用的通信IP地址或通信网卡（可选）。
     3. 在主进程中循环执行“指定不同的Device  + 调用HcclGetRootInfo接口”，获取多个“rootInfo”信息。
     4. 每个Device匹配一个线程，分别根据不同的“rootInfo”信息，并发调用[HcclCommInitRootInfo](https://gitcode.com/cann/hcomm/blob/master/docs/zh/api_ref/comm_mgr_c/HcclCommInitRootInfo.md)或者[HcclCommInitRootInfoConfig](https://gitcode.com/cann/hcomm/blob/master/docs/zh/api_ref/comm_mgr_c/HcclCommInitRootInfoConfig.md)接口，进行通信域初始化。
+
+- 多root（scalable）组网场景（即基于多root节点信息分组创建），集群中nRanks个rank被划分为nRoot个分组，每个分组由一个root管理，root间通过mesh全互联协同完成通信域初始化。该场景的实现流程、调用示例、支持的产品型号及使用约束（包括并发调用限制、超时时间、端口预留、显式选层限制等），详见[HcclGetRootInfoScalable](https://gitcode.com/cann/hcomm/blob/master/docs/zh/api_ref/comm_mgr_c/HcclGetRootInfoScalable.md)与[HcclCommInitRootInfoScalable](https://gitcode.com/cann/hcomm/blob/master/docs/zh/api_ref/comm_mgr_c/HcclCommInitRootInfoScalable.md)接口文档。
 
 **说明**:
 
