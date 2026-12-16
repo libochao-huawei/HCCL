@@ -29,6 +29,7 @@
 | 0004 | hccl4py — HCCL 通信算子 Python 绑定 | qq_53202098 | reserved | [#3798](https://gitcode.com/cann/hccl/merge_requests/3798) |
 | 0005 | HDD(k) AllReduce on AICPU | am_lyubimov | reserved | [#4322](https://gitcode.com/cann/hccl/pull/4322) |
 | 0006 | 950DT超节点内多机柜NHR_DUAL AllGather | moon657 | reserved | [#4756](https://gitcode.com/cann/hccl/pull/4756) |
+| 0007 | 面向MoE A/F分离的M2N Dispatch/Combine通信方案（Full/Plane） | gcw_XAKbxYjh | reserved | [#4356](https://gitcode.com/cann/hccl/merge_requests/4356) |
 
 ## 编号规则
 

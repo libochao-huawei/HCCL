@@ -29,6 +29,7 @@ This document registers all assigned RFC numbers. Before adding a new RFC, claim
 | 0004 | hccl4py — HCCL Collective/P2P Python Bindings | qq_53202098 | reserved | [#3798](https://gitcode.com/cann/hccl/merge_requests/3798) |
 | 0005 | HDD(k) AllReduce on AICPU | am_lyubimov | reserved | [#4322](https://gitcode.com/cann/hccl/pull/4322) |
 | 0006 | Multi-rack NHR_DUAL AllGather within a 950DT superpod | moon657 | reserved | [#4756](https://gitcode.com/cann/hccl/pull/4756) |
+| 0007 | M2N Dispatch/Combine for MoE A/F Separation (Full/Plane) | gcw_XAKbxYjh | reserved | [#4356](https://gitcode.com/cann/hccl/merge_requests/4356) |
 
 ## Numbering Rules
 
