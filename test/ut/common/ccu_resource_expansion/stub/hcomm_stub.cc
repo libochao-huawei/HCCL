@@ -192,7 +192,26 @@ HcclResult HcclGetCommName(HcclComm comm, char* name)
     if (comm == nullptr || name == nullptr) {
         return HCCL_E_PTR;
     }
-    return strcpy_s(name, sizeof("commA"), "commA") == EOK ? HCCL_SUCCESS : HCCL_E_INTERNAL;
+    const errno_t ret = strcpy_s(name, COMM_INDENTIFIER_MAX_LENGTH, g_resources.commName.c_str());
+    return ret == EOK ? HCCL_SUCCESS : HCCL_E_INTERNAL;
+}
+
+HcclResult HcclGetRankSize(HcclComm comm, uint32_t* rankSize)
+{
+    if (comm == nullptr || rankSize == nullptr) {
+        return HCCL_E_PTR;
+    }
+    *rankSize = 2;
+    return HCCL_SUCCESS;
+}
+
+HcclResult HcclGetRankId(HcclComm comm, uint32_t* rank)
+{
+    if (comm == nullptr || rank == nullptr) {
+        return HCCL_E_PTR;
+    }
+    *rank = 0;
+    return HCCL_SUCCESS;
 }
 
 HcclResult HcclGetDeviceType(HcclDevType& device)

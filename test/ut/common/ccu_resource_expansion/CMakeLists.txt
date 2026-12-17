@@ -61,6 +61,7 @@ add_executable(ccu_resource_expansion_test
     stub/hcomm_stub.cc
     stub/op_common_stub.cc
     stub/hostdpu_feature_negotiation_stub.cc
+    ${PROJECT_SOURCE_DIR}/src/ops/all_reduce/all_reduce.cc
     ${PROJECT_SOURCE_DIR}/src/ops/op_common/op_common.cc
     ${PROJECT_SOURCE_DIR}/src/ops/op_common/topo_info/topo_host.cc
     ${PROJECT_SOURCE_DIR}/src/ops/op_common/topo_info/physical_level_normalize.cc
@@ -68,6 +69,7 @@ add_executable(ccu_resource_expansion_test
     ${PROJECT_SOURCE_DIR}/src/ops/op_common/stream_capture.cc
     ${PROJECT_SOURCE_DIR}/src/ops/op_common/ccu_log.cc
     ${PROJECT_SOURCE_DIR}/src/common/log.cc
+    ${PROJECT_SOURCE_DIR}/src/common/param_check.cc
 )
 
 target_compile_definitions(ccu_resource_expansion_test PRIVATE
@@ -89,6 +91,7 @@ endforeach()
 list(REMOVE_DUPLICATES HCCL_INCLUDE_DIRS)
 target_include_directories(ccu_resource_expansion_test PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/stub"
+    "${PROJECT_SOURCE_DIR}/src/ops/all_reduce"
     ${HCCL_INCLUDE_DIRS})
 
 target_include_directories(ccu_resource_expansion_test SYSTEM PRIVATE

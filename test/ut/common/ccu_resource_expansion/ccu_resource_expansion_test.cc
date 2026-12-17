@@ -16,6 +16,7 @@
 #include <string>
 #include <vector>
 
+#include "all_reduce.h"
 #include "hcomm_stub.h"
 #include "log.h"
 #include "op_common.h"
@@ -469,3 +470,60 @@ TEST_F(CcuResourceExpansionTest, InvalidCleanupContextDoesNotBlockCommDestroy)
     EXPECT_EQ(g_resources.cleanupCallback(Comm(), HCCL_COMM_STATE_PHASE_DESTROY_PRE, nullptr), HCCL_SUCCESS);
     EXPECT_TRUE(g_resources.destroyedInstances.empty());
 }
+
+namespace {
+constexpr char ONE_SHOT_ALG[] = "AicpuAllReduceSoleMeshOneShot";
+constexpr char TWO_SHOT_ALG[] = "AicpuAllReduceSoleMeshTwoShot";
+
+class AlgTagTest : public testing::Test {
+protected:
+    void SetUp() override { ut_stub::g_resources = ut_stub::MockResources{}; }
+
+    void TearDown() override { ut_stub::g_resources = ut_stub::MockResources{}; }
+
+    void ExpectAllReduceAlgTag(CommEngine engine, const char* algName, const char* expectedTag)
+    {
+        float input = 1.0f;
+        float output = 0.0f;
+        int commHandle = 0;
+        int streamHandle = 0;
+        HcclComm comm = &commHandle;
+        aclrtStream stream = &streamHandle;
+        OpParam param{};
+        ASSERT_EQ(
+            AllReduceInitAndCheck(comm, &input, &output, 1, HCCL_DATA_TYPE_FP32, HCCL_REDUCE_SUM, stream, param),
+            HCCL_SUCCESS);
+        ASSERT_EQ(
+            FillAllReduceOpParam(
+                &input, &output, 1, HCCL_DATA_TYPE_FP32, HCCL_REDUCE_SUM, comm, stream, OpMode::OPBASE, param),
+            HCCL_SUCCESS);
+        param.engine = engine;
+
+        ASSERT_EQ(SetOpParamAlgTag(param, algName), HCCL_SUCCESS);
+        // 固定完整资源键，捕获字段顺序、分隔符或后缀的变化。
+        EXPECT_STREQ(param.algTag, expectedTag);
+    }
+};
+
+TEST_F(AlgTagTest, AicpuTsUsesDeviceSuffix)
+{
+    ExpectAllReduceAlgTag(COMM_ENGINE_AICPU_TS, ONE_SHOT_ALG, "AllReduce_commA_AicpuAllReduceSoleMeshOneShot_device");
+}
+
+TEST_F(AlgTagTest, AicpuUsesDeviceSuffix)
+{
+    ExpectAllReduceAlgTag(COMM_ENGINE_AICPU, ONE_SHOT_ALG, "AllReduce_commA_AicpuAllReduceSoleMeshOneShot_device");
+}
+
+TEST_F(AlgTagTest, PreservesUnderscoresInCommunicatorName)
+{
+    ut_stub::g_resources.commName = "train_group_01";
+    ExpectAllReduceAlgTag(
+        COMM_ENGINE_AICPU_TS, ONE_SHOT_ALG, "AllReduce_train_group_01_AicpuAllReduceSoleMeshOneShot_device");
+}
+
+TEST_F(AlgTagTest, IncludesSelectedAlgorithmName)
+{
+    ExpectAllReduceAlgTag(COMM_ENGINE_AICPU_TS, TWO_SHOT_ALG, "AllReduce_commA_AicpuAllReduceSoleMeshTwoShot_device");
+}
+} // namespace

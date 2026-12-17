@@ -57,6 +57,7 @@ struct Descriptor {
 
 struct MockResources {
     int hcommVersion = CANN_VERSION_NUM;
+    std::string commName = "commA";
     std::string algoEnv = "EmptyString";
     HcclDevType device = HcclDevType::DEV_TYPE_950;
     uint32_t remain = DEVICE_REMAIN;
