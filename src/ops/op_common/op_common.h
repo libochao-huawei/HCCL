@@ -45,10 +45,26 @@ bool IsAclgraphZeroCopyGateHit(const OpParam& param);
 HcclResult
 TryEnableAclgraphZeroCopy(OpParam& param, const TopoInfoWithNetLayerDetails* topoInfo, const std::string& algName);
 
+// 回退结果ctx缓存的数据布局：HcclExecOp回退缓存与CCU参数协商缓存共用。
+// algName/opExecuteConfig 为回退后的算法与引擎配置（回退决策，跨调用可复用）；
+// count/dataType 为写入条目时的数据量指纹——回退后的算法由 ReSelector 按当次数据量
+// 选出，跨数据量直接复用会选错算法，命中时指纹不一致须按当次数据量重选并覆写条目
+// （数据量不进缓存 key：key 只含 algName+config，rank 间必然一致，避免协商参与者
+// 分裂与缓存条目随数据量无界增长）。
 struct FallbackCtxData {
     char algName[ALG_MAX_LENGTH];
     OpExecuteConfig opExecuteConfig;
+    u64 count;
+    uint32_t dataType;
 };
+
+// 回退缓存条目是否可按当前参数直接复用：数据量指纹一致，或变长算子（无全域一致
+// 数据量可比对，恒复用）。HcclExecOp 回退缓存与 CCU 参数协商缓存的"曾回退"命中
+// 分支共用本判定（实现位于 ccu_fallback.cc）。
+bool IsCcuFallbackCacheReusable(const OpParam& param, const FallbackCtxData& ctxData);
+
+// 回退缓存条目写入/覆写：algName（回退后算法）+ 引擎配置 + 当次数据量指纹
+HcclResult UpdateCcuFallbackCtx(FallbackCtxData& ctxData, const std::string& algName, const OpParam& param);
 
 HcclResult HcclExecOp(
     HcclComm comm, OpParam& param, std::unique_ptr<TopoInfoWithNetLayerDetails>& topoInfo, std::string& algName,

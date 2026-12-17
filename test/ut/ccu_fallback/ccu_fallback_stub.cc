@@ -68,8 +68,9 @@ bool CcuStubGetCtx(HcclComm comm, const std::string& tag, ops_hccl::FallbackCtxD
     return true;
 }
 
-HcclResult
-CcuStubPresetCtx(HcclComm comm, const std::string& tag, const std::string& algName, ops_hccl::OpExecuteConfig cfg)
+HcclResult CcuStubPresetCtx(
+    HcclComm comm, const std::string& tag, const std::string& algName, ops_hccl::OpExecuteConfig cfg, uint64_t count,
+    uint32_t dataType)
 {
     void* ctx = nullptr;
     HcclResult ret
@@ -83,6 +84,8 @@ CcuStubPresetCtx(HcclComm comm, const std::string& tag, const std::string& algNa
         return HCCL_E_INTERNAL;
     }
     ctxData->opExecuteConfig = cfg;
+    ctxData->count = count;
+    ctxData->dataType = dataType;
     return HCCL_SUCCESS;
 }
 } // namespace ut

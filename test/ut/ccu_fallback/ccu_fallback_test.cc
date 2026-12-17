@@ -17,7 +17,10 @@
  *    协商原语静默假成功（载荷 magic 校验失败）降级 AICPU_TS，禁止垃圾参数被当合法协商结果；
  *    CCU only 模式保持拒绝语义（HCCL_E_NOT_SUPPORT 不静默降级）；
  * 3. 既有路径回归：全域一致不回退、存在低配 rank 回退、缓存命中跳过协商/直接应用回退结果、
- *    非 ccu 模式/单 rank/send/recv/SelectAlg_ tag 跳过。
+ *    非 ccu 模式/单 rank/send/recv/SelectAlg_ tag 跳过；
+ * 4. 回退缓存条目数据量指纹：数据量不进 key（key 只含 algName+config，rank 间一致），
+ *    命中"曾回退"分支时指纹一致直接复用、不一致跳过协商按当次数据量重选并覆写条目；
+ *    变长算子无全域一致数据量，恒复用。
  */
 #include <gtest/gtest.h>
 #include <initializer_list>
@@ -61,7 +64,8 @@ HcclResult CallParamCheck(HcclComm comm, OpParam& param, std::string& algName)
     return CheckCcuParamAndFallback(comm, param, topoInfo, algName);
 }
 
-// 参数协商缓存 key：algName + "_" + 调用时 opExecuteConfig + "_ccuParamCache"（与被测逻辑锁定）
+// 参数协商缓存 key：algName + "_" + 调用时 opExecuteConfig + "_ccuParamCache"（与被测逻辑
+// 锁定；数据量不进 key，由缓存条目内的数据量指纹承担数据量敏感性）
 std::string CacheKey(const std::string& algName, OpExecuteConfig cfg)
 {
     return algName + "_" + std::to_string(static_cast<uint32_t>(cfg)) + ut::CCU_PARAM_CACHE_SUFFIX;
@@ -295,14 +299,16 @@ TEST_F(CcuFallbackTest, ParamSkipSingleRank)
 
 TEST_F(CcuFallbackTest, ParamCacheHitApplyCachedFallback)
 {
-    // 此前该 key 已回退过（协商失败/不一致）：缓存命中后同 key 后续算子直接应用降级结果，
-    // 不再发起协商，SetCommEngine/SetOpParamAlgTag 按既有回退路径设置引擎与算法 tag
+    // 此前该 key 已回退过（协商失败/不一致）且数据量一致：缓存命中后同 key 后续算子直接
+    // 应用降级结果，不再发起协商，SetCommEngine/SetOpParamAlgTag 按既有回退路径设置引擎与
+    // 算法 tag（条目指纹与当次参数一致，走复用分支）
     HcclComm comm = FakeComm(0x4005);
-    OpParam param = MakeParam();
+    OpParam param = MakeParam(); // count=1024, dataType=RESERVED
     std::string algName = "ut_alg";
     ASSERT_EQ(
         ut::CcuStubPresetCtx(
-            comm, CacheKey("ut_alg", OpExecuteConfig::CCU_MS), "ut_alg_aicpu", OpExecuteConfig::AICPU_TS),
+            comm, CacheKey("ut_alg", OpExecuteConfig::CCU_MS), "ut_alg_aicpu", OpExecuteConfig::AICPU_TS, 1024,
+            static_cast<uint32_t>(HcclDataType::HCCL_DATA_TYPE_RESERVED)),
         HCCL_SUCCESS);
 
     ASSERT_EQ(CallParamCheck(comm, param, algName), HCCL_SUCCESS);
@@ -320,7 +326,9 @@ TEST_F(CcuFallbackTest, ParamCacheHitNoFallbackNeeded)
     OpParam param = MakeParam();
     std::string algName = "ut_alg";
     ASSERT_EQ(
-        ut::CcuStubPresetCtx(comm, CacheKey("ut_alg", OpExecuteConfig::CCU_MS), "ut_alg", OpExecuteConfig::CCU_MS),
+        ut::CcuStubPresetCtx(
+            comm, CacheKey("ut_alg", OpExecuteConfig::CCU_MS), "ut_alg", OpExecuteConfig::CCU_MS, 1024,
+            static_cast<uint32_t>(HcclDataType::HCCL_DATA_TYPE_RESERVED)),
         HCCL_SUCCESS);
 
     ASSERT_EQ(CallParamCheck(comm, param, algName), HCCL_SUCCESS);
@@ -328,4 +336,77 @@ TEST_F(CcuFallbackTest, ParamCacheHitNoFallbackNeeded)
     EXPECT_EQ(static_cast<uint32_t>(param.opExecuteConfig), static_cast<uint32_t>(OpExecuteConfig::CCU_MS));
     EXPECT_EQ(algName, "ut_alg");
     EXPECT_EQ(g_ccuStub.setCommEngineCnt, 0);
+}
+
+/* ==================== 回退缓存条目数据量指纹（count/dataType） ==================== */
+
+TEST_F(CcuFallbackTest, DataFingerprintExtraction)
+{
+    // 指纹提取口径锁定：非变长算子取 DataDes.count/dataType；变长算子（A2AV/VC、AGV、
+    // RSV、HALF_A2AV、batch）各 rank 数据量互不相同且 DataDes 联合体被指针字段覆盖，
+    // 无指纹（返回 false，条目恒视为可复用）；AllToAll 的 DataDes 联合体被
+    // all2AllVDataDes 覆盖，实际数据量取 sendCounts[0]（各 rank 一致，与 alltoall
+    // selector 的数据量口径一致），sendCounts 为空时按 0 处理
+    OpParam param = MakeParam();
+    param.DataDes.count = 1024;
+    param.DataDes.dataType = HcclDataType::HCCL_DATA_TYPE_FP32;
+    u64 count = 0;
+    uint32_t dataType = 0;
+    EXPECT_TRUE(ops_hccl::GetCcuFallbackDataFingerprint(param, count, dataType));
+    EXPECT_EQ(count, 1024U);
+    EXPECT_EQ(dataType, 4U); // HCCL_DATA_TYPE_FP32
+
+    EXPECT_FALSE(ops_hccl::GetCcuFallbackDataFingerprint(MakeParam(HcclCMDType::HCCL_CMD_ALLTOALLV), count, dataType));
+    EXPECT_FALSE(
+        ops_hccl::GetCcuFallbackDataFingerprint(MakeParam(HcclCMDType::HCCL_CMD_ALLGATHER_V), count, dataType));
+    EXPECT_FALSE(
+        ops_hccl::GetCcuFallbackDataFingerprint(MakeParam(HcclCMDType::HCCL_CMD_REDUCE_SCATTER_V), count, dataType));
+
+    OpParam a2aParam = MakeParam(HcclCMDType::HCCL_CMD_ALLTOALL);
+    u64 sendCounts[1] = {4096};
+    a2aParam.all2AllVDataDes.sendCounts = sendCounts;
+    a2aParam.all2AllVDataDes.sendType = HcclDataType::HCCL_DATA_TYPE_FP32;
+    EXPECT_TRUE(ops_hccl::GetCcuFallbackDataFingerprint(a2aParam, count, dataType));
+    EXPECT_EQ(count, 4096U);
+    a2aParam.all2AllVDataDes.sendCounts = nullptr; // 空指针按 0 处理，与 CalcCostTableDataSize 同口径
+    EXPECT_TRUE(ops_hccl::GetCcuFallbackDataFingerprint(a2aParam, count, dataType));
+    EXPECT_EQ(count, 0U);
+}
+
+TEST_F(CcuFallbackTest, ParamCacheHitFingerprintChangedReselectsWithoutRenegotiation)
+{
+    // 协商缓存"曾回退"命中 + 数据量变化：跳过协商（决策复用，不增加协商次数），按当次
+    // 数据量重选回退算法并覆写缓存条目——防止不同数据量复用首次回退算法（选错算法）
+    HcclComm comm = FakeComm(0x4007);
+    OpParam param = MakeParam();
+    param.DataDes.count = 1024;
+    std::string algName = "ut_alg";
+    ASSERT_EQ(
+        ut::CcuStubPresetCtx(
+            comm, CacheKey("ut_alg", OpExecuteConfig::CCU_MS), "ut_alg_aicpu", OpExecuteConfig::AICPU_TS, 1024,
+            static_cast<uint32_t>(HcclDataType::HCCL_DATA_TYPE_RESERVED)),
+        HCCL_SUCCESS);
+
+    param.DataDes.count = 2048; // 数据量变化：不重新协商，走重选分支
+    ASSERT_EQ(CallParamCheck(comm, param, algName), HCCL_SUCCESS);
+    EXPECT_EQ(g_negStub.gatherCnt, 0);     // 协商被跳过（决策复用）
+    EXPECT_EQ(g_ccuStub.reSelectorCnt, 1); // 按当次数据量重选
+    EXPECT_EQ(
+        static_cast<uint32_t>(g_ccuStub.lastReSelectorConfig),
+        static_cast<uint32_t>(OpExecuteConfig::AICPU_TS)); // 复用缓存的回退配置
+    FallbackCtxData cache{};
+    EXPECT_TRUE(ut::CcuStubGetCtx(comm, CacheKey("ut_alg", OpExecuteConfig::CCU_MS), cache));
+    EXPECT_EQ(cache.count, 2048U); // 条目按当次数据量覆写
+    EXPECT_EQ(cache.dataType, static_cast<uint32_t>(HcclDataType::HCCL_DATA_TYPE_RESERVED));
+    EXPECT_STREQ(cache.algName, "ut_alg_fallback"); // ReSelector 桩重选结果（当次 algName+后缀）
+
+    param.DataDes.count = 2048; // 数据量与条目一致：直接复用缓存结果，不再重选
+    // 复位引擎配置与 algName：真实路径每次算子入口重新构造 param（config 来自 comm 展开
+    // 模式、algName 来自初始选路），而本用例的两者均被上一次调用的 ReSelector 桩改写
+    param.opExecuteConfig = OpExecuteConfig::CCU_MS;
+    algName = "ut_alg";
+    ASSERT_EQ(CallParamCheck(comm, param, algName), HCCL_SUCCESS);
+    EXPECT_EQ(g_negStub.gatherCnt, 0);
+    EXPECT_EQ(g_ccuStub.reSelectorCnt, 1);
+    EXPECT_EQ(algName, "ut_alg_fallback");
 }

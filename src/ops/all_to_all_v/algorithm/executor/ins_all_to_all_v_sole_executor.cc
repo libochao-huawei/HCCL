@@ -296,6 +296,7 @@ REGISTER_EXEC_V2(
 REGISTER_ALG_ATTRS(
     CcuSchedAllToAllVSoleMesh, topo.supportLevel0Topos = LEVEL0_TOPO_MESH_1D | LEVEL0_TOPO_MESH_1D_CLOS;
     topo.maxTopoLevelNum = TOPO_LEVEL_NUM_2; topo.isSupportLevel0PcieMix = true; topo.requireAllMeshConnected = true;
+    topo.maxSupportRankSize = CCU_MESH_MAX_RANK_SIZE;
     topo.topoPrecondCheck = [](const TopoInfoWithNetLayerDetails* t) -> bool {
         if (t->level2UbRtp) {
             return false;
@@ -325,6 +326,7 @@ REGISTER_ALG_ATTRS(
     topo.maxTopoLevelNum = 1;
     topo.supportLevel0MeshTypes = MESH_TYPE_NOT_MESH | MESH_TYPE_SINGLE_DIE | MESH_TYPE_TWO_DIE_REGULAR;
     topo.isSupport2DieFullMesh = true; topo.isSupportLevel0PcieMix = true; topo.requireAllMeshConnected = true;
+    topo.maxSupportRankSize = CCU_MESH_MAX_RANK_SIZE;
     topo.topoPrecondCheck = [](const TopoInfoWithNetLayerDetails* t) -> bool {
         if (t->level2UbRtp) {
             return false;
@@ -357,10 +359,10 @@ REGISTER_ALG_ATTRS(
     CcuSchedAllToAllVSoleMeshMultiLink,
     topo.supportLevel0Topos = LEVEL0_TOPO_MESH_1D | LEVEL0_TOPO_MESH_1D_CLOS | LEVEL0_TOPO_CLOS;
     topo.minTopoLevelNum = 1; topo.maxTopoLevelNum = TOPO_LEVEL_NUM_2; op.isSupportInplace = false;
+    topo.maxSupportRankSize = CCU_MESH_MAX_RANK_SIZE;
     // 硬前提(强制指定/tuner均不可绕过): UBX机型(350L)由MultiJetty家族承接, 本算法排除
     // (机型为拓扑属性, 归硬检查, 与非V版 CcuSchedAllToAllSoleMeshMultiLink 同口径);
-    // 链路形态与rank让位窗口(大rank场景由本算法承接), 不设rank上限:
-    // 资源不足时由CCU资源协商统一回退AICPU
+    // 链路形态与rank让位窗口(大rank场景由本算法承接), rank上限统一走CCU_MESH_MAX_RANK_SIZE
     topo.topoPrecondCheck = [](const TopoInfoWithNetLayerDetails* t) -> bool {
         // 硬前提(强制指定/tuner均不可绕过): 纯CLOS level0(960 POD CLOS双平面)layer0为
         // POD级单实例交换网时topoLevelNums可为1, 两die均有CLOS链路可达全部对端, 允许
@@ -382,6 +384,7 @@ REGISTER_ALG_ATTRS(
     CcuSchedAllToAllVCSoleMeshMultiLink,
     topo.supportLevel0Topos = LEVEL0_TOPO_MESH_1D | LEVEL0_TOPO_MESH_1D_CLOS | LEVEL0_TOPO_CLOS;
     topo.minTopoLevelNum = 1; topo.maxTopoLevelNum = TOPO_LEVEL_NUM_2; op.isSupportInplace = false;
+    topo.maxSupportRankSize = CCU_MESH_MAX_RANK_SIZE;
     topo.topoPrecondCheck = [](const TopoInfoWithNetLayerDetails* t) -> bool {
         // 硬前提(同A2AV, 含上游daa50f8a迁移口径): CLOS level0允许单层; 其余形态要求
         // 两层拓扑; UBX/level2UbRtp排除, rank让位窗口(大rank场景由本算法承接)
@@ -396,8 +399,8 @@ REGISTER_EXEC_V2(
     CcuTempAlltoAllVMesh1D);
 REGISTER_ALG_ATTRS(
     CcuSchedAllToAllVSoleMeshMultiJetty, topo.supportLevel0Topos = LEVEL0_TOPO_MESH_1D_CLOS | LEVEL0_TOPO_MESH_1D;
-    topo.maxTopoLevelNum = TOPO_LEVEL_NUM_2; op.unsupportedDataTypes = UNSUPPORTED_INT8_AND_64BIT;
-    op.isSupportInplace = false;
+    topo.maxTopoLevelNum = TOPO_LEVEL_NUM_2; topo.maxSupportRankSize = CCU_MESH_MAX_RANK_SIZE;
+    op.unsupportedDataTypes = UNSUPPORTED_INT8_AND_64BIT; op.isSupportInplace = false;
     // 硬前提(强制指定/tuner均不可绕过): MESH_1D 需 UBX 机型(MultiJetty 链路仅 350L UBX 存在),
     // 原topoCustomCheck软策略会被HCCL_ALGO强制指定绕过, 导致非UBX拓扑误选后运行期失败
     topo.topoPrecondCheck = [](const TopoInfoWithNetLayerDetails* topo) -> bool {
@@ -414,8 +417,8 @@ REGISTER_EXEC_V2(
     CcuTempAlltoAllVMesh1D);
 REGISTER_ALG_ATTRS(
     CcuSchedAllToAllVCSoleMeshMultiJetty, topo.supportLevel0Topos = LEVEL0_TOPO_MESH_1D_CLOS | LEVEL0_TOPO_MESH_1D;
-    topo.maxTopoLevelNum = TOPO_LEVEL_NUM_2; op.unsupportedDataTypes = UNSUPPORTED_INT8_AND_64BIT;
-    op.isSupportInplace = false;
+    topo.maxTopoLevelNum = TOPO_LEVEL_NUM_2; topo.maxSupportRankSize = CCU_MESH_MAX_RANK_SIZE;
+    op.unsupportedDataTypes = UNSUPPORTED_INT8_AND_64BIT; op.isSupportInplace = false;
     // 硬前提同 V 侧: MESH_1D 需 UBX 机型, 软策略迁硬前提防止强制指定绕过
     topo.topoPrecondCheck = [](const TopoInfoWithNetLayerDetails* topo) -> bool {
         if (topo->level0Topo == Level0Shape::MESH_1D) {

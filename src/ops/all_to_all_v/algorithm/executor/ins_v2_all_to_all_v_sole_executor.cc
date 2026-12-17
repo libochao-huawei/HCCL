@@ -746,7 +746,8 @@ REGISTER_EXEC_V2(
 REGISTER_ALG_ATTRS(
     CcuSchedAllToAllSoleMesh, topo.supportLevel0Topos = LEVEL0_TOPO_MESH_1D | LEVEL0_TOPO_MESH_1D_CLOS;
     topo.maxTopoLevelNum = 1; topo.isSupportLevel0PcieMix = true; topo.requireAllMeshConnected = true;
-    op.isSupportInplace = false; topo.topoPrecondCheck = [](const TopoInfoWithNetLayerDetails* t) -> bool {
+    topo.maxSupportRankSize = CCU_MESH_MAX_RANK_SIZE; op.isSupportInplace = false;
+    topo.topoPrecondCheck = [](const TopoInfoWithNetLayerDetails* t) -> bool {
         if (t->level0Topo == Level0Shape::MESH_1D_CLOS) {
             return t->level0PcieMix && AutoSelectorBase::IsLayerAllConnetedWithTopo(t, 0, CommTopo::COMM_TOPO_1DMESH);
         }
@@ -758,7 +759,8 @@ REGISTER_EXEC_V2(
 REGISTER_ALG_ATTRS(
     CcuSchedAllToAllSoleMeshMultiLink, topo.minTopoLevelNum = 1;
     topo.supportLevel0Topos = LEVEL0_TOPO_MESH_1D | LEVEL0_TOPO_CLOS; topo.maxTopoLevelNum = TOPO_LEVEL_NUM_2;
-    op.isSupportInplace = false; topo.topoPrecondCheck = [](const TopoInfoWithNetLayerDetails* t) -> bool {
+    topo.maxSupportRankSize = CCU_MESH_MAX_RANK_SIZE; op.isSupportInplace = false;
+    topo.topoPrecondCheck = [](const TopoInfoWithNetLayerDetails* t) -> bool {
         // 硬前提(强制指定/tuner均不可绕过):
         // UBX机型(350L)由MultiJetty家族承接, 本算法排除(机型为拓扑属性, 归硬检查);
         // 纯CLOS level0(960 POD CLOS双平面): layer0为POD级单实例交换网时topoLevelNums可为1,
@@ -808,8 +810,8 @@ REGISTER_EXEC_V2(
     CcuTempAllToAllMesh1dMultiJetty);
 REGISTER_ALG_ATTRS(
     CcuSchedAllToAllSoleMeshMultiJetty, topo.supportLevel0Topos = LEVEL0_TOPO_MESH_1D_CLOS | LEVEL0_TOPO_MESH_1D;
-    topo.maxTopoLevelNum = TOPO_LEVEL_NUM_2; op.unsupportedDataTypes = UNSUPPORTED_INT8_AND_64BIT;
-    op.isSupportInplace = false;
+    topo.maxTopoLevelNum = TOPO_LEVEL_NUM_2; topo.maxSupportRankSize = CCU_MESH_MAX_RANK_SIZE;
+    op.unsupportedDataTypes = UNSUPPORTED_INT8_AND_64BIT; op.isSupportInplace = false;
     // 硬前提(强制指定/tuner均不可绕过): MESH_1D 需 UBX 机型(MultiJetty 链路仅 350L UBX 存在),
     // 原topoCustomCheck软策略会被HCCL_ALGO强制指定绕过, 导致非UBX拓扑误选后运行期失败
     topo.topoPrecondCheck = [](const TopoInfoWithNetLayerDetails* t) -> bool {

@@ -306,7 +306,8 @@ REGISTER_ALG_ATTRS(
     CcuSchedAllGatherVSoleMesh, topo.maxTopoLevelNum = 1;
     topo.supportLevel0Topos = LEVEL0_TOPO_MESH_1D | LEVEL0_TOPO_CLOS;
     topo.supportLevel0MeshTypes = MESH_TYPE_NOT_MESH | MESH_TYPE_SINGLE_DIE | MESH_TYPE_TWO_DIE_REGULAR;
-    topo.isSupport2DieFullMesh = true; topo.topoPrecondCheck = [](const TopoInfoWithNetLayerDetails* t) -> bool {
+    topo.isSupport2DieFullMesh = true; topo.maxSupportRankSize = CCU_MESH_MAX_RANK_SIZE;
+    topo.topoPrecondCheck = [](const TopoInfoWithNetLayerDetails* t) -> bool {
         // 硬前提: 纯CLOS level0(960 POD CLOS双平面)layer0为POD级单实例交换网时topoLevelNums可为1,
         // 允许单层(模板按die分组两kernel并行); CLOS分支同A2AV口径携带level2UbRtp排除
         // (与ins_all_to_all_v_sole_executor.cc保持一致, 避免三算子准入口径分叉); 其余形态按原单层语义

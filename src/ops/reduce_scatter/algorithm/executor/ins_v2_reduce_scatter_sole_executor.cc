@@ -516,6 +516,7 @@ REGISTER_ALG_ATTRS(
     topo.maxTopoLevelNum = TOPO_LEVEL_NUM_2; op.isSupportProd = false;
     op.unsupportedDataTypes = UNSUPPORTED_INT8_AND_64BIT; op.isSupportInplace = false;
     topo.isSupportLevel0PcieMix = true; topo.requireAllMeshConnected = true;
+    topo.maxSupportRankSize = CCU_MESH_MAX_RANK_SIZE;
     topo.topoPrecondCheck = [](const TopoInfoWithNetLayerDetails* topo) -> bool {
         if (topo->level2UbRtp) {
             return false;

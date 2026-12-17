@@ -29,6 +29,10 @@ enum class AlgoType : uint8_t;
 // 语义已收窄为 OmniPipe 专属，勿用于其它 CCU_SCHED 算法的 rank 上限
 constexpr uint32_t CCU_PIPELINE_MAX_RANK_SIZE = 64;
 
+// CCU mesh 类单级算法（mesh2die 类除外）最大支持的 rank 数：单级 mesh 平面内
+// 逐对端直接搬运会随 rank 数线性放大，超 128 卡的通信域不再选路单级 mesh 算法
+constexpr uint32_t CCU_MESH_MAX_RANK_SIZE = 128;
+
 // bitmask: bit position = static_cast<uint8_t>(Level0Shape)
 // Level0Shape::CLOS=0 → bit0, MESH_1D=1 → bit1, MESH_1D_CLOS=2 → bit2
 constexpr uint8_t LEVEL0_TOPO_CLOS = 0x01;         // 1 << CLOS(0)

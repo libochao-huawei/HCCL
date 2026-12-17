@@ -68,8 +68,10 @@ bool CcuStubHasCtx(HcclComm comm, const std::string& tag);
 bool CcuStubGetCtx(HcclComm comm, const std::string& tag, ops_hccl::FallbackCtxData& out);
 
 // 预置参数协商结果缓存（cache-hit 用例）：按 SUT 读取的 KV 语义写入回退终态
-HcclResult
-CcuStubPresetCtx(HcclComm comm, const std::string& tag, const std::string& algName, ops_hccl::OpExecuteConfig cfg);
+// （count/dataType 为条目数据量指纹，控制命中后走复用或重选分支）
+HcclResult CcuStubPresetCtx(
+    HcclComm comm, const std::string& tag, const std::string& algName, ops_hccl::OpExecuteConfig cfg, uint64_t count,
+    uint32_t dataType);
 } // namespace ut
 
 #endif

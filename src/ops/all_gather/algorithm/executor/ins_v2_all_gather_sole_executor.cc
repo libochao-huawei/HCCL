@@ -463,7 +463,7 @@ REGISTER_EXEC_V2(
 REGISTER_ALG_ATTRS(CcuSchedAllGatherSoleMesh, topo.isSupportLevel0PcieMix = true; topo.requireAllMeshConnected = true;
                    topo.maxTopoLevelNum = TOPO_LEVEL_NUM_2;
                    topo.supportLevel0Topos = LEVEL0_TOPO_MESH_1D | LEVEL0_TOPO_MESH_1D_CLOS;
-                   op.isSupportInplace = false);
+                   topo.maxSupportRankSize = CCU_MESH_MAX_RANK_SIZE; op.isSupportInplace = false);
 #endif // CANN_VERSION_NUM >= CANN_VERSION(9, 0, 0)
 
 #if CANN_VERSION_NUM >= CANN_VERSION(9, 0, 0)

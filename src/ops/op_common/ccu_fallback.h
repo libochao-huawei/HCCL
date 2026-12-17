@@ -19,6 +19,14 @@
 namespace ops_hccl {
 HcclResult CheckCcuResNegotiation(HcclComm comm, const OpParam& param, bool localResAvailable);
 
+// 提取回退数据量指纹（count/dataType）：回退后的算法由 ReSelector 按当次数据量选出，
+// 跨数据量直接复用会选错算法。变长算子（A2AV/VC、AGV、RSV、HALF_A2AV、batch）各 rank
+// 数据量互不相同且 DataDes 联合体被指针字段覆盖，无全域一致的数据量（返回 false）；
+// AllToAll 的 DataDes 联合体被 all2AllVDataDes 覆盖，实际数据量取 sendCounts[0]
+// （各 rank 一致，与 alltoall selector 的数据量口径一致）。条目复用判定与写入见
+// op_common.h 的 IsCcuFallbackCacheReusable / UpdateCcuFallbackCtx。
+bool GetCcuFallbackDataFingerprint(const OpParam& param, u64& count, uint32_t& dataType);
+
 HcclResult CheckCcuParamAndFallback(
     HcclComm comm, OpParam& param, std::unique_ptr<TopoInfoWithNetLayerDetails>& topoInfo, std::string& algName);
 } // namespace ops_hccl

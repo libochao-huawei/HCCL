@@ -102,6 +102,64 @@ HcclResult CheckCcuResNegotiation(HcclComm comm, const OpParam& param, bool loca
     return HCCL_SUCCESS;
 }
 
+// 回退结果缓存的数据量指纹（count/dataType）：回退后的算法由 ReSelector 按当次数据量
+// 选出，跨数据量直接复用会选错算法。数据量不进缓存 key（key 只含 algName+config，
+// rank 间必然一致，避免协商参与者分裂与缓存条目无界增长），改为记录在缓存条目内、
+// 命中时比较：相同直接复用缓存的回退算法，不同按当次数据量重选并覆写条目。
+// 变长算子（A2AV/VC、AGV、RSV、HALF_A2AV、batch）各 rank 数据量互不相同且 DataDes
+// 联合体被指针字段覆盖，无全域一致的数据量可比对，不做数据量敏感重选（恒复用缓存）；
+// AllToAll 的 DataDes 联合体被 all2AllVDataDes 覆盖，实际数据量取 sendCounts[0]
+// （各 rank 一致，与 alltoall selector 的数据量口径一致）。
+bool GetCcuFallbackDataFingerprint(const OpParam& param, u64& count, uint32_t& dataType)
+{
+    switch (param.opType) {
+        case HcclCMDType::HCCL_CMD_ALLTOALL: {
+            count = (param.all2AllVDataDes.sendCounts != nullptr) ?
+                        *reinterpret_cast<const u64*>(param.all2AllVDataDes.sendCounts) :
+                        0;
+            dataType = static_cast<uint32_t>(param.all2AllVDataDes.sendType);
+            return true;
+        }
+        case HcclCMDType::HCCL_CMD_ALLTOALLV:
+        case HcclCMDType::HCCL_CMD_ALLTOALLVC:
+        case HcclCMDType::HCCL_CMD_HALF_ALLTOALLV:
+        case HcclCMDType::HCCL_CMD_ALLGATHER_V:
+        case HcclCMDType::HCCL_CMD_REDUCE_SCATTER_V:
+        case HcclCMDType::HCCL_CMD_BATCH_SEND_RECV:
+            return false;
+        default:
+            count = param.DataDes.count;
+            dataType = static_cast<uint32_t>(param.DataDes.dataType);
+            return true;
+    }
+}
+
+// 缓存条目记录的回退时数据量指纹与当前一致时可直接复用缓存的回退算法；
+// 变长算子无全域一致数据量（指纹恒视为一致）。HcclExecOp 回退缓存与 CCU 参数
+// 协商缓存的"曾回退"命中分支共用本判定（声明见 op_common.h）。
+bool IsCcuFallbackCacheReusable(const OpParam& param, const FallbackCtxData& ctxData)
+{
+    u64 count = 0;
+    uint32_t dataType = 0;
+    if (!GetCcuFallbackDataFingerprint(param, count, dataType)) {
+        return true;
+    }
+    return count == ctxData.count && dataType == ctxData.dataType;
+}
+
+// 回退结果缓存条目写入/覆写：algName（回退后算法）+ 引擎配置 + 数据量指纹
+HcclResult UpdateCcuFallbackCtx(FallbackCtxData& ctxData, const std::string& algName, const OpParam& param)
+{
+    int copyRet = sprintf_s(ctxData.algName, sizeof(ctxData.algName), "%s", algName.c_str());
+    if (copyRet <= 0) {
+        HCCL_ERROR("[%s] sprintf_s for algName failed, ret[%d].", __func__, copyRet);
+        return HCCL_E_INTERNAL;
+    }
+    (void)GetCcuFallbackDataFingerprint(param, ctxData.count, ctxData.dataType); // 变长算子保持原值0
+    ctxData.opExecuteConfig = param.opExecuteConfig;
+    return HCCL_SUCCESS;
+}
+
 static HcclResult IsCommExpansionModeCcu(HcclComm comm, bool& isCommCcuMode)
 {
     isCommCcuMode = false;
@@ -236,6 +294,8 @@ HcclResult CheckCcuParamAndFallback(
     }
 
     // 以传入的algName与opExecuteConfig为key查询协商结果缓存，命中则跳过跨rank协商
+    // （key 不含数据量维度：协商结果只与各 rank 引擎配置有关，且 key 必须保持 rank 间
+    // 一致，避免部分 rank 命中跳过协商原语造成全域集合通信参与者分裂）
     std::string cacheTag
         = algName + "_" + std::to_string(static_cast<uint32_t>(param.opExecuteConfig)) + "_ccuParamCache";
     void* cacheCtx = nullptr;
@@ -249,14 +309,24 @@ HcclResult CheckCcuParamAndFallback(
                 static_cast<uint32_t>(ctxData->opExecuteConfig));
             return HCCL_SUCCESS;
         }
-        // 此前该key发生过回退，直接应用缓存的回退结果
+        if (IsCcuFallbackCacheReusable(param, *ctxData)) {
+            // 此前该key发生过回退且数据量未变化，直接复用缓存的回退结果
+            HCCL_INFO(
+                "[%s] cache hit, apply cached fallback, algName[%s], opExecuteConfig[%u].", __func__, ctxData->algName,
+                static_cast<uint32_t>(ctxData->opExecuteConfig));
+            param.opExecuteConfig = ctxData->opExecuteConfig;
+            CHK_RET(SetCommEngine(param));
+            algName = ctxData->algName;
+            CHK_RET(SetOpParamAlgTag(param, algName));
+            return HCCL_SUCCESS;
+        }
+        // 数据量已变化：回退后的算法选择依赖数据量，复用首次回退算法会选错；
+        // 跳过协商（决策可复用），按当次数据量重选算法并覆写缓存条目
         HCCL_INFO(
-            "[%s] cache hit, apply cached fallback, algName[%s], opExecuteConfig[%u].", __func__, ctxData->algName,
-            static_cast<uint32_t>(ctxData->opExecuteConfig));
-        param.opExecuteConfig = ctxData->opExecuteConfig;
-        CHK_RET(SetCommEngine(param));
-        algName = ctxData->algName;
-        CHK_RET(SetOpParamAlgTag(param, algName));
+            "[%s] cache hit, data fingerprint changed, reselect fallback algo by current data, opExecuteConfig[%u].",
+            __func__, static_cast<uint32_t>(ctxData->opExecuteConfig));
+        CHK_RET(ReSelector(comm, param, topoInfo, algName, ctxData->opExecuteConfig));
+        CHK_RET(UpdateCcuFallbackCtx(*ctxData, algName, param));
         return HCCL_SUCCESS;
     }
 
@@ -307,17 +377,15 @@ HcclResult CheckCcuParamAndFallback(
             static_cast<uint32_t>(lowestConfig));
     }
 
-    // 缓存协商结束后的最终algName与opExecuteConfig，后续同key调用跳过协商
+    // 缓存协商结束后的最终algName与opExecuteConfig（含数据量指纹），后续同key调用跳过协商
     void* newCtx = nullptr;
     CHK_RET(HcclEngineCtxCreate(comm, cacheTag.c_str(), CommEngine::COMM_ENGINE_CCU, sizeof(FallbackCtxData), &newCtx));
     auto* ctxData = static_cast<FallbackCtxData*>(newCtx);
-    int copyRet = sprintf_s(ctxData->algName, sizeof(ctxData->algName), "%s", algName.c_str());
-    if (copyRet <= 0) {
-        HCCL_ERROR("[%s] sprintf_s for algName failed, ret[%d].", __func__, copyRet);
+    HcclResult updRet = UpdateCcuFallbackCtx(*ctxData, algName, param);
+    if (updRet != HCCL_SUCCESS) {
         (void)HcclEngineCtxDestroy(comm, cacheTag.c_str(), CommEngine::COMM_ENGINE_CCU);
-        return HCCL_E_INTERNAL;
+        return updRet;
     }
-    ctxData->opExecuteConfig = param.opExecuteConfig;
     return HCCL_SUCCESS;
 }
 } // namespace ops_hccl

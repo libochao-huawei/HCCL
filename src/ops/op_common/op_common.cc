@@ -1016,12 +1016,9 @@ HcclResult FallbackOp(
     auto memsetRet = memset_s(ctxData, fallbackCtxSize, 0, fallbackCtxSize);
     CHK_PRT_RET(memsetRet != EOK, HCCL_ERROR("[%s] failed to memset fallbackCtx.", __func__), HCCL_E_INTERNAL);
     CHK_RET(ReSelector(comm, param, topoInfo, algName, nextConfig));
-    auto copyRet = sprintf_s(ctxData->algName, sizeof(ctxData->algName), "%s", algName.c_str());
-    if (copyRet <= 0) {
-        HCCL_ERROR("[%s] failed to fill algName", __func__);
-        return HCCL_E_INTERNAL;
-    }
-    ctxData->opExecuteConfig = param.opExecuteConfig;
+    // 写入回退结果与当次数据量指纹：后续同 key 命中时数据量一致直接复用，
+    // 不一致则按当次数据量重选（见 HcclExecOp 回退缓存命中分支）
+    CHK_RET(UpdateCcuFallbackCtx(*ctxData, algName, param));
     CHK_RET(HcclExecOp(comm, param, topoInfo, algName, resPack));
     return HCCL_SUCCESS;
 }
@@ -1082,6 +1079,8 @@ HcclResult ReSelector(
 
 HcclResult SetOpParamFallbackTag(OpParam& param, const std::string& algName)
 {
+    // 回退缓存 key 保持 algName+fallback（rank 间一致）：数据量敏感性由缓存条目内的
+    // 数据量指纹承担（命中时比较，见 HcclExecOp 回退缓存命中分支），不进 key
     auto fallbackRet = sprintf_s(param.fallbackTag, sizeof(param.fallbackTag), "%s_%s", algName.c_str(), "fallback");
     if (fallbackRet <= 0) {
         HCCL_ERROR("[%s] failed to fill fallbackTag", __func__);
@@ -1486,16 +1485,34 @@ HcclResult HcclExecOp(
     uint64_t fallbackCtxSize = 0;
     CHK_RET(SetOpParamFallbackTag(param, algName));
     if (HcclEngineCtxGet(comm, param.fallbackTag, param.engine, &fallbackCtx, &fallbackCtxSize) == HCCL_SUCCESS) {
-        HCCL_INFO("[HcclExecOp] Engine ctx exists, try to fallback.");
         auto* ctxData = static_cast<FallbackCtxData*>(fallbackCtx);
-        std::string newAlgName = ctxData->algName;
+        if (fallbackCtxSize < sizeof(FallbackCtxData)) {
+            HCCL_ERROR(
+                "[HcclExecOp] fallback ctx size[%llu] invalid, fallbackTag[%s].",
+                static_cast<unsigned long long>(fallbackCtxSize), param.fallbackTag);
+            return HCCL_E_INTERNAL;
+        }
+        if (IsCcuFallbackCacheReusable(param, *ctxData)) {
+            // 数据量与回退时一致（或变长算子）：直接复用缓存的回退结果
+            std::string newAlgName = ctxData->algName;
+            HCCL_INFO(
+                "[HcclExecOp] Engine ctx exists, cached algo[%s], config[%u].", newAlgName.c_str(),
+                static_cast<uint32_t>(ctxData->opExecuteConfig));
+            param.opExecuteConfig = ctxData->opExecuteConfig;
+            CHK_RET(SetCommEngine(param));
+            CHK_RET(SetOpParamAlgTag(param, newAlgName));
+            CHK_RET(HcclExecOp(comm, param, topoInfo, newAlgName, resPack));
+            return HCCL_SUCCESS;
+        }
+        // 数据量已变化：回退后的算法选择依赖数据量，复用首次回退算法会选错；
+        // 复用缓存的回退配置，按当次数据量重选算法并覆写缓存条目
         HCCL_INFO(
-            "[HcclExecOp] Cached algo[%s], config[%u].", newAlgName.c_str(),
+            "[HcclExecOp] Engine ctx exists, data fingerprint changed, reselect fallback algo by current data, "
+            "config[%u].",
             static_cast<uint32_t>(ctxData->opExecuteConfig));
-        param.opExecuteConfig = ctxData->opExecuteConfig;
-        CHK_RET(SetCommEngine(param));
-        CHK_RET(SetOpParamAlgTag(param, newAlgName));
-        CHK_RET(HcclExecOp(comm, param, topoInfo, newAlgName, resPack));
+        CHK_RET(ReSelector(comm, param, topoInfo, algName, ctxData->opExecuteConfig));
+        CHK_RET(UpdateCcuFallbackCtx(*ctxData, algName, param));
+        CHK_RET(HcclExecOp(comm, param, topoInfo, algName, resPack));
         return HCCL_SUCCESS;
     }
 
