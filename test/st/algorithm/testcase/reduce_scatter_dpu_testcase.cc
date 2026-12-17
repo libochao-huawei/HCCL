@@ -183,6 +183,7 @@ protected:
 
 namespace {
 constexpr const char* SEQ_DPU_3LEVEL_HCCL_ALGO = "reducescatter:sequence{level0=meshconcur,level1=nhr,level2=mesh}";
+constexpr const char* SEQ_DPU_2LEVEL_HCCL_ALGO = "reducescatter:sequence{level0=mesh,level1=mesh}";
 } // namespace
 
 // 指定 HCCL_ALGO 运行: costmodel 过滤后仅剩目标算法, 用于定向覆盖三级路径;
@@ -349,6 +350,20 @@ TEST_F(ST_REDUCE_SCATTER_SEQUENCE_DPU_TEST, seq_dpu_fallback_2level_topology_8x2
     TopoMeta topoMeta;
     GenTopoMeta(topoMeta, 1, 2, 8);
     RunReduceScatterDpuDefault(topoMeta, 512, HcclDataType::HCCL_DATA_TYPE_FP32, HcclReduceOp::HCCL_REDUCE_SUM);
+}
+
+// 二级拓扑多轮(z=1, 单超节点): 覆盖 OrchestrateLoop 多轮推进与尾轮切分
+// 阈值推导: R=16(d0=8,d1=2), multiplier=max(d0*d1,d1)=16, 仿真CCL 200MB(sim_npu.cc SIZE_200MB);
+// 窗口 = 200MB/2/16/4 = 1,638,400 count, 故 2,000,000 = 2 轮(尾轮 361,600)。
+// 仿真CCL尺寸或拓扑参数变化时需同步复核, 否则用例静默退化为单轮。
+// 钉住二级 Sequence 并断言命中: 默认选路受 cost 竞争影响, 回退时用例照常绿=改动路径零覆盖
+TEST_F(ST_REDUCE_SCATTER_SEQUENCE_DPU_TEST, seq_dpu_fallback_2level_topology_8x2_multi_loop)
+{
+    TopoMeta topoMeta;
+    GenTopoMeta(topoMeta, 1, 2, 8);
+    RunReduceScatterDpuWithAlgo(
+        SEQ_DPU_2LEVEL_HCCL_ALGO, topoMeta, 2000000, HcclDataType::HCCL_DATA_TYPE_FP32, HcclReduceOp::HCCL_REDUCE_SUM);
+    ExpectAlgoHitExact("DpuReduceScatterSequenceMeshMesh");
 }
 
 // 三级非对称拓扑: 三级 Sequence 对称性准入不通过, 回退其他算法且结果正确

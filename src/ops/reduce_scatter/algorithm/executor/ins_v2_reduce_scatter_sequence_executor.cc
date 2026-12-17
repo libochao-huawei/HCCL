@@ -255,7 +255,7 @@ HcclResult InsV2ReduceScatterSequenceExecutor<AlgTopoMatch, InsAlgTemplate0, Ins
     tempAlgParamsInter.buffInfo.hcclBuffType = BufferType::HCCL_BUFFER;
     tempAlgParamsInter.buffInfo.inputPtr = param.inputPtr;
     tempAlgParamsInter.buffInfo.outputPtr = cclOutMem.addr;
-    tempAlgParamsInter.buffInfo.hcclBuff = cclInMem; // ! 待验证这样使用是否能正常输出到CCL-IN，或者这里改用CCL-OUT
+    tempAlgParamsInter.buffInfo.hcclBuff = cclInMem; // 框内scratch复用ccl-in，inter*d1主导时铺满半区；ccl-out留框内输出
 
     // 构建框内template
     std::shared_ptr<InsAlgTemplate0> algTemplateInter
@@ -267,7 +267,7 @@ HcclResult InsV2ReduceScatterSequenceExecutor<AlgTopoMatch, InsAlgTemplate0, Ins
     tempAlgParamsIntra.buffInfo.outBuffType = BufferType::OUTPUT;
     tempAlgParamsIntra.buffInfo.hcclBuffType = BufferType::HCCL_BUFFER;
     tempAlgParamsIntra.buffInfo.inputPtr
-        = cclOutMem.addr; // ! 如果上面验证有问题，这里改成用CCL-OUT做输入，CCL-IN做Buffer
+        = cclOutMem.addr; // 框内规约结果落ccl-out半区，框间以此为输入（已验证布局，勿对调）
     tempAlgParamsIntra.buffInfo.outputPtr = param.outputPtr;
     tempAlgParamsIntra.buffInfo.hcclBuff = cclInMem;
 
@@ -313,13 +313,22 @@ HcclResult InsV2ReduceScatterSequenceExecutor<AlgTopoMatch, InsAlgTemplate0, Ins
     templateResourceIntra.dpuThreadNotifyIdxOnMain = resCtx.notifyNumOnMainThread + 1;
     templateResourceIntra.isHcommChannelDrainSupported = resCtx.isHcommChannelDrainSupported;
 
-    // 中转内存单次最多能够接受的output count，注意是count不是size
+    // 单轮容量（count，注意是count不是size）：ccl-in 半区承载框内 mesh 落货（repeatNum=d1 × d0 槽 ×
+    // 窗口 = R×窗口 个元素），框内输出在 ccl-out 半区不与之重叠 → 真实约束
+    // R×窗口×dataTypeSize ≤ cclBuff/2（字节），即窗口（count）= cclIn/multiplier/dataTypeSize。
+    // 原公式额外除以的 2 无驻留依据，去除后窗口扩为原 2 倍；商随之补归零守卫（容量归零时原为除零崩溃）。
     if (templateScratchMultiplier == 0) {
         HCCL_ERROR("[%s] templateScratchMultiplier is 0, division by zero.", __func__);
         return HCCL_E_INTERNAL;
     }
-    u64 maxCountPerLoop = tempAlgParamsInter.buffInfo.hcclBuff.size / 2 / templateScratchMultiplier
-                          / HCCL_MIN_SLICE_ALIGN * HCCL_MIN_SLICE_ALIGN / dataTypeSize_;
+    u64 maxCountPerLoop = tempAlgParamsInter.buffInfo.hcclBuff.size / templateScratchMultiplier / HCCL_MIN_SLICE_ALIGN
+                          * HCCL_MIN_SLICE_ALIGN / dataTypeSize_;
+    if (maxCountPerLoop == 0) {
+        HCCL_ERROR(
+            "[%s] maxCountPerLoop is 0, templateScratchMultiplier[%llu] too large for cclInSize[%llu]", __func__,
+            static_cast<u64>(templateScratchMultiplier), static_cast<u64>(tempAlgParamsInter.buffInfo.hcclBuff.size));
+        return HCCL_E_INTERNAL;
+    }
     // 计算loopTimes
     u64 loopTimes = dataCount_ / maxCountPerLoop + static_cast<u64>(dataCount_ % maxCountPerLoop != 0);
     u64 processedDataCount = 0;
@@ -330,7 +339,7 @@ HcclResult InsV2ReduceScatterSequenceExecutor<AlgTopoMatch, InsAlgTemplate0, Ins
         // 框内的数据偏移和搬运计算
         tempAlgParamsInter.count = currDataCount;
         tempAlgParamsInter.buffInfo.inBuffBaseOff = processedDataCount * dataTypeSize_;
-        tempAlgParamsInter.buffInfo.outBuffBaseOff = 0; // 从user-in搬运到ccl-in，最终输出到ccl-in上面
+        tempAlgParamsInter.buffInfo.outBuffBaseOff = 0; // 规约结果写ccl-out偏移0；ccl-in仅作scratch非输出
         tempAlgParamsInter.buffInfo.hcclBuffBaseOff = 0;
 
         tempAlgParamsInter.sliceSize = currDataCount * dataTypeSize_;
