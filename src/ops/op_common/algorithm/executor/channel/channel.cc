@@ -1064,7 +1064,7 @@ HcclResult GetTopoTypeByLink(HcclComm comm, uint32_t netLayer, CommLink& link, C
         }
         HCCL_WARNING("[%s]No Endpoint matches on TopoInst[%u].", __func__, topoInstId);
     }
-    HCCL_ERROR("[%s]Cannot get TopoType by Link.", __func__);
+    HCCL_WARNING("[%s]Cannot get TopoType by Link.", __func__);
     return HCCL_E_INTERNAL;
 #endif
 }
@@ -1149,6 +1149,23 @@ HcclResult ProcessLinksForChannel(
     return HCCL_SUCCESS;
 }
 
+#ifndef AICPU_COMPILE
+// 由链路两端 endpoint 构造 channelDesc（不做拓扑判断，供 MultiJetty 建链路径共用）
+static void BuildChannelDescFromLink(const CommLink& link, u32 remoteRank, HcclChannelDesc& channelDesc)
+{
+    HcclChannelDescInit(&channelDesc, 1);
+    channelDesc.remoteRank = remoteRank;
+    channelDesc.localEndpoint.protocol = link.srcEndpointDesc.protocol;
+    channelDesc.localEndpoint.commAddr = link.srcEndpointDesc.commAddr;
+    channelDesc.localEndpoint.loc = link.srcEndpointDesc.loc;
+    channelDesc.remoteEndpoint.protocol = link.dstEndpointDesc.protocol;
+    channelDesc.remoteEndpoint.commAddr = link.dstEndpointDesc.commAddr;
+    channelDesc.remoteEndpoint.loc = link.dstEndpointDesc.loc;
+    channelDesc.channelProtocol = link.srcEndpointDesc.protocol;
+    channelDesc.notifyNum = NORMAL_NOTIFY_NUM;
+}
+#endif
+
 HcclResult ProcessLinksForChannelMutiJetty(
     HcclComm comm, CommProtocol& expectedProtocol, std::vector<CommLink>& linkList, u32 myRank, u32 remoteRank,
     uint32_t netLayer, std::vector<HcclChannelDesc>& channels, bool exceptMesh, bool isIsolation)
@@ -1180,20 +1197,13 @@ HcclResult ProcessLinksForChannelMutiJetty(
         }
         CHK_RET(GetTopoTypeByLink(comm, netLayer, linkList[idx], topoType));
         HcclChannelDesc channelDesc;
-        HcclChannelDescInit(&channelDesc, 1);
-        channelDesc.remoteRank = remoteRank;
-        channelDesc.localEndpoint.protocol = linkList[idx].srcEndpointDesc.protocol;
-        channelDesc.localEndpoint.commAddr = linkList[idx].srcEndpointDesc.commAddr;
-        channelDesc.localEndpoint.loc = linkList[idx].srcEndpointDesc.loc;
-        channelDesc.remoteEndpoint.protocol = linkList[idx].dstEndpointDesc.protocol;
-        channelDesc.remoteEndpoint.commAddr = linkList[idx].dstEndpointDesc.commAddr;
-        channelDesc.remoteEndpoint.loc = linkList[idx].dstEndpointDesc.loc;
-        channelDesc.channelProtocol = linkList[idx].srcEndpointDesc.protocol;
-        channelDesc.notifyNum = NORMAL_NOTIFY_NUM;
+        BuildChannelDescFromLink(linkList[idx], remoteRank, channelDesc);
         HCCL_INFO(
             "[CalcChannelRequestMeshClos]Get channel request between %u and %u with protocol %u "
             "and topoType %u.",
             myRank, channelDesc.remoteRank, channelDesc.remoteEndpoint.protocol, topoType);
+        // CLOS 对角判断与 BuildMultiJettyChannelsForLayer 的就地判断条件一致（P2P 侧不经 CHK_RET 避免ERROR
+        // call trace），修改筛选条件时两处需同步。
         if (topoType == CommTopo::COMM_TOPO_CLOS
             && IsPortEqual(linkList[idx].srcEndpointDesc, linkList[idx].dstEndpointDesc, isIsolation)) {
             tempChannels.push_back(channelDesc);
@@ -1462,12 +1472,23 @@ HcclResult CreateChannelRequestByRankId(
 }
 
 #ifndef AICPU_COMPILE
-// 返回值：非空=本层建链成功；空=本层无可用链路（调用方回退原有单链路逻辑）。多通道路径为机会性优化，
-// 链路分类失败等环境条件一律回退而非报错（两端同拓扑确定对称，回退后行为一致）。
+// P2P Send/Recv 多通道建链专用，仅 CreateChannelRequestByRankIdMultiChannel 调用，集合通信不经过。
+// 按拓扑类型筛出本层的 CLOS 对角链路并构造通道，拿不到或分类失败时返回空，由调用方回退单链路。
 static HcclResult BuildMultiJettyChannelsForLayer(
     HcclComm comm, CommProtocol primaryProtocol, u32 myRank, u32 remoteRank, uint32_t netLayer,
     std::vector<HcclChannelDesc>& outChannels)
 {
+#if CANN_VERSION_NUM < CANN_VERSION(9, 1, 0)
+    // 9.1.0 之前 GetTopoTypeByLink/IsPortEqual 无真实实现（CommAddr.eid 字段不存在），不提供多通道建链，
+    // 由调用方回退单链路（与原经 ProcessLinksForChannelMutiJetty 返回 HCCL_E_NOT_SUPPORT 后的回退一致）。
+    (void)comm;
+    (void)primaryProtocol;
+    (void)myRank;
+    (void)remoteRank;
+    (void)netLayer;
+    (void)outChannels;
+    return HCCL_SUCCESS;
+#else
     CommLink* linkList = nullptr;
     u32 listSize = 0;
     CHK_RET(HcclRankGraphGetLinks(comm, netLayer, myRank, remoteRank, &linkList, &listSize));
@@ -1476,17 +1497,25 @@ static HcclResult BuildMultiJettyChannelsForLayer(
     }
     std::vector<CommLink> links(linkList, linkList + listSize);
     // 取 CLOS 对角 binding口（PG口）聚合通道：单通道已聚合全部物理端口带宽，P2P 两卡场景无需拆物理口
-    // 分类失败（含编译期空桩 NOT_SUPPORT、"Cannot get TopoType"等）视为本层无多通道可用，回退原有单链路逻辑：
-    // 两端查询同一拓扑、失败确定对称，回退后两端行为一致（该类失败在部分机型为正常环境条件）
-    HcclResult mjRet = ProcessLinksForChannelMutiJetty(
-        comm, primaryProtocol, links, myRank, remoteRank, netLayer, outChannels, false, false);
-    if (mjRet != HcclResult::HCCL_SUCCESS) {
-        HCCL_WARNING(
-            "[BuildMultiJettyChannelsForLayer] myRank=%u, rank=%u, netLayer=%u, linkNum=%u "
-            "ProcessLinksForChannelMutiJetty ret=%d, fallback to single channel.",
-            myRank, remoteRank, netLayer, listSize, static_cast<int>(mjRet));
-        return HCCL_SUCCESS;
+    // 不调 ProcessLinksForChannelMutiJetty（其内部 CHK_RET 会打 ERROR call trace），判断条件与之一致：
+    // 任一链路分类失败则整层放弃，回退单链路；全部成功后才并入 outChannels
+    std::vector<HcclChannelDesc> tempChannels;
+    for (u32 idx = 0; idx < links.size(); idx++) {
+        if (links[idx].linkAttr.linkProtocol != primaryProtocol) {
+            continue;
+        }
+        CommTopo topoType;
+        if (GetTopoTypeByLink(comm, netLayer, links[idx], topoType) != HcclResult::HCCL_SUCCESS) {
+            return HCCL_SUCCESS;
+        }
+        if (topoType == CommTopo::COMM_TOPO_CLOS
+            && IsPortEqual(links[idx].srcEndpointDesc, links[idx].dstEndpointDesc, false)) {
+            HcclChannelDesc channelDesc;
+            BuildChannelDescFromLink(links[idx], remoteRank, channelDesc);
+            tempChannels.push_back(channelDesc);
+        }
     }
+    outChannels.insert(outChannels.end(), tempChannels.begin(), tempChannels.end());
     // PG口 eid 恒为 127 且每对 rank 唯一（多物理口在 hcomm 内聚合为单通道），无需排序配对
 
     // 无 CLOS 对角的拓扑（仅 mesh 单链路类型）回退原有单链路逻辑
@@ -1499,7 +1528,7 @@ static HcclResult BuildMultiJettyChannelsForLayer(
             continue;
         }
         CommTopo linkTopoType;
-        // 拓扑不可分类的链路跳过（GetTopoTypeByLink 内部已打错误日志）
+        // 拓扑不可分类的链路跳过（GetTopoTypeByLink 失败时已打 WARNING 日志）
         if (GetTopoTypeByLink(comm, netLayer, links[idx], linkTopoType) == HcclResult::HCCL_SUCCESS
             && linkTopoType == CommTopo::COMM_TOPO_1DMESH) {
             CHK_RET(CreateChannelFromLink(
@@ -1516,6 +1545,7 @@ static HcclResult BuildMultiJettyChannelsForLayer(
         outChannels.resize(maxChannelNum);
     }
     return HCCL_SUCCESS;
+#endif // CANN_VERSION_NUM >= CANN_VERSION(9, 1, 0)
 }
 #endif // AICPU_COMPILE
 
