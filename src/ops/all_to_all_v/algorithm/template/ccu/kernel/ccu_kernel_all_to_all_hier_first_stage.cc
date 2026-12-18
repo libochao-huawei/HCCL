@@ -26,7 +26,7 @@ static CcuResult InitResource(AllToAllHierFirstStageContext& ctx)
             arg->groupSize, arg->peerSliceNum);
         return CcuResult::CCU_E_INTERNAL;
     }
-    if (arg->groupSize > 1 && arg->channelCount != arg->groupSize - 1) {
+    if (arg->channelCount != arg->groupSize - 1) {
         HCCL_ERROR(
             "[CcuAllToAllHierFirstStageKernel][%s] channelCount[%u] != groupSize-1[%u].", __func__, arg->channelCount,
             arg->groupSize - 1);
@@ -148,6 +148,24 @@ static void CalcSrcDstAddrs(
     }
 }
 
+static CcuResult LocalCopyForMyRank(AllToAllHierFirstStageContext& ctx, const ccu::Variable& dstSlotAdv)
+{
+    const auto* arg = ctx.arg;
+    ccu::LocalAddr localSrc;
+    ccu::LocalAddr localDst;
+    CalcColAddrs(ctx, arg->myAlgRank, ctx.localCclBuff, ctx.myToken, true, localSrc, localDst);
+    for (uint32_t i = 0; i < arg->peerSliceNum; i++) {
+        if (i > 0) {
+            localSrc.addr += ctx.blockStride;
+            localDst.addr += dstSlotAdv;
+        }
+        ctx.tmpSrc = localSrc;
+        ctx.tmpDst = localDst;
+        CCU_CHK_RET(GroupCopy(ctx, ctx.tmpDst, ctx.tmpSrc, ctx.groupOpSize, GetCcuVersion()));
+    }
+    return CCU_SUCCESS;
+}
+
 static CcuResult DoAlltoAll(AllToAllHierFirstStageContext& ctx)
 {
     const auto* arg = ctx.arg;
@@ -156,13 +174,13 @@ static CcuResult DoAlltoAll(AllToAllHierFirstStageContext& ctx)
     ccu::Variable dstSlotAdv;
     CalcSrcDstAddrs(ctx, src, dst, dstSlotAdv);
 
+    // 所有对端的 Write 全部下发，中间不等待
     uint32_t channelIdx = 0;
     uint32_t sigIdx = 0;
     for (uint32_t p = 0; p < arg->groupSize; p++) {
         if (p == arg->myAlgRank) {
             continue;
         }
-        uint32_t batchStart = sigIdx;
         for (uint32_t i = 0; i < arg->peerSliceNum; i++) {
             if (i > 0) {
                 src[channelIdx].addr += ctx.blockStride;
@@ -177,22 +195,16 @@ static CcuResult DoAlltoAll(AllToAllHierFirstStageContext& ctx)
             CCU_ELSE { CCU_CHK_RET(ctx.eventGroup.Record(sigIdx)); }
             sigIdx++;
         }
-        CCU_CHK_RET(ctx.eventGroup.WaitRange(batchStart, sigIdx));
         channelIdx++;
     }
 
-    ccu::LocalAddr localSrc;
-    ccu::LocalAddr localDst;
-    CalcColAddrs(ctx, arg->myAlgRank, ctx.localCclBuff, ctx.myToken, true, localSrc, localDst);
-    for (uint32_t i = 0; i < arg->peerSliceNum; i++) {
-        if (i > 0) {
-            localSrc.addr += ctx.blockStride;
-            localDst.addr += dstSlotAdv;
-        }
-        ctx.tmpSrc = localSrc;
-        ctx.tmpDst = localDst;
-        CCU_CHK_RET(GroupCopy(ctx, ctx.tmpDst, ctx.tmpSrc, ctx.groupOpSize, GetCcuVersion()));
-    }
+    // 远端 Write 已全部下发，此时做本地份，可与在途的远端 Write 重叠
+    CCU_CHK_RET(LocalCopyForMyRank(ctx, dstSlotAdv));
+
+    // 统一等待一次。本地份由 GroupCopy 同步完成，不占信号位，
+    // 信号位与远端 Write 或 Record 一一对应，所以可以用 WaitAll；
+    // 如果以后本地份也占用信号位，需要改为 WaitAllExcept
+    CCU_CHK_RET(ctx.eventGroup.WaitAll());
     return CCU_SUCCESS;
 }
 

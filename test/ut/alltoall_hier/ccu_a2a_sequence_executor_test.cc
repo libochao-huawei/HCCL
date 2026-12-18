@@ -284,7 +284,8 @@ TEST_F(CcuA2ASequenceExecutorTest, BuildStageTemplatesDegenerateLevelRejected)
     EXPECT_EQ(executor.BuildStageTemplates(aicpuParam), HcclResult::HCCL_E_INTERNAL);
 }
 
-// CcuSched 界内返回两段实算；夹具两级均 CLOS → 标定 kernelNum=8，C = 2µs×8+2µs = 18µs/段，合计 36e-6；B/D 恒 0
+// CcuSched 界内返回两段实算；夹具两级均 CLOS、d0=8/d1=2，两段 C 为 42µs 和 18µs（d1=2 触发 CLOS 下限 8），
+// 合计 60e-6；B/D 恒 0
 TEST_F(CcuA2ASequenceExecutorTest, CalcCostCoeffCcuSchedInBoundsReturnsTwoSegParams)
 {
     TestSeqExecutor executor;
@@ -296,12 +297,12 @@ TEST_F(CcuA2ASequenceExecutorTest, CalcCostCoeffCcuSchedInBoundsReturnsTwoSegPar
     ASSERT_EQ(coeffs.size(), 2u);
     EXPECT_GT(coeffs[0].A, 0.0f);
     EXPECT_GT(coeffs[1].A, 0.0f);
-    EXPECT_FLOAT_EQ(coeffs[0].C + coeffs[1].C, 36.0e-6f);
+    EXPECT_FLOAT_EQ(coeffs[0].C + coeffs[1].C, 60.0e-6f);
     EXPECT_FLOAT_EQ(coeffs[0].B + coeffs[1].B, 0.0f);
     EXPECT_FLOAT_EQ(coeffs[0].D + coeffs[1].D, 0.0f);
 }
 
-// 两级均 1DMESH：mesh 段标定 kernelNum=5，C = 2µs×5+2µs = 12µs/段
+// 两级均 1DMESH：kernelNum = 5×segSize，d0=8 为 82µs、d1=2 为 22µs
 TEST_F(CcuA2ASequenceExecutorTest, CalcCostCoeffCcuSchedMeshStagesUseMeshKernelCali)
 {
     TestSeqExecutor executor;
@@ -315,11 +316,12 @@ TEST_F(CcuA2ASequenceExecutorTest, CalcCostCoeffCcuSchedMeshStagesUseMeshKernelC
 
     std::vector<CostModelParam> coeffs = executor.CalcCostCoeff(nullptr, &topo, attrs.name.c_str(), param_);
     ASSERT_EQ(coeffs.size(), 2u);
-    EXPECT_FLOAT_EQ(coeffs[0].C, 12.0e-6f);
-    EXPECT_FLOAT_EQ(coeffs[1].C, 12.0e-6f);
+    EXPECT_FLOAT_EQ(coeffs[0].C, 82.0e-6f);
+    EXPECT_FLOAT_EQ(coeffs[1].C, 22.0e-6f);
 }
 
-// CLOS 线性标定分支（非钳位）：{2,126} → GCD=2 → d0=2、d1=64，L1 段 pods=8 → kernelNum=2.5×8=20
+// 标定随组规模线性增长：{2,126} → GCD=2 → d0=2、d1=64，板间段 kernelNum = 5×64×0.5 = 160（线性分支，未钳位）；
+// 板内段 d0=2 的 5×2×0.5 = 5 低于 CLOS 下限，取 8
 TEST_F(CcuA2ASequenceExecutorTest, CalcCostCoeffCcuSchedClosLinearCaliUnclamped)
 {
     TestSeqExecutor executor;
@@ -359,8 +361,8 @@ TEST_F(CcuA2ASequenceExecutorTest, CalcCostCoeffCcuSchedClosLinearCaliUnclamped)
 
     std::vector<CostModelParam> coeffs = executor.CalcCostCoeff(nullptr, &topo, attrs.name.c_str(), param_);
     ASSERT_EQ(coeffs.size(), 2u);
-    EXPECT_FLOAT_EQ(coeffs[0].C, 18.0e-6f); // pods=0 钳位 kernelNum=8：2µs×8+2µs
-    EXPECT_FLOAT_EQ(coeffs[1].C, 42.0e-6f); // pods=8 线性 kernelNum=20：2µs×20+2µs
+    EXPECT_FLOAT_EQ(coeffs[0].C, 18.0e-6f);  // 板内段 d0=2：5×2×0.5 = 5 低于下限，取 8，2µs×8+2µs
+    EXPECT_FLOAT_EQ(coeffs[1].C, 322.0e-6f); // 板间段 d1=64：kernelNum = 5×64×0.5 = 160，2µs×160+2µs
 }
 
 // d0=1（HOSTCPU 豁免后 MatchTopo 成功）→ 下界剔除
@@ -550,7 +552,7 @@ TEST_F(CcuA2ASequenceExecutorTest, CalcCostCoeffAicpuYieldPenaltySkippedAboveRan
     TopoInfoWithNetLayerDetails topo = MakeTwoLevelTopo(3, 128); // d0=64/d1=2
     std::vector<CostModelParam> coeffs = executor.CalcCostCoeff(nullptr, &topo, attrs.name.c_str(), param_);
     ASSERT_EQ(coeffs.size(), 2u);
-    EXPECT_FLOAT_EQ(coeffs[0].C + coeffs[1].C, 52.0e-6f);
+    EXPECT_FLOAT_EQ(coeffs[0].C + coeffs[1].C, 244.0e-6f);
     EXPECT_FLOAT_EQ(coeffs[0].D + coeffs[1].D, 289.0e-6f); // 0.5µs×(568+10)
 }
 
