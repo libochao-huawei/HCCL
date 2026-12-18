@@ -11,11 +11,13 @@
 #include <string>
 #include <sstream>
 #include <memory>
+#include <optional>
 #include <cstring>
 #include <vector>
 #include <sched.h>
 #include <hccl/hccl_comm.h>
 #include "alg_param.h"
+#include "sal.h"
 #include "aicpu_stuck_counter.h"
 #include "executor_base.h"
 #include "coll_alg_exec_registry.h"
@@ -725,7 +727,9 @@ static u32 RunLegacyExecutorPath(OpParam* param, const std::string& algName)
 }
 
 // 收尾: 释放通信域并打印成功日志
-static u32 ReleaseCommAndLogSuccess(OpParam* param, CommRefGuard& commGuard, const char* entryName = nullptr)
+static u32 ReleaseCommAndLogSuccess(
+    OpParam* param, CommRefGuard& commGuard, const char* entryName = nullptr,
+    std::optional<HcclUs> unfoldStart = std::nullopt)
 {
     commGuard.MarkReleased();
     if (HcommReleaseComm(param->commName) != HCCL_SUCCESS) {
@@ -735,8 +739,15 @@ static u32 ReleaseCommAndLogSuccess(OpParam* param, CommRefGuard& commGuard, con
     // 仅显式传入入口名称的调用方启用受控运行日志，其他入口保持原有INFO行为。
     const char* logName = entryName == nullptr ? __func__ : entryName;
     if (UNLIKELY(entryName != nullptr && param->opConfig.enableEntryLog)) {
-        HCCL_RUN_INFO(
-            "%s success, tag[%s], algTag[%s], commName[%s]", logName, param->tag, param->algTag, param->commName);
+        if (unfoldStart.has_value()) {
+            const auto unfoldTimeUs = DURATION_US(TIME_NOW() - *unfoldStart).count();
+            HCCL_RUN_INFO(
+                "%s success, tag[%s], algTag[%s], commName[%s], deviceUnfoldTime[%lld us]", logName, param->tag,
+                param->algTag, param->commName, static_cast<long long>(unfoldTimeUs));
+        } else {
+            HCCL_RUN_INFO(
+                "%s success, tag[%s], algTag[%s], commName[%s]", logName, param->tag, param->algTag, param->commName);
+        }
     } else {
         HCCL_INFO("%s success, tag[%s], algTag[%s], commName[%s]", logName, param->tag, param->algTag, param->commName);
     }
@@ -756,9 +767,15 @@ extern "C" unsigned int HcclLaunchAicpuKernel(OpParam* param)
         HCCL_ERROR("%s param is nullptr", __func__);
         return 1;
     }
+    std::optional<HcclUs> unfoldStart;
     if (UNLIKELY(param->opConfig.enableEntryLog)) {
         HCCL_RUN_INFO(
             "Entry-%s, commName[%s], tag[%s], algTag[%s]", __func__, param->commName, param->tag, param->algTag);
+        // 点对点算子也可能走普通入口，保留其原有日志。
+        if (param->opType != HCCL_CMD_SEND && param->opType != HCCL_CMD_RECEIVE
+            && param->opType != HCCL_CMD_BATCH_SEND_RECV) {
+            unfoldStart = TIME_NOW();
+        }
     } else {
         HCCL_INFO("Entry-%s, commName[%s], tag[%s], algTag[%s]", __func__, param->commName, param->tag, param->algTag);
     }
@@ -1006,7 +1023,7 @@ extern "C" unsigned int HcclLaunchAicpuKernel(OpParam* param)
 
     CHK_RET(orderRecordGuard.Commit());
 
-    return ReleaseCommAndLogSuccess(param, commGuard, __func__);
+    return ReleaseCommAndLogSuccess(param, commGuard, __func__, unfoldStart);
 }
 
 extern "C" unsigned int HcclLaunchP2pAicpuKernel(void* args)
