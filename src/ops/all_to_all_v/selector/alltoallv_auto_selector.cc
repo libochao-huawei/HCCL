@@ -38,7 +38,6 @@ SelectorStatus AlltoAllVAutoSelector::SelectCcuScheduleAlgo(
             __func__, topoInfo->topoLevelNums);
         return SelectorStatus::NOT_MATCH;
     }
-    (void)opParam;
     (void)configAlgMap;
     uint32_t userRankSizeMax = A2AV_CCU_MAX_RANK_SIZE;
     if (topoInfo->topoLevelNums > 1) {
@@ -57,8 +56,10 @@ SelectorStatus AlltoAllVAutoSelector::SelectCcuScheduleAlgo(
                 selectAlgName = "CcuSchedAllToAllVSoleMeshMultiLink";
             }
         } else {
-            HCCL_WARNING("[Algo][AlltoAllVAutoSelector] clos is not supported for ccu_schedule mode.");
-            return SelectorStatus::NOT_MATCH;
+            if (!CanUseClosCcuSoleMesh(opParam, topoInfo, true)) {
+                return SelectorStatus::NOT_MATCH;
+            }
+            selectAlgName = "CcuSchedAllToAllVSoleMesh";
         }
     } else {
         if (topoInfo->level0Topo == Level0Shape::MESH_1D) {
@@ -91,6 +92,11 @@ SelectorStatus AlltoAllVAutoSelector::SelectCcuScheduleAlgo(
                     selectAlgName = "CcuSchedAllToAllVSoleMeshMultiJetty";
                 }
             }
+        } else if (topoInfo->level0Topo == Level0Shape::CLOS) {
+            if (!CanUseClosCcuSoleMesh(opParam, topoInfo, false)) {
+                return SelectorStatus::NOT_MATCH;
+            }
+            selectAlgName = "CcuSchedAllToAllVSoleMesh";
         } else {
             HCCL_DEBUG("[AlltoAllVAutoSelector] algo is not supported yet for ccu_schedule mode, reset to default.");
             return SelectorStatus::NOT_MATCH;

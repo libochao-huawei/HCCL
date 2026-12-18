@@ -37,9 +37,8 @@ SelectorStatus AlltoAllVCAutoSelector::SelectCcuScheduleAlgo(
             __func__, topoInfo->topoLevelNums);
         return SelectorStatus::NOT_MATCH;
     }
-    (void)opParam;
     (void)configAlgMap;
-    if (topoInfo->topoLevelNums > 1) {
+    if (topoInfo->topoLevelNums > 1 && topoInfo->level0Topo != Level0Shape::CLOS) {
         HCCL_DEBUG("[Algo][AlltoAllVCAutoSelector] levelNum > 1 is not supported yet for ccu_schedule mode.");
         return SelectorStatus::NOT_MATCH;
     }
@@ -62,6 +61,11 @@ SelectorStatus AlltoAllVCAutoSelector::SelectCcuScheduleAlgo(
                                 "CcuSchedAllToAllVCSoleMeshConcurrent" :
                                 "CcuSchedAllToAllVCSoleMeshMultiJetty";
         }
+    } else if (topoInfo->level0Topo == Level0Shape::CLOS) {
+        if (!CanUseClosCcuSoleMesh(opParam, topoInfo, topoInfo->topoLevelNums > 1)) {
+            return SelectorStatus::NOT_MATCH;
+        }
+        selectAlgName = "CcuSchedAllToAllVCSoleMesh";
     } else {
         HCCL_DEBUG("hccl algo no match");
         return SelectorStatus::NOT_MATCH;

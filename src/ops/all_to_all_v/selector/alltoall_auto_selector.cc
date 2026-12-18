@@ -71,8 +71,10 @@ SelectorStatus AlltoAllAutoSelector::SelectCcuScheduleAlgo(
         if (topoInfo->level0Topo == Level0Shape::MESH_1D && topoInfo->userRankSize <= ccuSize) {
             selectAlgName = "CcuSchedAllToAllSoleMeshMultiLink";
         } else if (topoInfo->level0Topo == Level0Shape::CLOS) {
-            HCCL_WARNING("[AlltoAllAutoSelector] levelNum > 1 is not supported yet for clos.");
-            return SelectorStatus::NOT_MATCH;
+            if (!CanUseClosCcuSoleMesh(opParam, topoInfo, false)) {
+                return SelectorStatus::NOT_MATCH;
+            }
+            selectAlgName = "CcuSchedAllToAllSoleMesh";
         } else {
             HCCL_WARNING("[AlltoAllAutoSelector] levelNum > 1 is not supported yet for 2d schedule mode.");
             return SelectorStatus::NOT_MATCH;
@@ -118,6 +120,11 @@ SelectorStatus AlltoAllAutoSelector::SelectCcuScheduleAlgo(
                     selectAlgName = "CcuSchedAllToAllSoleMeshMultiJetty";
                 }
             }
+        } else if (topoInfo->level0Topo == Level0Shape::CLOS) {
+            if (!CanUseClosCcuSoleMesh(opParam, topoInfo, false)) {
+                return SelectorStatus::NOT_MATCH;
+            }
+            selectAlgName = "CcuSchedAllToAllSoleMesh";
         } else {
             HCCL_DEBUG(
                 "[Algo][AlltoAllAutoSelector] algo is not supported yet for ccu_schedule mode, reset to default.");

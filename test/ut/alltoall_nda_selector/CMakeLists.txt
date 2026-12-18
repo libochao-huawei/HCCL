@@ -103,6 +103,7 @@ endmacro()
 
 set(ut_src_list
     ${CMAKE_CURRENT_SOURCE_DIR}/alltoall_nda_selector_test.cc
+    ${CMAKE_CURRENT_SOURCE_DIR}/alltoall_clos_selector_test.cc
     ${CMAKE_CURRENT_SOURCE_DIR}/stub/selector_nda_deps_stub.cc
     ${_repo_root}/test/ut/selector_engine/stub/log_stub.cc
     ${_repo_root}/test/ut/selector_engine/stub/securec_stub.cc

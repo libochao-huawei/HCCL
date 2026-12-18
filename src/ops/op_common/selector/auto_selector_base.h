@@ -129,6 +129,166 @@ public:
         return closItr != rankNumMap.end() && closItr->second.size() == 1;
     }
 
+    // 与 GetProtocolByEngine 的 CCU 协议支持范围一致，低版本不编译 UB_CTP 链路检查。
+#if CANN_VERSION_NUM < CANN_VERSION(9, 1, 0)
+    static bool CanUseClosCcuSoleMesh(const OpParam&, const TopoInfoWithNetLayerDetails*, bool) { return false; }
+#else
+    static bool CanUseClosCcuSoleMesh(
+        const OpParam& opParam, const TopoInfoWithNetLayerDetails* topoInfo, bool requireFullMeshLayer)
+    {
+        CHK_PRT_RET(
+            topoInfo == nullptr,
+            HCCL_WARNING("[%s] opType[%s] topoInfo is nullptr.", __func__, GetHcclCMDTypeStr(opParam.opType)), false);
+        CHK_PRT_RET(
+            opParam.hcclComm == nullptr,
+            HCCL_WARNING(
+                "[%s] opType[%s] userRank[%u] comm is nullptr.", __func__, GetHcclCMDTypeStr(opParam.opType),
+                topoInfo->userRank),
+            false);
+        if (topoInfo->userRankSize > CCU_MESH_MAX_RANK_SIZE) {
+            HCCL_INFO(
+                "[%s] opType[%s] userRank[%u] CLOS rankSize[%u] exceeds ccu mesh max rank size[%u].", __func__,
+                GetHcclCMDTypeStr(opParam.opType), topoInfo->userRank, topoInfo->userRankSize, CCU_MESH_MAX_RANK_SIZE);
+            return false;
+        }
+        if (topoInfo->isUBX || topoInfo->level0PcieMix) {
+            HCCL_INFO(
+                "[%s] opType[%s] userRank[%u] CLOS unsupported on UBX or Level0 PCIe mix, isUBX[%d], "
+                "level0PcieMix[%d].",
+                __func__, GetHcclCMDTypeStr(opParam.opType), topoInfo->userRank, topoInfo->isUBX,
+                topoInfo->level0PcieMix);
+            return false;
+        }
+        if (!IsFullCommSingleDieChannel(opParam.hcclComm, topoInfo, requireFullMeshLayer)) {
+            HCCL_INFO(
+                "[%s] opType[%s] userRank[%u] CLOS requires single-die UB_CTP channels to all peers, "
+                "requireFullMeshLayer[%d].",
+                __func__, GetHcclCMDTypeStr(opParam.opType), topoInfo->userRank, requireFullMeshLayer);
+            return false;
+        }
+        return true;
+    }
+
+    // 从 RankGraph 找到覆盖全通信域的名单，避免 Level0 只有本 Rank 时漏查跨框对端。
+    static bool
+    IsFullCommSingleDieChannel(HcclComm comm, const TopoInfoWithNetLayerDetails* topoInfo, bool requireFullMeshLayer)
+    {
+        uint32_t* netLayers = nullptr;
+        uint32_t netLayerNum = 0;
+        CHK_PRT_RET(
+            HcclRankGraphGetLayers(comm, &netLayers, &netLayerNum) != HCCL_SUCCESS || netLayers == nullptr
+                || netLayerNum == 0,
+            HCCL_WARNING("[%s]get net layers failed.", __func__), false);
+        for (uint32_t i = 0; i < netLayerNum; ++i) {
+            uint32_t* ranks = nullptr;
+            uint32_t rankNum = 0;
+            CHK_PRT_RET(
+                HcclRankGraphGetRanksByLayer(comm, netLayers[i], &ranks, &rankNum) != HCCL_SUCCESS || ranks == nullptr,
+                HCCL_WARNING("[%s]get ranks failed, layer[%u].", __func__, netLayers[i]), false);
+            if (rankNum != topoInfo->userRankSize || rankNum <= 1) {
+                continue;
+            }
+            if (requireFullMeshLayer) {
+                return CheckFullMeshChannelDies(comm, topoInfo, ranks, rankNum, netLayers, netLayerNum);
+            }
+            return CheckChannelDies(comm, topoInfo, ranks, rankNum, netLayers, netLayerNum);
+        }
+        HCCL_INFO("[%s]no matching rank list, userRankSize[%u].", __func__, topoInfo->userRankSize);
+        return false;
+    }
+
+    // 双层 V/VC 与 GetRankFullMeshLayers 一致，先按链路数选首个覆盖全部对端的层，再筛协议和 Die。
+    // 选定层缺少 UB_CTP 或存在多 Die 时直接拒选，不能从其他层补链路。
+    static bool CheckFullMeshChannelDies(
+        HcclComm comm, const TopoInfoWithNetLayerDetails* topoInfo, const uint32_t* ranks, uint32_t rankNum,
+        const uint32_t* netLayers, uint32_t netLayerNum)
+    {
+        for (uint32_t i = 0; i < netLayerNum; ++i) {
+            bool connected = true;
+            for (uint32_t j = 0; j < rankNum; ++j) {
+                if (ranks[j] == topoInfo->userRank) {
+                    continue;
+                }
+                CommLink* links = nullptr;
+                uint32_t linkNum = 0;
+                CHK_PRT_RET(
+                    HcclRankGraphGetLinks(comm, netLayers[i], topoInfo->userRank, ranks[j], &links, &linkNum)
+                        != HCCL_SUCCESS,
+                    HCCL_WARNING("[%s]get links failed, layer[%u], peerRank[%u].", __func__, netLayers[i], ranks[j]),
+                    false);
+                if (linkNum == 0) {
+                    connected = false;
+                    break;
+                }
+            }
+            if (connected) {
+                HCCL_INFO("[%s]full mesh layer[%u], userRank[%u].", __func__, netLayers[i], topoInfo->userRank);
+                return CheckChannelDies(comm, topoInfo, ranks, rankNum, &netLayers[i], 1);
+            }
+        }
+        HCCL_INFO("[%s]no full mesh layer, userRank[%u].", __func__, topoInfo->userRank);
+        return false;
+    }
+
+    // 每个对端只检查首个有 UB_CTP 的层，该层所有候选链路的源端点须与其他对端共用一个本端 Die。
+    // 双层 V/VC 只传入选定的共同层，其他场景按对端逐层查找。
+    static bool CheckChannelDies(
+        HcclComm comm, const TopoInfoWithNetLayerDetails* topoInfo, const uint32_t* ranks, uint32_t rankNum,
+        const uint32_t* netLayers, uint32_t netLayerNum)
+    {
+        bool hasDie = false;
+        u32 singleDieId = 0;
+        for (uint32_t rankIdx = 0; rankIdx < rankNum; rankIdx++) {
+            if (ranks[rankIdx] == topoInfo->userRank) {
+                continue;
+            }
+            bool channelFound = false; // 是否已定位到该对端的建链层
+            for (uint32_t layerIdx = 0; layerIdx < netLayerNum && !channelFound; layerIdx++) {
+                CommLink* links = nullptr;
+                uint32_t linkNum = 0;
+                CHK_PRT_RET(
+                    HcclRankGraphGetLinks(
+                        comm, netLayers[layerIdx], topoInfo->userRank, ranks[rankIdx], &links, &linkNum)
+                        != HCCL_SUCCESS,
+                    HCCL_WARNING(
+                        "[%s]get links failed, layer[%u], peerRank[%u].", __func__, netLayers[layerIdx],
+                        ranks[rankIdx]),
+                    false);
+                if (linkNum == 0 || links == nullptr) {
+                    continue; // 本层无链路，与 channel 侧一致，继续尝试下一层
+                }
+                for (uint32_t linkIdx = 0; linkIdx < linkNum; linkIdx++) {
+                    // 仅 CCU 期望协议(UB_CTP，见 GetProtocolByEngine)的链路会建 channel，其余链路不参与判定
+                    if (links[linkIdx].linkAttr.linkProtocol != CommProtocol::COMM_PROTOCOL_UB_CTP) {
+                        continue;
+                    }
+                    EndpointDesc srcEndpointDesc = links[linkIdx].srcEndpointDesc;
+                    EndpointAttrDieId dieId = 0;
+                    uint32_t infoLen = sizeof(EndpointAttrDieId);
+                    CHK_PRT_RET(
+                        HcclRankGraphGetEndpointInfo(
+                            comm, topoInfo->userRank, &srcEndpointDesc, EndpointAttr::ENDPOINT_ATTR_DIE_ID, infoLen,
+                            &dieId)
+                            != HCCL_SUCCESS,
+                        HCCL_WARNING("[%s]get die id failed, peerRank[%u].", __func__, ranks[rankIdx]), false);
+                    if (!hasDie) {
+                        singleDieId = dieId;
+                        hasDie = true;
+                    } else if (singleDieId != dieId) {
+                        return false;
+                    }
+                    // 仅停止查找后续层，仍须检查本层剩余的 UB_CTP 链路。
+                    channelFound = true;
+                }
+            }
+            if (!channelFound) {
+                return false; // 所有层均无法按 CCU 协议建链，对应 channel 侧 there is no link 报错
+            }
+        }
+        return hasDie;
+    }
+#endif
+
     static HcclResult CheckMeshNumEqualToClosNum(const TopoInfoWithNetLayerDetails* topoInfo, bool& isEqual);
     static HcclResult CheckClosNumMultipleOfMeshNum(const TopoInfoWithNetLayerDetails* topoInfo, bool& isMultiple);
     static bool IsTwoLevelNetLayer(const TopoInfoWithNetLayerDetails* topoInfo, const OpParam& opParam);
