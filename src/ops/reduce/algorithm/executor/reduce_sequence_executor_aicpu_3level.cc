@@ -1006,7 +1006,7 @@ REGISTER_EXEC_V2_MULTI(
 REGISTER_ALG_ATTRS(AicpuReduceSequenceMeshNHR, topo.minTopoLevelNum = TOPO_LEVEL_NUM_3;
                    topo.maxTopoLevelNum = HCCL_LOGIC_TOPO_LEVEL_NUM; topo.isSupportLevel1Nhr = true;
                    topo.topoPrecondCheck = IsAicpuRailTopology; op.unsupportedDataTypes = UNSUPPORTED_64BIT;
-                   op.isSupportInplace = false; op.isSupportProd = false);
+                   op.isSupportInplace = true; op.isSupportProd = false);
 
 REGISTER_EXEC_V2_MULTI(
     HcclCMDType::HCCL_CMD_REDUCE, AicpuReduceSequenceMeshRHD, ReduceSequenceExecutorAicpu3Level, TopoMatchTwoLevel,
@@ -1015,7 +1015,7 @@ REGISTER_EXEC_V2_MULTI(
 REGISTER_ALG_ATTRS(
     AicpuReduceSequenceMeshRHD, topo.supportLevel0Topos = LEVEL0_TOPO_MESH_1D; topo.isSupportLevel1Nhr = true;
     topo.topoPrecondCheck = IsAicpuRailTopology; op.unsupportedDataTypes = UNSUPPORTED_64BIT;
-    op.isSupportInplace = false; op.isSupportProd = false;
+    op.isSupportInplace = true; op.isSupportProd = false;
     topo.topoCustomCheck = [](const TopoInfoWithNetLayerDetails*) -> bool {
         return false;
     };);
