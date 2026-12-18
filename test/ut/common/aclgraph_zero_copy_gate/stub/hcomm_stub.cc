@@ -14,6 +14,7 @@
 
 #include "hcomm_stub.h"
 
+#include <algorithm>
 #include <gtest/gtest.h>
 
 #include "acl_base.h"
@@ -48,6 +49,15 @@ void UtEngineCtxPreset(HcclComm comm, const std::string& ctxTag, CommEngine engi
     auto key = std::make_tuple(static_cast<void*>(comm), ctxTag, static_cast<uint32_t>(engine));
     g_utEngineCtxMap[key].assign(static_cast<size_t>(size), 0);
 }
+
+std::string g_utDriverVersionStr = "26.3.0";
+int g_utDriverVersionRet = 0;
+
+void UtDriverVersionStubReset()
+{
+    g_utDriverVersionStr = "26.3.0";
+    g_utDriverVersionRet = 0;
+}
 } // namespace ut_stub
 
 aclError aclmdlRICaptureGetInfo(aclrtStream stream, aclmdlRICaptureStatus* status, aclmdlRI* modelRI)
@@ -72,6 +82,23 @@ extern "C" HcclResult GetHcommVersion(int32_t* version)
     if (version != nullptr) {
         *version = CANN_VERSION(9, 1, 0);
     }
+    return HCCL_SUCCESS;
+}
+
+extern "C" HcclResult GetDriverVersionStr(char* buf, size_t bufLen)
+{
+    if (buf == nullptr || bufLen == 0) {
+        return HCCL_E_PTR;
+    }
+    if (ut_stub::g_utDriverVersionRet != 0) {
+        return HCCL_E_RUNTIME;
+    }
+    const std::string& ver = ut_stub::g_utDriverVersionStr;
+    if (ver.size() + 1 > bufLen) {
+        return HCCL_E_PARA;
+    }
+    std::copy(ver.begin(), ver.end(), buf);
+    buf[ver.size()] = '\0';
     return HCCL_SUCCESS;
 }
 

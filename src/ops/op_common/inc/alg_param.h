@@ -132,6 +132,8 @@ constexpr u32 AICPU_HOST_DPU_OMNIPIPE_THREAD_NOTIFY_NUM = 1;
 
 // Host Channel Drain（HcommChannelDrainOnThread）所需的最低hcomm版本
 constexpr int HOST_CHANNEL_DRAIN_MIN_HCOMM_VERSION = CANN_VERSION(9, 2, 0, 2);
+constexpr int ACLGRAPH_ZC_MIN_DRIVER_MAJOR = 26;
+constexpr int ACLGRAPH_ZC_MIN_DRIVER_MINOR = 3;
 
 enum class TopoType {
     TOPO_TYPE_COMMON = 0,         // 普通拓扑类型 ，default单层拓扑使用

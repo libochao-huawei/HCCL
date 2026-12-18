@@ -49,6 +49,7 @@
 #include "alg_param.h"
 #include "alg_type.h"
 #include "op_common.h"
+#include "aclgraph_zc_gate.h"
 #include "p2p_channel_threads.h"
 #include "stream_capture.h"   // RT capture公共单元
 #include "comm_negotiation.h" // NEGOTIATION_COMM_SUFFIX唯一来源收敛于协商模块（生成方/识别方同源）
@@ -1347,56 +1348,6 @@ namespace {
     }
 } // namespace
 
-namespace {
-    // 计数随通信域隔离与销毁。计数粒度按匹配流原则：集合类按(comm, opType)分桶，
-    // send/recv按(comm, 发送方, 接收方)分桶；各rank相同调用序列取同号，跨rank靠此
-    // 对齐memTag。归零安全：mem注册表与seq ctx同挂per-comm实例、同域同生命周期，
-    // 重建后一起从头计数，不会与残留旧条目撞名。
-    constexpr const char* ACLGRAPH_SEQ_CTX_TAG_PREFIX = "__aclgraph_seq_";
-
-    std::mutex g_aclgraphSeqMutex;
-
-    std::string MakeAclgraphSeqCtxTag(const OpParam& param, u32 userRank)
-    {
-        std::string ctxTag = ACLGRAPH_SEQ_CTX_TAG_PREFIX;
-        if (param.opType == HcclCMDType::HCCL_CMD_SEND || param.opType == HcclCMDType::HCCL_CMD_RECEIVE) {
-            // pair以(发送方, 接收方)为准：send侧(src=本rank,dst=对端)与recv侧(src=对端,dst=本rank)得到同一键
-            u32 srcRank = (param.opType == HcclCMDType::HCCL_CMD_SEND) ? userRank : param.sendRecvRemoteRank;
-            u32 dstRank = (param.opType == HcclCMDType::HCCL_CMD_SEND) ? param.sendRecvRemoteRank : userRank;
-            ctxTag += "P2P_" + std::to_string(srcRank) + "_" + std::to_string(dstRank);
-        } else {
-            ctxTag += "coll_" + std::to_string(static_cast<u32>(param.opType));
-        }
-        return ctxTag;
-    }
-
-    HcclResult AllocAclgraphSeq(HcclComm comm, const std::string& ctxTag, u32& seq)
-    {
-        std::lock_guard<std::mutex> lock(g_aclgraphSeqMutex);
-        void* ctx = nullptr;
-        uint64_t ctxSize = 0;
-        HcclResult getRet = HcclEngineCtxGet(comm, ctxTag.c_str(), CommEngine::COMM_ENGINE_CPU, &ctx, &ctxSize);
-        if (getRet == HCCL_SUCCESS && ctx != nullptr) {
-            // 命中条目尺寸异常（未来CPU域新占用者/异常条目）不误增，失败交由上层整算子报错
-            CHK_PRT_RET(
-                ctxSize != sizeof(u32),
-                HCCL_ERROR(
-                    "[%s] aclgraph seq ctx size mismatch, ctxTag[%s], size[%llu], expect[%zu].", __func__,
-                    ctxTag.c_str(), static_cast<unsigned long long>(ctxSize), sizeof(u32)),
-                HCCL_E_INTERNAL);
-        } else {
-            CHK_RET(HcclEngineCtxCreate(comm, ctxTag.c_str(), CommEngine::COMM_ENGINE_CPU, sizeof(u32), &ctx));
-            CHK_PRT_RET(
-                ctx == nullptr,
-                HCCL_ERROR("[%s] aclgraph seq ctx is null after create, ctxTag[%s].", __func__, ctxTag.c_str()),
-                HCCL_E_INTERNAL);
-            *static_cast<u32*>(ctx) = 0;
-        }
-        seq = ++(*static_cast<u32*>(ctx));
-        return HCCL_SUCCESS;
-    }
-} // namespace
-
 bool IsAclgraphZeroCopySupportedOp(HcclCMDType opType)
 {
     return opType == HcclCMDType::HCCL_CMD_ALLGATHER || opType == HcclCMDType::HCCL_CMD_ALLGATHER_V
@@ -1408,7 +1359,8 @@ bool IsAclgraphZeroCopyGateHit(const OpParam& param)
 {
     return IsStreamInCaptureMode(param.stream) && param.opMode == OpMode::OPBASE
            && param.engine == CommEngine::COMM_ENGINE_AICPU_TS && IsAclgraphZeroCopySupportedOp(param.opType)
-           && !IsNegotiationCommName(param.commName) && !param.supportSymmetricMemory && !P2pIsGroupMode(param);
+           && !IsNegotiationCommName(param.commName) && !param.supportSymmetricMemory && !P2pIsGroupMode(param)
+           && IsAclgraphZeroCopyDriverSupported(param.hcclComm);
 }
 
 // aclgraph零拷贝激活，tag剩余空间不足时整体回退普通路径，不修改任何字段。

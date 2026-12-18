@@ -560,6 +560,17 @@ aclError aclsysGetVersionNum(char* pkgNname, int32_t* versionNum)
     return ACL_SUCCESS;
 }
 
+aclError aclsysGetVersionStr(char* pkgName, char* versionStr)
+{
+    (void)pkgName;
+    if (versionStr == nullptr) {
+        return ACL_ERROR_INVALID_PARAM;
+    }
+    // ST 不验证 aclgraph 零拷贝门禁；固定返回 9.0.0（不满足门禁，零拷贝不启用）
+    (void)memcpy(versionStr, "9.0.0", sizeof("9.0.0"));
+    return ACL_SUCCESS;
+}
+
 aclError aclmdlRICaptureThreadExchangeMode(aclmdlRICaptureMode* mode) { return ACL_SUCCESS; }
 
 aclError aclrtGetOpTimeOutInterval(uint64_t* interval) { return ACL_SUCCESS; }

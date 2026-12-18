@@ -34,6 +34,10 @@ extern bool g_utEngineCtxCreateFail; // 置true模拟本rank取号失败（Creat
 void UtEngineCtxStubReset();
 // 预置条目：模拟撞键场景（CPU_TS域同串条目/CPU域异常尺寸条目）
 void UtEngineCtxPreset(HcclComm comm, const std::string& ctxTag, CommEngine engine, uint64_t size);
+
+extern std::string g_utDriverVersionStr;
+extern int g_utDriverVersionRet;
+void UtDriverVersionStubReset();
 } // namespace ut_stub
 
 #endif // ACLGRAPH_GATE_HCOMM_STUB_H

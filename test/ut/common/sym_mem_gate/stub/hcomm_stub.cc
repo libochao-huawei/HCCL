@@ -10,6 +10,8 @@
 
 #include "hcomm_stub.h"
 
+#include <cstdio>
+
 namespace ut_stub {
 int g_utHcommVersion = 0;
 int g_utSymWinGetRet = HCCL_SUCCESS;
@@ -48,6 +50,16 @@ extern "C" HcclResult GetHcommVersion(int32_t* version)
     if (version != nullptr) {
         *version = (ut_stub::g_utHcommVersion > 0) ? ut_stub::g_utHcommVersion : CANN_VERSION(9, 1, 0);
     }
+    return HCCL_SUCCESS;
+}
+
+extern "C" HcclResult GetDriverVersionStr(char* buf, size_t bufLen)
+{
+    if (buf == nullptr || bufLen == 0) {
+        return HCCL_E_PTR;
+    }
+    const char* ver = "26.3.0";
+    std::snprintf(buf, bufLen, "%s", ver);
     return HCCL_SUCCESS;
 }
 

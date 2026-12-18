@@ -28,6 +28,7 @@
 
 #include "hcomm_stub.h"
 #include "op_common.h"
+#include "aclgraph_zc_gate.h"
 #include "securec.h"
 
 using namespace ops_hccl;
@@ -45,6 +46,7 @@ protected:
     {
         UtCaptureStubReset();
         UtEngineCtxStubReset();
+        UtDriverVersionStubReset();
         param_ = OpParam{};
         topo_ = TopoInfoWithNetLayerDetails{};
         // 默认满足gate全部条件：捕获态+OPBASE+AICPU_TS+白名单算子+非协商域+非对称
@@ -163,6 +165,71 @@ TEST_F(AclgraphGateTest, GateMissWhenGroupTag)
     param_.sendRecvRemoteRank = 1;
     ASSERT_EQ(strcpy_s(param_.tag, sizeof(param_.tag), "SendRecv_ut_comm_0_1_Group"), EOK);
     EXPECT_FALSE(IsAclgraphZeroCopyGateHit(param_));
+}
+
+TEST_F(AclgraphGateTest, GateHitWhenDriverMeetsMinVersion)
+{
+    g_utDriverVersionStr = "26.3.0";
+    EXPECT_TRUE(IsAclgraphZeroCopyGateHit(param_));
+}
+
+TEST_F(AclgraphGateTest, GateMissWhenDriverTooOld)
+{
+    g_utDriverVersionStr = "26.2.9";
+    EXPECT_FALSE(IsAclgraphZeroCopyGateHit(param_));
+}
+
+TEST_F(AclgraphGateTest, GateMissWhenDriverVersionQueryFails)
+{
+    g_utDriverVersionRet = 1;
+    EXPECT_FALSE(IsAclgraphZeroCopyGateHit(param_));
+}
+
+TEST_F(AclgraphGateTest, DriverVersionGateTable)
+{
+    struct Case {
+        const char* version;
+        bool expected;
+    };
+    const Case cases[] = {
+        {"8.0.0", true},   {"8.2.0.4", true},    {"19.9.9", true},  {"20.0.0", false}, {"21.0.0", false},
+        {"25.0.0", false}, {"25.2.0", false},    {"26.2.9", false}, {"26.3.0", true},  {"26.3.RC1", true},
+        {"26.3.T2", true}, {"26.3.0-PWE", true}, {"26.4.0", true},  {"27.0", true},
+    };
+    for (const auto& c : cases) {
+        UtEngineCtxStubReset();
+        g_utDriverVersionStr = c.version;
+        EXPECT_EQ(IsAclgraphZeroCopyDriverSupported(UT_COMM_A), c.expected) << "version=" << c.version;
+    }
+}
+
+TEST_F(AclgraphGateTest, DriverVersionParseErrorFallsBack)
+{
+    // 无法识别的基本骨架：告警并回退不支持
+    for (const char* ver : {"", "abc", "26", "26.x.0", "26.abc"}) {
+        UtEngineCtxStubReset();
+        g_utDriverVersionStr = ver;
+        EXPECT_FALSE(IsAclgraphZeroCopyDriverSupported(UT_COMM_A)) << "version=" << ver;
+    }
+}
+
+TEST_F(AclgraphGateTest, ParseDriverVersionFields)
+{
+    DriverVersion v;
+    ASSERT_EQ(ParseDriverVersion("26.3.RC1", v), HCCL_SUCCESS);
+    EXPECT_EQ(v.major, 26);
+    EXPECT_EQ(v.minor, 3);
+
+    ASSERT_EQ(ParseDriverVersion("25.2.0.4", v), HCCL_SUCCESS);
+    EXPECT_EQ(v.major, 25);
+    EXPECT_EQ(v.minor, 2);
+
+    ASSERT_EQ(ParseDriverVersion("26.3.T13.0.B130", v), HCCL_SUCCESS);
+    EXPECT_EQ(v.major, 26);
+    EXPECT_EQ(v.minor, 3);
+
+    DriverVersion bad;
+    EXPECT_NE(ParseDriverVersion("abc", bad), HCCL_SUCCESS);
 }
 
 // ---------------- 3. TryEnable：tag追加分支 ----------------

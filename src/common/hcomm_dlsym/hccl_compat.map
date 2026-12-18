@@ -46,6 +46,7 @@
          * Source: hcomm_dlsym.cc
          * Consumer: libhccl.so compatibility initialization and version checks.
          */
+        GetDriverVersionStr;
         GetHcommVersion;
         HcommDlInit;
         HcommIsExportThreadSupported;

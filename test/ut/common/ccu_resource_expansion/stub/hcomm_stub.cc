@@ -8,6 +8,8 @@
  * See LICENSE in the root of the software repository for the full text of the License.
  */
 
+#include <cstdio>
+
 #include <gtest/gtest.h>
 
 #include "ccu_fallback_c.h"
@@ -384,6 +386,15 @@ HcclResult GetHcommVersion(int32_t* version)
     if (version != nullptr) {
         *version = g_resources.hcommVersion;
     }
+    return HCCL_SUCCESS;
+}
+HcclResult GetDriverVersionStr(char* buf, size_t bufLen)
+{
+    if (buf == nullptr || bufLen == 0) {
+        return HCCL_E_PTR;
+    }
+    const char* ver = "26.3.0";
+    std::snprintf(buf, bufLen, "%s", ver);
     return HCCL_SUCCESS;
 }
 bool HcommIsSupportHcclCommRegCommStateCallback(void) { return g_resources.callbackSupported; }

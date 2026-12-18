@@ -26,6 +26,7 @@
 #include <atomic>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <mutex>
 #include <acl/acl.h>
 
@@ -62,6 +63,27 @@ HcclResult GetHcommVersion(int32_t* version)
 
     gHcommVersion.store(tmpVersion, std::memory_order_relaxed);
     *version = tmpVersion;
+    return HCCL_SUCCESS;
+}
+
+HcclResult GetDriverVersionStr(char* buf, size_t bufLen)
+{
+    if (buf == nullptr || bufLen == 0) {
+        return HCCL_E_PTR;
+    }
+
+    char driverPkgName[] = "driver";
+    char tmpVersion[DRIVER_VERSION_STR_MAX_LEN] = {0};
+    aclError aclRet = aclsysGetVersionStr(driverPkgName, tmpVersion);
+    if (aclRet != ACL_SUCCESS) {
+        HCCL_COMPAT_ERROR("[GetDriverVersionStr]failed to get driver version, aclRet[%d].", aclRet);
+        return HCCL_E_RUNTIME;
+    }
+    const size_t len = strnlen(tmpVersion, sizeof(tmpVersion));
+    if (len + 1 > bufLen) {
+        return HCCL_E_PARA;
+    }
+    (void)memcpy(buf, tmpVersion, len + 1);
     return HCCL_SUCCESS;
 }
 

@@ -24,6 +24,8 @@ void HcommDlInit(void);
 void* HcommGetLibHandle(void);
 /* 查询HCOMM包版本号：成功返回HCCL_SUCCESS并写入version；查询失败返回错误码，由调用方降级或退出算子 */
 HcclResult GetHcommVersion(int32_t* version);
+#define DRIVER_VERSION_STR_MAX_LEN 128
+HcclResult GetDriverVersionStr(char* buf, size_t bufLen);
 
 // 功能支持情况查询
 bool HcommIsProfilingSupported();
