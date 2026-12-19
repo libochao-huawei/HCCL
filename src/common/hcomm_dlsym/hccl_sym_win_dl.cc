@@ -153,11 +153,15 @@ bool RefreshSymWinRankToMember(HcclComm comm, HcclCommSymWindow winHandle, uint3
         }
     } else if (teamApiState != SymWinTeamApiState::READY) {
         // 本次解析失败（库句柄未就绪等）：不能固化为 identity，整体回退非对称，下次算子入口会重试解析
-        HCCL_COMPAT_ERROR("[HcclWrapper] LSA team API unresolved for window[%p], fallback to non-symmetric", winHandle);
+        HCCL_LOG_PRINT(
+            HCCL, HCCL_LOG_WARN, "[HcclWrapper] LSA team API unresolved for window[%p], fallback to non-symmetric",
+            winHandle);
         return false;
     } else if (teamApi.getLsaTeam(comm, &lsaTeam) != HCCL_SUCCESS || lsaTeam == nullptr) {
         // 接口存在但查询失败/无 team：不能按 identity 猜测，多层/子团队下会静默用错 memberId，整体回退
-        HCCL_COMPAT_ERROR("[HcclWrapper] get LSA team failed for window[%p], fallback to non-symmetric", winHandle);
+        HCCL_LOG_PRINT(
+            HCCL, HCCL_LOG_WARN, "[HcclWrapper] get LSA team failed for window[%p], fallback to non-symmetric",
+            winHandle);
         return false;
     } else {
         for (uint32_t rank = 0; rank < rankSize; rank++) {
