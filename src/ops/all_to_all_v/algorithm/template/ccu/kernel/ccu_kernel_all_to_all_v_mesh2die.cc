@@ -16,8 +16,7 @@ namespace ops_hccl {
 constexpr int OUTPUT_XN_ID = 1;
 constexpr int TOKEN_XN_ID = 2;
 constexpr int CKE_IDX_0 = 0;
-constexpr int CKE_IDX_1 = 1;
-constexpr int CKE_IDX_2 = 2;
+constexpr int POST_SYNC_ID = 3;
 
 static CcuResult ParseKernelArg(AllToAllVMesh2DieContext& ctx, CcuKernelArgAllToAllVMesh2Die* kernelArg)
 {
@@ -25,9 +24,6 @@ static CcuResult ParseKernelArg(AllToAllVMesh2DieContext& ctx, CcuKernelArgAllTo
     ctx.localId = ctx.localSize - 1;
     ctx.peerSize = kernelArg->channelCount + (kernelArg->withMyRank ? 1 : 0);
     ctx.logicId = kernelArg->rankId % ctx.peerSize;
-
-    ctx.selfBit = 1 << ctx.logicId;
-    ctx.allBit = ((1 << ctx.peerSize) - 1) & (~(kernelArg->withMyRank ? ctx.selfBit : 0));
 
     HCCL_INFO(
         "[CcuKernelAllToAllVMesh2Die] RankId[%u], localSize[%u], peerSize[%u], withMyRank[%u]", kernelArg->rankId,
@@ -96,17 +92,18 @@ static CcuResult ExchangeInfoSync(AllToAllVMesh2DieContext& ctx)
     for (u32 peerId = 0; peerId < arg->channelCount; peerId++) {
         tempDst = ctx.output[ctx.localId];
         tempDst += ctx.sendRecvInfo[peerId].recvOffset;
-        CCU_CHK_RET(ccu::WriteVariableWithNotify(arg->channels[peerId], tempDst, OUTPUT_XN_ID, CKE_IDX_1, ctx.selfBit));
+        CCU_CHK_RET(
+            ccu::WriteVariableWithNotify(arg->channels[peerId], tempDst, OUTPUT_XN_ID, CKE_IDX_0, 1 << OUTPUT_XN_ID));
         CCU_CHK_RET(ccu::WriteVariableWithNotify(
-            arg->channels[peerId], ctx.token[ctx.localId], TOKEN_XN_ID, CKE_IDX_2, ctx.selfBit));
+            arg->channels[peerId], ctx.token[ctx.localId], TOKEN_XN_ID, CKE_IDX_0, 1 << TOKEN_XN_ID));
     }
+    const uint32_t waitBits = (1 << OUTPUT_XN_ID) | (1 << TOKEN_XN_ID);
     uint32_t channelIdx = 0;
     for (u32 peerId = 0; peerId < ctx.peerSize; peerId++) {
         if (arg->withMyRank && (peerId == ctx.logicId)) {
             continue;
         }
-        CCU_CHK_RET(ccu::NotifyWait(arg->channels[channelIdx], CKE_IDX_1, 1 << peerId));
-        CCU_CHK_RET(ccu::NotifyWait(arg->channels[channelIdx], CKE_IDX_2, 1 << peerId));
+        CCU_CHK_RET(ccu::NotifyWait(arg->channels[channelIdx], CKE_IDX_0, waitBits));
         channelIdx++;
     }
 
@@ -117,14 +114,14 @@ static CcuResult PostSync(AllToAllVMesh2DieContext& ctx)
 {
     const auto* arg = ctx.arg;
     for (uint32_t i = 0; i < arg->channelCount; i++) {
-        CCU_CHK_RET(ccu::NotifyRecord(arg->channels[i], CKE_IDX_0, ctx.selfBit));
+        CCU_CHK_RET(ccu::NotifyRecord(arg->channels[i], CKE_IDX_0, 1 << POST_SYNC_ID));
     }
     uint32_t channelIdx = 0;
     for (u32 peerId = 0; peerId < ctx.peerSize; peerId++) {
         if (arg->withMyRank && (peerId == ctx.logicId)) {
             continue;
         }
-        CCU_CHK_RET(ccu::NotifyWait(arg->channels[channelIdx], CKE_IDX_0, 1 << peerId));
+        CCU_CHK_RET(ccu::NotifyWait(arg->channels[channelIdx], CKE_IDX_0, 1 << POST_SYNC_ID));
         channelIdx++;
     }
     return CCU_SUCCESS;

@@ -25,6 +25,10 @@ namespace ccu = ::hcomm::ccu;
 
 namespace ops_hccl {
 
+// CCU kernel 在 channel notify[0] 上的同步 bit 约定：
+//   前同步只使用 bit0~2；后同步不使用 bit0~2，通常使用 bit3，bit3 已被 step 等其他同步占用时顺延（如 bit4）。
+// 原因：算子串行执行时，前一个算子的后同步与后一个算子的前同步是同一 channel 上相邻的两个同步点，
+// NotifyWait 通过后会清除对应 bit，两者共用 bit 时后一个同步可能等不到对端的 NotifyRecord。
 constexpr uint64_t CCU_MS_INTERLEAVE = 8;
 constexpr uint64_t CCU_MS_DEFAULT_LOOP_COUNT = 128;
 constexpr uint64_t CCU_MS_SIZE = 4096;

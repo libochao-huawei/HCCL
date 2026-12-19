@@ -16,7 +16,7 @@ constexpr int INPUT_XN_ID = 0;
 constexpr int TOKEN_XN_ID = 2;
 constexpr int POST_SYNC_CKE_IDX = 0;
 constexpr int PRE_SYNC_CKE_IDX = 1;
-constexpr uint16_t POST_CKE_BIT0 = 0;
+constexpr uint16_t POST_SYNC_ID = 3;
 
 static CcuResult ParseKernelArg(AllReduceMesh1DOneShotContext& ctx, CcuKernelArgAllReduceMesh1DOneShot* kernelArg)
 {
@@ -102,45 +102,47 @@ static CcuResult PreCopy(AllReduceMesh1DOneShotContext& ctx)
     return CCU_SUCCESS;
 }
 
-static void PreSync(AllReduceMesh1DOneShotContext& ctx)
+static CcuResult PreSync(AllReduceMesh1DOneShotContext& ctx)
 {
     const auto* arg = ctx.arg;
     // inplace 时 INPUT XN 指向 ccl 副本（PreCopy 目标），非 inplace 指向 userIn
     CCU_IF(ctx.isInplace != 0)
     {
         for (uint32_t i = 0; i < arg->channelCount; i++) {
-            ccu::WriteVariableWithNotify(
-                arg->channels[i], ctx.scratchAddr, INPUT_XN_ID, PRE_SYNC_CKE_IDX, 1 << INPUT_XN_ID);
-            ccu::WriteVariableWithNotify(
-                arg->channels[i], ctx.token[arg->rankId], TOKEN_XN_ID, PRE_SYNC_CKE_IDX, 1 << TOKEN_XN_ID);
+            CCU_CHK_RET(ccu::WriteVariableWithNotify(
+                arg->channels[i], ctx.scratchAddr, INPUT_XN_ID, PRE_SYNC_CKE_IDX, 1 << INPUT_XN_ID));
+            CCU_CHK_RET(ccu::WriteVariableWithNotify(
+                arg->channels[i], ctx.token[arg->rankId], TOKEN_XN_ID, PRE_SYNC_CKE_IDX, 1 << TOKEN_XN_ID));
         }
     }
     CCU_ELSE
     {
         for (uint32_t i = 0; i < arg->channelCount; i++) {
-            ccu::WriteVariableWithNotify(
-                arg->channels[i], ctx.input[arg->rankId], INPUT_XN_ID, PRE_SYNC_CKE_IDX, 1 << INPUT_XN_ID);
-            ccu::WriteVariableWithNotify(
-                arg->channels[i], ctx.token[arg->rankId], TOKEN_XN_ID, PRE_SYNC_CKE_IDX, 1 << TOKEN_XN_ID);
+            CCU_CHK_RET(ccu::WriteVariableWithNotify(
+                arg->channels[i], ctx.input[arg->rankId], INPUT_XN_ID, PRE_SYNC_CKE_IDX, 1 << INPUT_XN_ID));
+            CCU_CHK_RET(ccu::WriteVariableWithNotify(
+                arg->channels[i], ctx.token[arg->rankId], TOKEN_XN_ID, PRE_SYNC_CKE_IDX, 1 << TOKEN_XN_ID));
         }
     }
 
     uint32_t allBit = (1 << INPUT_XN_ID) | (1 << TOKEN_XN_ID);
     for (uint32_t i = 0; i < arg->channelCount; i++) {
-        ccu::NotifyWait(arg->channels[i], PRE_SYNC_CKE_IDX, allBit);
+        CCU_CHK_RET(ccu::NotifyWait(arg->channels[i], PRE_SYNC_CKE_IDX, allBit));
     }
+    return CCU_SUCCESS;
 }
 
-static void PostSync(AllReduceMesh1DOneShotContext& ctx)
+static CcuResult PostSync(AllReduceMesh1DOneShotContext& ctx)
 {
     const auto* arg = ctx.arg;
-    uint16_t postCkeBit = 1 << POST_CKE_BIT0;
+    uint16_t postSyncBit = 1 << POST_SYNC_ID;
     for (uint32_t i = 0; i < arg->channelCount; i++) {
-        ccu::NotifyRecord(arg->channels[i], POST_SYNC_CKE_IDX, postCkeBit);
+        CCU_CHK_RET(ccu::NotifyRecord(arg->channels[i], POST_SYNC_CKE_IDX, postSyncBit));
     }
     for (uint32_t i = 0; i < arg->channelCount; i++) {
-        ccu::NotifyWait(arg->channels[i], POST_SYNC_CKE_IDX, postCkeBit);
+        CCU_CHK_RET(ccu::NotifyWait(arg->channels[i], POST_SYNC_CKE_IDX, postSyncBit));
     }
+    return CCU_SUCCESS;
 }
 
 static CcuResult DoGroupReduce(AllReduceMesh1DOneShotContext& ctx)
@@ -205,9 +207,9 @@ CcuResult CcuAllReduceMesh1DOneShotKernel(CcuKernelArg arg)
     CCU_CHK_RET(LoadArgs(ctx));
 
     CCU_CHK_RET(PreCopy(ctx));
-    PreSync(ctx);
+    CCU_CHK_RET(PreSync(ctx));
     CCU_CHK_RET(DoGroupReduce(ctx));
-    PostSync(ctx);
+    CCU_CHK_RET(PostSync(ctx));
 
     HCCL_INFO("[CcuKernelAllReduceMesh1DOneShot] AllReduceMesh1DOneShot end");
     return CCU_SUCCESS;
