@@ -88,7 +88,12 @@ struct MockResources {
     uint32_t negotiationCalls = 0;
     uint32_t memRegCount = 0;
     uint32_t channelAcquireCalls = 0;
-    uint32_t acquiredMemHandleNum = 0; // 最近一次建链请求携带的内存句柄数
+    uint32_t acquiredMemHandleNum = 0;              // 最近一次建链请求携带的内存句柄数
+    HcclResult channelAcquireResult = HCCL_SUCCESS; // 建链返回值，CCU 逐 kernel 协商用例注入 HCCL_E_UNAVAIL
+    bool channelQuerySupported = false; // 通道查询能力位，置 true 时本次新建通道记入 acquiredChannels
+    uint32_t channelDestroyCalls = 0;
+    uint32_t destroyedChannelNum = 0;    // 最近一次销毁的通道数
+    bool channelDestroySupported = true; // 通道销毁能力位，为 false 时跳过 CCU 多卡资源协商
     CommEngine acquiredEngine = CommEngine::COMM_ENGINE_RESERVED;
     uint32_t remoteMemsQueryCount = 0;
     bool localResourcesAvailable = false;

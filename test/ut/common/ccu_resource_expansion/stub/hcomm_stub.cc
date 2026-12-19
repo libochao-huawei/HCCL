@@ -305,15 +305,36 @@ HcclResult HcclCommMemReg(HcclComm, const char*, const CommMem*, HcclMemHandle* 
 }
 
 // 建链：回填通道句柄，并记录建链引擎与请求携带的内存句柄数（hostDPU图模式旁路时句柄数应为0）
+// channelAcquireResult 非 SUCCESS 时直接返回
 HcclResult HcclChannelAcquire(
     HcclComm, CommEngine engine, const HcclChannelDesc* channelDescList, uint32_t listNum, ChannelHandle* channelList)
 {
     ++g_resources.channelAcquireCalls;
     g_resources.acquiredEngine = engine;
+    if (g_resources.channelAcquireResult != HCCL_SUCCESS) {
+        return g_resources.channelAcquireResult;
+    }
     for (uint32_t idx = 0; idx < listNum; ++idx) {
         channelList[idx] = reinterpret_cast<ChannelHandle>(static_cast<uintptr_t>(idx + 1));
         g_resources.acquiredMemHandleNum = channelDescList[idx].memHandleNum;
     }
+    return HCCL_SUCCESS;
+}
+
+// 通道查询：全部回填 0 表示均为新建，生产代码据此把本次通道记入 acquiredChannels
+HcclResult HcclChannelQuery(HcclComm, CommEngine, const HcclChannelDesc*, uint32_t listNum, ChannelHandle* channelList)
+{
+    for (uint32_t idx = 0; idx < listNum; ++idx) {
+        channelList[idx] = ChannelHandle{};
+    }
+    return HCCL_SUCCESS;
+}
+
+// 通道销毁：计数并记录销毁的通道数
+HcclResult HcclChannelDestroy(HcclComm, const ChannelHandle*, uint32_t channelNum)
+{
+    ++g_resources.channelDestroyCalls;
+    g_resources.destroyedChannelNum = channelNum;
     return HCCL_SUCCESS;
 }
 
@@ -327,13 +348,19 @@ HcclResult HcclChannelGetHcclBuffer(HcclComm, ChannelHandle, void** addr, uint64
     return HCCL_SUCCESS;
 }
 
-// 端点属性查询：仅端口组大小回填非零值（BuildChannelInfo 校验其非零），其余属性按不支持处理
+// 端点属性查询：端口组大小回填非零值（BuildChannelInfo 校验其非零），dieId 回填 0，其余属性按不支持处理
 HcclResult HcclRankGraphGetEndpointInfo(
     HcclComm, uint32_t, const EndpointDesc*, EndpointAttr endpointAttr, uint32_t infoLen, void* info)
 {
-    if (endpointAttr == ENDPOINT_ATTR_BW_COEFF && info != nullptr && infoLen == sizeof(uint32_t)) {
-        *static_cast<uint32_t*>(info) = 1;
-        return HCCL_SUCCESS;
+    if (info != nullptr && infoLen == sizeof(uint32_t)) {
+        if (endpointAttr == ENDPOINT_ATTR_BW_COEFF) {
+            *static_cast<uint32_t*>(info) = 1;
+            return HCCL_SUCCESS;
+        }
+        if (endpointAttr == ENDPOINT_ATTR_DIE_ID) {
+            *static_cast<uint32_t*>(info) = 0;
+            return HCCL_SUCCESS;
+        }
     }
     return HCCL_E_NOT_SUPPORT;
 }
@@ -370,10 +397,11 @@ CCU_EXPANSION_SUPPORTED(HcommCcuQueryRemainResDesc)
 CCU_EXPANSION_SUPPORTED(HcommCcuKernelQueryResReq)
 CCU_EXPANSION_SUPPORTED(HcclCommAssignCcuIns)
 CCU_EXPANSION_SUPPORTED(HcclCommQueryAssignedCcuIns)
-CCU_EXPANSION_SUPPORTED(HcclChannelDestroy)
 #undef CCU_EXPANSION_SUPPORTED
 
-bool HcommIsSupportHcclChannelQuery(void) { return false; }
+// 通道销毁能力位可注入：为 false 时生产代码跳过 CCU 多卡资源协商
+bool HcommIsSupportHcclChannelDestroy(void) { return g_resources.channelDestroySupported; }
+bool HcommIsSupportHcclChannelQuery(void) { return g_resources.channelQuerySupported; }
 // op_common.cc 对称取址接口的前置检查（真实符号由 hccl_sym_win_dl.cc 生成），本 UT 按不支持处理
 bool HcommIsSupportHcclSymWinGetPeerDevicePointer(void) { return false; }
 // op_common.cc HcclGetChannel/CheckSupportNda 引用（真实符号由 hcomm_primitives_dl.cc 生成，本 UT 用桩），按不支持 NDA

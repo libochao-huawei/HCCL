@@ -84,6 +84,8 @@
 
 namespace ops_hccl {
 thread_local bool needInconsistentCheck = false;
+// kernel 级协商已判定资源不足的标记：HcclGetChannelForCcu 置位，GetAlgResWithEngine 读取后跳过算子级协商
+thread_local bool ccuKernelResNegotiated = false;
 // 用于维护增量建链算子的host ctx信息
 constexpr u32 HOST_WAIT_AICPU_NOTIFYIDX = 0;   // host主流wait aicpu流的notify idx
 constexpr u32 HOST_NOTIFY_TIMEOUT_OFFSET = 27; // host等待Device通知的超时时间偏移量
@@ -2266,6 +2268,26 @@ static HcclResult ReleaseCcuAcquiredChannels(HcclComm comm, AlgResourceRequest& 
     resRequest.acquiredChannels.clear();
     return HCCL_SUCCESS;
 }
+
+// kernel 级资源协商：复用算子级协商原语，门控与失败语义一致；不支持通道销毁时按本端结论返回。
+// Send/Recv/BatchSendRecv 不做跨 rank 聚合，只按本端结论返回；接入点对点类 CCU 模板前需另行解决两端一致性。
+static HcclResult NegotiateCcuKernelResAvailable(HcclComm comm, const OpParam& param, bool localResAvailable)
+{
+#if CANN_VERSION_NUM >= CANN_VERSION(9, 2, 0)
+    if (!HcommIsSupportHcclChannelDestroy()) {
+        return localResAvailable ? HCCL_SUCCESS : HCCL_E_UNAVAIL;
+    }
+    HcclResult negRet = CheckCcuResNegotiationC(comm, static_cast<const void*>(&param), localResAvailable);
+    if (negRet != HCCL_SUCCESS) {
+        return negRet;
+    }
+    return localResAvailable ? HCCL_SUCCESS : HCCL_E_UNAVAIL;
+#else
+    (void)comm;
+    (void)param;
+    return localResAvailable ? HCCL_SUCCESS : HCCL_E_UNAVAIL;
+#endif
+}
 #endif // CANN_VERSION_NUM >= CANN_VERSION(9, 1, 0)
 
 // 统计建链请求总数: AICPU/DPU增量分支返回前已被裁剪为差集, 全量分配为全量请求, 即本步新建链数
@@ -2312,10 +2334,20 @@ HcclResult GetAlgResWithEngine(
             comm, param, resRequest, topoInfo, algHierarchyInfo, resCtxSequence, size, increCreateChannelFlag,
             newLinkCountThisStep));
     } else if (param.engine == COMM_ENGINE_CCU) {
+        ccuKernelResNegotiated = false;
         auto ret = GetAlgResCcu(
             comm, param, resRequest, resCtxHost, topoInfo, algHierarchyInfo, resCtxSequence, size, resPack);
         // 多卡CCU资源协商回退
 #if CANN_VERSION_NUM >= CANN_VERSION(9, 2, 0)
+        if (ret == HCCL_E_UNAVAIL && ccuKernelResNegotiated) {
+            // kernel 级协商已有结论，不再做算子级协商，避免两次协商错位配对
+            HCCL_INFO(
+                "[GetAlgResWithEngine] kernel-level negotiation concluded, skip operator-level negotiation, "
+                "commName[%s], algTag[%s], algName[%s].",
+                param.commName, param.algTag, param.algName);
+            ReleaseCcuAcquiredChannels(comm, resRequest);
+            return HCCL_E_UNAVAIL;
+        }
         if (ret == HCCL_E_UNAVAIL || ret == HCCL_SUCCESS) {
             if (!HcommIsSupportHcclChannelDestroy()) {
                 // HCOMM不支持HcclChannelDestroy，跳过多卡CCU资源协商，本端资源不足直接回退
@@ -2325,6 +2357,10 @@ HcclResult GetAlgResWithEngine(
             } else {
                 bool localResAvailable = (ret == HCCL_SUCCESS);
                 auto negRet = CheckCcuResNegotiationC(comm, static_cast<const void*>(&param), localResAvailable);
+                HCCL_INFO(
+                    "[GetAlgResWithEngine] operator-level negotiation done, localResAvailable[%d], negRet[%d], "
+                    "commName[%s], algTag[%s], algName[%s].",
+                    static_cast<int>(localResAvailable), negRet, param.commName, param.algTag, param.algName);
                 if (negRet != HCCL_SUCCESS) {
                     ReleaseCcuAcquiredChannels(comm, resRequest);
                     return negRet;
@@ -3141,8 +3177,8 @@ HcclResult HcclAllocAlgResourceCcu(
     std::unique_ptr<AlgResourceCtxSerializable>& resCtxHost, const ResPackGraphMode& resPack)
 {
     HCCL_INFO("Start to execute AllocAlgResource.");
-    void* cclBufferAddr;
-    uint64_t cclBufferSize;
+    void* cclBufferAddr = nullptr;
+    uint64_t cclBufferSize = 0;
     // 从通信域获取CCL buffer
     CHK_RET(HcclGetHcclBuffer(comm, &cclBufferAddr, &cclBufferSize));
     // CCL IN使用所有的CCL Buffer，这个其实就是scratch buffer
@@ -3250,12 +3286,13 @@ HcclResult HcclGetChannelForCcu(HcclComm comm, const OpParam& param, AlgResource
         u32 channelNum = kernelInfo.channels.size();
         std::vector<ChannelHandle> kernelChannels;
         kernelChannels.resize(channelNum);
+        bool localResAvailable = true;
         if (channelNum > 0) {
             auto ret = CcuAcquireKernelChannels(comm, param, userRank, kernelInfo, resRequest, kernelChannels);
             if (ret == HCCL_E_UNAVAIL) {
                 HCCL_WARNING(
                     "[HcclGetChannelForCcu] CcuAcquireKernelChannels unavailable, channel num[%u].", channelNum);
-                return HCCL_E_UNAVAIL;
+                localResAvailable = false;
             } else {
                 CHK_RET(ret);
             }
@@ -3272,13 +3309,40 @@ HcclResult HcclGetChannelForCcu(HcclComm comm, const OpParam& param, AlgResource
             HCCL_WARNING(
                 "[HcclGetChannelForCcu] channelNum[%u] exceeds kernel channel capacity[%u], fallback.", channelNum,
                 static_cast<u32>(CCU_MAX_RANK_SIZE));
+            localResAvailable = false;
+        }
+        // 逐 kernel 协商：资源不足在此协商并返回，非资源错误直接报错退出。
+        // 算子级协商在循环之后，拦不住其他 rank 继续为后续 kernel 建链，所以协商点放在这里。
+        // 协商是全域集合操作；各 rank 执行同一模板的 CalcRes，不存在 kernel 数量不一致的情况。
+        HcclResult negRet = NegotiateCcuKernelResAvailable(comm, param, localResAvailable);
+        if (negRet == HCCL_E_UNAVAIL) {
+            HCCL_WARNING(
+                "[HcclGetChannelForCcu] kernel[%s] kernel-level negotiation unavailable, channel num[%u], "
+                "localResAvailable[%d], commName[%s], algTag[%s].",
+                kernelInfo.kernelFuncName, channelNum, static_cast<int>(localResAvailable), param.commName,
+                param.algTag);
+            ccuKernelResNegotiated = true;
+            ReleaseCcuAcquiredChannels(comm, resRequest);
             return HCCL_E_UNAVAIL;
+        }
+        if (negRet != HCCL_SUCCESS) {
+            // 硬错误直接报错退出，不在此释放通道，与本函数其他硬错误出口一致，新建通道由通信域销毁回收；
+            // 算子级协商失败分支的释放是改动前就有的，本次不动；UNAVAIL 仍就地释放，见上一分支
+            HCCL_ERROR(
+                "[HcclGetChannelForCcu] kernel[%s] kernel-level negotiation failed, negRet[%d], channel num[%u], "
+                "localResAvailable[%d], commName[%s], algTag[%s].",
+                kernelInfo.kernelFuncName, negRet, channelNum, static_cast<int>(localResAvailable), param.commName,
+                param.algTag);
+            return negRet;
         }
         for (u32 i = 0; i < channelNum; ++i) {
             kernelArgBase->channels[i] = kernelChannels[i];
         }
         kernelArgBase->channelCount = channelNum;
-        HCCL_INFO("[HcclGetChannelForCcu] Get [%lu] channels, dieId[%u]", channelNum, kernelInfo.dieId);
+        HCCL_INFO(
+            "[HcclGetChannelForCcu] kernel[%s] get [%u] channels, dieId[%u], kernel-level negotiation success, "
+            "commName[%s], algTag[%s].",
+            kernelInfo.kernelFuncName, channelNum, kernelInfo.dieId, param.commName, param.algTag);
     }
     return HCCL_SUCCESS;
 }
