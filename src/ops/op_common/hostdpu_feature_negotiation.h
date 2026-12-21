@@ -24,16 +24,15 @@ std::string FormatHostDpuFeatureBits(u32 features);
  * UT 对 comm_negotiation 接口打桩，与公共协商模块 UT 解耦。 */
 
 // hostDPU 特性协商（topoInfo 后、路由前，per-comm 一次性）：AllGather 逐 bit 与后写终态缓存并置
-// topoInfo->allDpuSupportFeatures；无 topoInfo 的建链经 GetNegotiatedHostDpuFeatures 读同一缓存。
-// 门控（任一命中即跳过）：非 hostDPU 组网、非 A5(950)+、协商子通信域；P2P 不参与全域协商，缓存 miss
-// 写 LOCAL_ONLY 本端快照；捕获态照常协商仅跳写缓存（顶层 opStream==nullptr 按非捕获处理）。
+// topoInfo->allDpuSupportFeatures；建链与选路同源消费算子流程 topoInfo（PrepareChannelRequests 直读）。
+// 门控（任一命中即跳过）：非 hostDPU 组网、非 A5(950)+、协商子通信域；P2P 不参与全域协商，
+// 缓存 miss 写 LOCAL_ONLY 本端快照；捕获态照常协商仅跳写缓存
+// （顶层 opStream==nullptr 按非捕获处理）。
 // 禁止以 env/per-op 门控：异构 env 会致集合成员分叉挂死。P2P 判定以 IsHostDpuP2POpType 为单一事实来源。
 bool IsHostDpuP2POpType(HcclCMDType opType);
 
 HcclResult NegotiateHostDpuFeatures(
     HcclComm comm, HcclCMDType opType, aclrtStream opStream, TopoInfoWithNetLayerDetails* topoInfo);
-
-HcclResult GetNegotiatedHostDpuFeatures(HcclComm comm, uint32_t* features, bool allowLocalOnlySnapshot = false);
 } // namespace ops_hccl
 
 #endif // HOSTDPU_FEATURE_NEGOTIATION_H

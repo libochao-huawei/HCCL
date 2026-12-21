@@ -127,7 +127,7 @@ HcclResult HcclGetChannelImpl(
 // isSupportNda、算子属于NDA建链白名单且本次执行引擎为AICPU直投(COMM_ENGINE_AICPU_TS)时归device队列，
 // 否则归host队列（未协商/位图不含NDA/非白名单算子/engine=CPU一律host建链：PROXY inline与基线DPU由
 // DPU线程在宿主侧下发，必须是HostCpuRoceChannel）。
-// hostDpuFeatures的NDA位消费经GetNegotiatedHostDpuFeatures(comm回读协商终态缓存)在HcclGetChannel内完成。
+// hostDpuFeatures的NDA位消费在HcclGetChannel内经算子流程topoInfo.allDpuSupportFeatures完成。
 HcclResult SplitChannelsByNdaSupport(
     const OpParam& param, const AlgResourceRequest& resRequest, const bool isSupportNda,
     std::vector<std::vector<HcclChannelDesc>>& deviceChannelRequests,

@@ -2921,14 +2921,13 @@ HcclResult SplitChannelsByNdaSupport(
 // 建链前准备：解析 NDA 可用性（主板白名单 + per-comm 协商位图），按执行引擎把各层请求分为
 // device/host 两堆，并校验 engine=CPU 时 host 端点不能落入空 host 队列（错配会在 DPU 侧等满超时）。
 static HcclResult PrepareChannelRequests(
-    HcclComm comm, const OpParam& param, const AlgResourceRequest& resRequest,
+    const OpParam& param, const AlgResourceRequest& resRequest, const TopoInfoWithNetLayerDetails& topoInfo,
     std::vector<std::vector<HcclChannelDesc>>& deviceChannelRequests,
     std::vector<std::vector<HcclChannelDesc>>& hostChannelRequests)
 {
     bool isNdaBoard = false;
     CHK_RET(CheckNdaMainboardSupported(isNdaBoard));
-    uint32_t hostDpuFeatures = 0;
-    (void)GetNegotiatedHostDpuFeatures(comm, &hostDpuFeatures, IsHostDpuP2POpType(param.opType));
+    const uint32_t hostDpuFeatures = topoInfo.allDpuSupportFeatures;
     const bool isSupportNda = isNdaBoard && (hostDpuFeatures & HOSTDPU_FEATURE_BIT_NDA) != 0;
 
     CHK_RET(SplitChannelsByNdaSupport(param, resRequest, isSupportNda, deviceChannelRequests, hostChannelRequests));
@@ -2994,7 +2993,8 @@ HcclResult HcclGetChannel(
     resCtxHost->channels.resize(resRequest.channels.size());
     std::vector<std::vector<HcclChannelDesc>> deviceChannelRequests;
     std::vector<std::vector<HcclChannelDesc>> hostChannelRequests;
-    CHK_RET(PrepareChannelRequests(comm, param, resRequest, deviceChannelRequests, hostChannelRequests));
+    CHK_RET(
+        PrepareChannelRequests(param, resRequest, resCtxHost->topoInfo, deviceChannelRequests, hostChannelRequests));
     for (u32 level = 0; level < resRequest.channels.size(); level++) {
         // device建链
         CHK_RET(HcclGetChannelImpl(
@@ -5585,7 +5585,6 @@ HcclResult CheckSupportNda(const HcclComm comm, const TopoInfoWithNetLayerDetail
     // 本地逐bit与（=逐bit全域AND）聚合为 topoInfo 位图
     // （本端以host侧代表端点调用一次 HcommEndpointCheckFeature(ALL)
     // 获取位图并纳入协商输入；未协商/全域任一rank本端不支持即bit=0），此处按bit读取；
-    // NDA 建链（HcclGetChannel）经 GetNegotiatedHostDpuFeatures 读同一缓存
     isSupportNda = IsHostDpuFeatureSupported(*topoInfo, HOSTDPU_FEATURE_BIT_NDA);
     HCCL_INFO(
         "CheckSupportNda result[%d], allDpuSupportFeatures[0x%x].", isSupportNda, topoInfo->allDpuSupportFeatures);

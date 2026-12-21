@@ -16,7 +16,7 @@
 
 namespace ut {
 // hostDPU NDA 链路 UT 桩注入配置（hostdpu_nda_channel_test 用例间 SetUp 重置）：
-// 覆盖 CheckSupportNda / GetNegotiatedHostDpuFeatures / SplitChannelsByNdaSupport 三个位图消费方
+// 覆盖 CheckSupportNda / SplitChannelsByNdaSupport 位图消费方
 struct NdaStubConfig {
     bool aclDeviceMockEnabled = false; // true=aclrtGetDevice 返回ACL_SUCCESS（NDA主板判定前置）
     bool mainBoardQueryOk = false;     // true=hcalrtGetDeviceInfo 返回成功并写入 mockMainBoardId

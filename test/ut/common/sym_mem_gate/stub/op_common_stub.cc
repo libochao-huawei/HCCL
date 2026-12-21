@@ -199,15 +199,4 @@ NegotiateHostDpuFeatures(HcclComm comm, HcclCMDType opType, aclrtStream opStream
     return HCCL_SUCCESS;
 }
 
-// op_common.cc HcclGetChannel 引用（建链侧读协商终态缓存），真实实现同 hostdpu_feature_negotiation.cc
-// （本 UT 不链接）；门禁用例不构造 hostDPU 拓扑，桩恒返回空位图。
-HcclResult GetNegotiatedHostDpuFeatures(HcclComm comm, uint32_t* features, bool allowLocalOnlySnapshot)
-{
-    (void)comm;
-    (void)allowLocalOnlySnapshot;
-    if (features != nullptr) {
-        *features = 0;
-    }
-    return HCCL_SUCCESS;
-}
 } // namespace ops_hccl

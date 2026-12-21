@@ -14,8 +14,7 @@
  *    P2P算子不做全域协商，改走本端能力快路径（LOCAL_ONLY快照）；
  *    图模式捕获态不跳过协商、仅跳过终态缓存写入（集合成员恒定防分叉挂死）
  * 2. per-comm特性位图缓存：命中还原（NEGOTIATED条目回填位图并与有效位掩码相与；LOCAL_ONLY仅P2P可消费，
- *    集合算子视作未协商并重入协商覆盖；NEGOTIATION_DEGRADED/非法状态一律按不支持）；
- *    GetNegotiatedHostDpuFeatures只读回读同一缓存（不触发协商），P2P建链放行LOCAL_ONLY快照
+ *    集合算子视作未协商并重入协商覆盖；NEGOTIATION_DEGRADED/非法状态一律按不支持）
  * 3. 首次协商：逐有效bit本端查询→单次AllGather收集各rank本端位图后本地逐bit与→写终态缓存；
  *    有效位掩码控制本端查询与结果掩码（无效位不查询、结果恒0），协商集合固定单次、与掩码无关
  *    （防各rank掩码popcount不同导致集合成员分叉挂死）；
@@ -155,6 +154,106 @@ TEST_F(HostDpuFeatureNegotiationTest, SkipWhenNegotiationComm)
     EXPECT_FALSE(ut::FeatureStubHasCtx(comm, ut::HOSTDPU_FEATURE_CAP_TAG));
 }
 
+TEST_F(HostDpuFeatureNegotiationTest, SkipWhenUbxAsymmetricTopo)
+{
+    g_featureStub.localFeatureBits = HOSTDPU_FEATURE_BIT_NDA;
+    TopoInfoWithNetLayerDetails topo;
+    SetupTopo(topo);
+    topo.isUBX = true;
+    topo.level0Symmetric = false;
+    HcclComm comm = FakeComm(0x1011);
+    ASSERT_EQ(NegotiateHostDpuFeatures(comm, HcclCMDType::HCCL_CMD_ALLREDUCE, nullptr, &topo), HCCL_SUCCESS);
+    EXPECT_EQ(topo.allDpuSupportFeatures, HOSTDPU_FEATURE_BIT_NDA);
+    EXPECT_EQ(g_negStub.gatherCnt, 0);
+    EXPECT_EQ(g_featureStub.checkFeatureCnt, 4);
+    EXPECT_FALSE(ut::FeatureStubHasCtx(comm, ut::HOSTDPU_FEATURE_CAP_TAG));
+
+    g_featureStub.localFeatureBits = HOSTDPU_FEATURE_ALL_BITS;
+    TopoInfoWithNetLayerDetails topoP2p;
+    SetupTopo(topoP2p);
+    topoP2p.isUBX = true;
+    topoP2p.level0Symmetric = false;
+    HcclComm comm2 = FakeComm(0x1012);
+    ASSERT_EQ(NegotiateHostDpuFeatures(comm2, HcclCMDType::HCCL_CMD_SEND, nullptr, &topoP2p), HCCL_SUCCESS);
+    EXPECT_EQ(topoP2p.allDpuSupportFeatures, HOSTDPU_FEATURE_ALL_BITS);
+    EXPECT_EQ(g_featureStub.checkFeatureCnt, 8);
+    EXPECT_FALSE(ut::FeatureStubHasCtx(comm2, ut::HOSTDPU_FEATURE_CAP_TAG));
+
+    g_featureStub.streamInCapture = true;
+    TopoInfoWithNetLayerDetails topoCap;
+    SetupTopo(topoCap);
+    topoCap.isUBX = true;
+    topoCap.level0Symmetric = false;
+    HcclComm comm3 = FakeComm(0x1014);
+    ASSERT_EQ(
+        NegotiateHostDpuFeatures(
+            comm3, HcclCMDType::HCCL_CMD_ALLREDUCE, reinterpret_cast<aclrtStream>(0x1234), &topoCap),
+        HCCL_SUCCESS);
+    EXPECT_EQ(topoCap.allDpuSupportFeatures, HOSTDPU_FEATURE_ALL_BITS);
+    EXPECT_EQ(g_featureStub.checkFeatureCnt, 12);
+    EXPECT_FALSE(ut::FeatureStubHasCtx(comm3, ut::HOSTDPU_FEATURE_CAP_TAG));
+    EXPECT_EQ(g_negStub.gatherCnt, 0);
+    g_featureStub.streamInCapture = false;
+}
+
+TEST_F(HostDpuFeatureNegotiationTest, SkipWhenUbxAsymmetricLevel1Topo)
+{
+    g_featureStub.localFeatureBits = HOSTDPU_FEATURE_ALL_BITS;
+    TopoInfoWithNetLayerDetails topo;
+    SetupTopo(topo);
+    topo.isUBX = true;
+    topo.level0Symmetric = true;
+    topo.level1Symmetric = false;
+    topo.topoLevelNums = 2;
+    HcclComm comm = FakeComm(0x1013);
+    ASSERT_EQ(NegotiateHostDpuFeatures(comm, HcclCMDType::HCCL_CMD_ALLREDUCE, nullptr, &topo), HCCL_SUCCESS);
+    EXPECT_EQ(topo.allDpuSupportFeatures, HOSTDPU_FEATURE_ALL_BITS);
+    EXPECT_EQ(g_negStub.gatherCnt, 0);
+    EXPECT_EQ(g_featureStub.checkFeatureCnt, 4);
+    EXPECT_FALSE(ut::FeatureStubHasCtx(comm, ut::HOSTDPU_FEATURE_CAP_TAG));
+}
+
+TEST_F(HostDpuFeatureNegotiationTest, NegotiateWhenUbxSymmetricOrNotUbx)
+{
+    HcclComm comm = FakeComm(0x1014);
+    g_featureStub.localFeatureBits = HOSTDPU_FEATURE_ALL_BITS;
+    TopoInfoWithNetLayerDetails topoUbx;
+    SetupTopo(topoUbx);
+    topoUbx.isUBX = true;
+    topoUbx.level0Symmetric = true;
+    topoUbx.topoLevelNums = 1;
+    ASSERT_EQ(NegotiateHostDpuFeatures(comm, HcclCMDType::HCCL_CMD_ALLREDUCE, nullptr, &topoUbx), HCCL_SUCCESS);
+    EXPECT_EQ(topoUbx.allDpuSupportFeatures, HOSTDPU_FEATURE_ALL_BITS);
+    EXPECT_EQ(g_featureStub.checkFeatureCnt, 4);
+    EXPECT_EQ(g_negStub.gatherCnt, 1);
+
+    HcclComm comm2 = FakeComm(0x1015);
+    TopoInfoWithNetLayerDetails topoAsym;
+    SetupTopo(topoAsym);
+    topoAsym.isUBX = false;
+    topoAsym.level0Symmetric = false;
+    ASSERT_EQ(NegotiateHostDpuFeatures(comm2, HcclCMDType::HCCL_CMD_ALLREDUCE, nullptr, &topoAsym), HCCL_SUCCESS);
+    EXPECT_EQ(topoAsym.allDpuSupportFeatures, HOSTDPU_FEATURE_ALL_BITS);
+    EXPECT_EQ(g_negStub.gatherCnt, 2);
+}
+
+TEST_F(HostDpuFeatureNegotiationTest, NegotiateWhenUbxMultiLevelSymmetricTopo)
+{
+    HcclComm comm = FakeComm(0x1016);
+    g_featureStub.localFeatureBits = HOSTDPU_FEATURE_ALL_BITS;
+    TopoInfoWithNetLayerDetails topo;
+    SetupTopo(topo);
+    topo.isUBX = true;
+    topo.level0Symmetric = true;
+    topo.level1Symmetric = true;
+    topo.topoLevelNums = 2;
+    ASSERT_EQ(NegotiateHostDpuFeatures(comm, HcclCMDType::HCCL_CMD_ALLREDUCE, nullptr, &topo), HCCL_SUCCESS);
+    EXPECT_EQ(topo.allDpuSupportFeatures, HOSTDPU_FEATURE_ALL_BITS);
+    EXPECT_EQ(g_negStub.gatherCnt, 1);
+    EXPECT_EQ(g_featureStub.checkFeatureCnt, 4);
+    EXPECT_TRUE(ut::FeatureStubHasCtx(comm, ut::HOSTDPU_FEATURE_CAP_TAG));
+}
+
 TEST_F(HostDpuFeatureNegotiationTest, P2pLocalOnlyFastPath)
 {
     // P2P算子（SEND/RECEIVE/BATCH_SEND_RECV）不参与全rank集合协商：P2P语义仅要求配对rank调用，
@@ -195,12 +294,6 @@ TEST_F(HostDpuFeatureNegotiationTest, P2pLocalOnlyCacheHitAndCollectiveRenegotia
     EXPECT_EQ(g_featureStub.checkFeatureCnt, 4); // 快照命中不重复查询
     EXPECT_EQ(g_negStub.gatherCnt, 0);
 
-    uint32_t features = 0;
-    ASSERT_EQ(GetNegotiatedHostDpuFeatures(comm, &features, true), HCCL_SUCCESS);
-    EXPECT_EQ(features, localBits); // P2P建链放行本端快照
-    ASSERT_EQ(GetNegotiatedHostDpuFeatures(comm, &features, false), HCCL_SUCCESS);
-    EXPECT_EQ(features, 0u); // 集合建链不得使用本端快照
-
     TopoInfoWithNetLayerDetails topoCollective;
     SetupTopo(topoCollective);
     ASSERT_EQ(NegotiateHostDpuFeatures(comm, HcclCMDType::HCCL_CMD_ALLREDUCE, nullptr, &topoCollective), HCCL_SUCCESS);
@@ -208,8 +301,6 @@ TEST_F(HostDpuFeatureNegotiationTest, P2pLocalOnlyCacheHitAndCollectiveRenegotia
     EXPECT_EQ(g_featureStub.checkFeatureCnt, 8); // 重协商重新逐bit查询4次（缓存命中跳过的P2P首次已查4次）
     EXPECT_EQ(topoCollective.allDpuSupportFeatures, localBits);
     EXPECT_EQ(ut::FeatureStubGetCapValue(comm, ut::HOSTDPU_FEATURE_CAP_TAG), ut::CAP_NEGOTIATED);
-    ASSERT_EQ(GetNegotiatedHostDpuFeatures(comm, &features, false), HCCL_SUCCESS);
-    EXPECT_EQ(features, localBits);
 }
 
 TEST_F(HostDpuFeatureNegotiationTest, CaptureModeSkipsCacheWriteOnly)
@@ -267,9 +358,6 @@ TEST_F(HostDpuFeatureNegotiationTest, NegotiateUserRankSizeMismatchDegradesToZer
     EXPECT_EQ(topo.allDpuSupportFeatures, 0u); // 尾部零槽经全域AND清零：安全降级
     EXPECT_EQ(ut::FeatureStubGetCapValue(comm, ut::HOSTDPU_FEATURE_CAP_TAG), ut::CAP_NEGOTIATED);
     EXPECT_EQ(ut::FeatureStubGetCapBits(comm, ut::HOSTDPU_FEATURE_CAP_TAG), 0u);
-    uint32_t features = 0;
-    ASSERT_EQ(GetNegotiatedHostDpuFeatures(comm, &features, false), HCCL_SUCCESS);
-    EXPECT_EQ(features, 0u); // 建链侧读到同样的安全降级结果，与选路侧一致
 }
 
 /* ---------------- IsStreamInCaptureMode 真实实现直连覆盖 ---------------- */
@@ -372,38 +460,6 @@ TEST_F(HostDpuFeatureNegotiationTest, CacheHitInvalidCapValueNotSupported)
     EXPECT_EQ(g_negStub.gatherCnt, 0);
 }
 
-TEST_F(HostDpuFeatureNegotiationTest, GetNegotiatedFeaturesReadOnly)
-{
-    // 仅持有comm的消费方读取接口：未协商返回0且不触发协商/查询；协商后返回缓存位图（只读）；
-    // 降级条目返回0；空指针返回HCCL_E_PARA
-    HcclComm comm = FakeComm(0x2006);
-    uint32_t features = 0xFFFFFFFF;
-    EXPECT_EQ(GetNegotiatedHostDpuFeatures(comm, nullptr), HCCL_E_PARA);
-    ASSERT_EQ(GetNegotiatedHostDpuFeatures(comm, &features), HCCL_SUCCESS);
-    EXPECT_EQ(features, 0u);
-    EXPECT_EQ(g_featureStub.checkFeatureCnt, 0);
-    EXPECT_EQ(g_negStub.gatherCnt, 0);
-    EXPECT_FALSE(ut::FeatureStubHasCtx(comm, ut::HOSTDPU_FEATURE_CAP_TAG));
-
-    HcclComm comm2 = FakeComm(0x2007);
-    ASSERT_EQ(
-        ut::FeatureStubPresetCap(
-            comm2, ut::CAP_NEGOTIATED, HOSTDPU_FEATURE_BIT_NDA | HOSTDPU_FEATURE_BIT_PROXY, ut::CAP_CACHE_ENTRY_SIZE),
-        HCCL_SUCCESS);
-    ASSERT_EQ(GetNegotiatedHostDpuFeatures(comm2, &features), HCCL_SUCCESS);
-    EXPECT_EQ(features, HOSTDPU_FEATURE_BIT_NDA | HOSTDPU_FEATURE_BIT_PROXY);
-    EXPECT_EQ(g_featureStub.checkFeatureCnt, 0);
-    EXPECT_EQ(g_negStub.gatherCnt, 0);
-
-    HcclComm comm3 = FakeComm(0x2008);
-    ASSERT_EQ(
-        ut::FeatureStubPresetCap(
-            comm3, ut::CAP_NEGOTIATION_DEGRADED, HOSTDPU_FEATURE_ALL_BITS, ut::CAP_CACHE_ENTRY_SIZE),
-        HCCL_SUCCESS);
-    ASSERT_EQ(GetNegotiatedHostDpuFeatures(comm3, &features), HCCL_SUCCESS);
-    EXPECT_EQ(features, 0u);
-}
-
 /* ---------------- 首次协商：逐有效bit本端查询 → 单次AllGather全域聚合 → 写终态缓存 ---------------- */
 
 TEST_F(HostDpuFeatureNegotiationTest, FirstNegotiationAllSupport)
@@ -441,9 +497,6 @@ TEST_F(HostDpuFeatureNegotiationTest, FirstNegotiationPartialLocalBits)
     EXPECT_EQ(g_negStub.lastGatherPayload, U32PayloadBytes(localBits)); // 本端位图透传为协商载荷
     EXPECT_EQ(ut::FeatureStubGetCapValue(comm, ut::HOSTDPU_FEATURE_CAP_TAG), ut::CAP_NEGOTIATED);
     EXPECT_EQ(ut::FeatureStubGetCapBits(comm, ut::HOSTDPU_FEATURE_CAP_TAG), localBits);
-    uint32_t features = 0;
-    ASSERT_EQ(GetNegotiatedHostDpuFeatures(comm, &features), HCCL_SUCCESS);
-    EXPECT_EQ(features, localBits);
 }
 
 TEST_F(HostDpuFeatureNegotiationTest, FirstNegotiationAnyRankNotSupport)

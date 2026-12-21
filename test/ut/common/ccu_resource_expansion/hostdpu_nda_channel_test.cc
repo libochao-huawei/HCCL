@@ -13,9 +13,8 @@
  * 闭环检视意见——CheckSupportNda 与 HcclGetChannel 的位图选路（HcclGetChannelImpl 同 TU 不可桩，
  * 归堆逻辑已提取为 SplitChannelsByNdaSupport 供直测）无 UT 覆盖：
  * 1. CheckSupportNda：NDA主板+双层拓扑+协商位图NDA位置位 → 支持；位图0/单层拓扑 → 不支持
- * 2. 端到端缓存链路：NegotiateHostDpuFeatures（协商原语桩注入全域位图）写 per-comm 终态缓存 →
- *    GetNegotiatedHostDpuFeatures 建链路径 comm 回读缓存命中 → SplitChannelsByNdaSupport 把
- *    HOST 端点归入 device 建链队列（HcclGetChannel 真实调用路径的归堆判定）
+ * 2. 端到端链路：NegotiateHostDpuFeatures（协商原语桩注入全域位图）置 topoInfo.allDpuSupportFeatures →
+ *    SplitChannelsByNdaSupport 把 HOST 端点归入 device 建链队列（HcclGetChannel 真实调用路径的归堆判定）
  * 3. 负例：协商位图0（全域任一rank不支持）/协商基础设施失败（DEGRADED终态）→ HOST 端点归 host 队列
  */
 #include <gtest/gtest.h>
@@ -118,11 +117,11 @@ TEST_F(HostDpuNdaChannelTest, CheckSupportNdaFalseWhenSingleLevelTopo)
     EXPECT_FALSE(isSupportNda);
 }
 
-/* ---------------- 端到端：协商写缓存 → comm回读命中 → 消费方归堆 ---------------- */
+/* ---------------- 端到端：协商置位图 → 消费方归堆 ---------------- */
 
-TEST_F(HostDpuNdaChannelTest, NegotiatedCacheHitRoutesHostChannelToDevice)
+TEST_F(HostDpuNdaChannelTest, NegotiatedBitmapRoutesHostChannelToDevice)
 {
-    // 正例：协商（桩注入全域NDA位）写终态缓存 → GetNegotiated 缓存命中 → CheckSupportNda 支持 →
+    // 正例：协商（桩注入全域NDA位）置 topoInfo 位图 → CheckSupportNda 支持 →
     // HcclGetChannel 归堆逻辑把 HOST 端点归入 device 建链队列
     ut::g_ndaStub.mockLocalFeatures = HOSTDPU_FEATURE_BIT_NDA;
     ut::g_ndaStub.mockAllRankFeatures = HOSTDPU_FEATURE_BIT_NDA;
@@ -130,11 +129,6 @@ TEST_F(HostDpuNdaChannelTest, NegotiatedCacheHitRoutesHostChannelToDevice)
     SetupNdaTopo(topo);
     ASSERT_EQ(NegotiateHostDpuFeatures(FakeComm(0x4), HcclCMDType::HCCL_CMD_ALLREDUCE, nullptr, &topo), HCCL_SUCCESS);
     EXPECT_EQ(topo.allDpuSupportFeatures, HOSTDPU_FEATURE_BIT_NDA); // 协商结果设置到能力位
-
-    // 建链路径无topoInfo，经 comm 回读同一份缓存命中
-    uint32_t features = 0;
-    ASSERT_EQ(GetNegotiatedHostDpuFeatures(FakeComm(0x4), &features), HCCL_SUCCESS);
-    EXPECT_EQ(features, HOSTDPU_FEATURE_BIT_NDA);
 
     // 消费方1：CheckSupportNda 判支持
     EnableNdaMainboard();
@@ -191,17 +185,13 @@ TEST_F(HostDpuNdaChannelTest, CpuEngineRoutesHostChannelToHostQueue)
 
 TEST_F(HostDpuNdaChannelTest, NegotiatedZeroBitmapFallsBackToHost)
 {
-    // 负例：协商位图为0（全域任一rank本端不支持NDA）→ 缓存命中返回0 → HOST 端点归 host 建链队列
+    // 负例：协商位图为0（全域任一rank本端不支持NDA）→ HOST 端点归 host 建链队列
     ut::g_ndaStub.mockLocalFeatures = HOSTDPU_FEATURE_ALL_BITS;
     ut::g_ndaStub.mockAllRankFeatures = 0; // 模拟全域存在低配rank
     TopoInfoWithNetLayerDetails topo;
     SetupNdaTopo(topo);
     ASSERT_EQ(NegotiateHostDpuFeatures(FakeComm(0x5), HcclCMDType::HCCL_CMD_ALLREDUCE, nullptr, &topo), HCCL_SUCCESS);
     EXPECT_EQ(topo.allDpuSupportFeatures, 0u);
-
-    uint32_t features = 0xFFFFFFFF;
-    ASSERT_EQ(GetNegotiatedHostDpuFeatures(FakeComm(0x5), &features), HCCL_SUCCESS);
-    EXPECT_EQ(features, 0u); // 缓存命中但位图全0
 
     AlgResourceRequest resRequest = BuildMixedChannelRequest();
     OpParam param = BuildAllReduceParam();
@@ -219,17 +209,13 @@ TEST_F(HostDpuNdaChannelTest, NegotiatedZeroBitmapFallsBackToHost)
 
 TEST_F(HostDpuNdaChannelTest, NegotiationFailDegradeDisablesNda)
 {
-    // 负例：协商基础设施失败 → DEGRADED 终态缓存 → comm 回读返回0 → HOST 端点归 host 建链队列
+    // 负例：协商基础设施失败 → DEGRADED 终态（位图整体降级为0）→ HOST 端点归 host 建链队列
     ut::g_ndaStub.mockLocalFeatures = HOSTDPU_FEATURE_BIT_NDA;
     ut::g_ndaStub.mockNegotiateRet = HCCL_E_INTERNAL;
     TopoInfoWithNetLayerDetails topo;
     SetupNdaTopo(topo);
     ASSERT_EQ(NegotiateHostDpuFeatures(FakeComm(0x6), HcclCMDType::HCCL_CMD_ALLREDUCE, nullptr, &topo), HCCL_SUCCESS);
     EXPECT_EQ(topo.allDpuSupportFeatures, 0u); // 整体降级
-
-    uint32_t features = 0xFFFFFFFF;
-    ASSERT_EQ(GetNegotiatedHostDpuFeatures(FakeComm(0x6), &features), HCCL_SUCCESS);
-    EXPECT_EQ(features, 0u); // DEGRADED 条目一律按不支持
 
     AlgResourceRequest resRequest = BuildMixedChannelRequest();
     OpParam param = BuildAllReduceParam();

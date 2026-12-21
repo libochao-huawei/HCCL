@@ -325,34 +325,6 @@ namespace {
     }
 } // namespace
 
-HcclResult GetNegotiatedHostDpuFeatures(HcclComm comm, uint32_t* features, bool allowLocalOnlySnapshot)
-{
-    if (features == nullptr) {
-        return HCCL_E_PARA;
-    }
-    *features = 0;
-    std::lock_guard<std::mutex> cacheLock(g_capCacheLockShards[GetCapCacheShard(comm)]);
-    void* capPtr = nullptr;
-    uint64_t capSize = 0;
-    if (TryGetCapCacheLocked(comm, capPtr, capSize)) {
-        auto* cached = static_cast<HostDpuFeatureCapCache*>(capPtr);
-        // 建链路径无topoInfo，是降级的另一首消费点：每comm只报一次，便于把"host建链"归因到协商降级
-        if (cached->state == HostDpuFeatureCap::NEGOTIATION_DEGRADED && !cached->degradeReported) {
-            cached->degradeReported = true;
-            HCCL_WARNING(
-                "[%s] capability was degraded, NDA disabled, use host channels; rebuild comm to re-negotiate.",
-                __func__);
-        }
-        // LOCAL_ONLY 为P2P本端快照，仅P2P调用方（建链）可消费；集合建链必须使用全域协商结果
-        if (cached->state == HostDpuFeatureCap::NEGOTIATED
-            || (allowLocalOnlySnapshot && cached->state == HostDpuFeatureCap::LOCAL_ONLY)) {
-            *features = cached->features;
-        }
-    }
-    // 缓存为LOCAL_ONLY但当前为集合算子的情况不存在，集合算子走到这里一定写了集合算子的缓存
-    return HCCL_SUCCESS;
-}
-
 bool IsHostDpuP2POpType(HcclCMDType opType)
 {
     return opType == HcclCMDType::HCCL_CMD_SEND || opType == HcclCMDType::HCCL_CMD_RECEIVE
@@ -370,6 +342,17 @@ NegotiateHostDpuFeatures(HcclComm comm, HcclCMDType opType, aclrtStream opStream
     }
     // 门控1/2/3：非hostDPU组网 / 非A5(950)及后续代际 / 协商子通信域（防递归主防线）
     if (!topoInfo->hostDpuOnly || !EqualToOrGreaterThan950(topoInfo->deviceType) || IsNegotiationComm(comm)) {
+        return HCCL_SUCCESS;
+    }
+    if (topoInfo->isUBX
+        && (!topoInfo->level0Symmetric || (topoInfo->topoLevelNums > 1 && !topoInfo->level1Symmetric))) {
+        const u32 localFeatures = QueryLocalHostDpuFeatures(topoInfo, HOSTDPU_FEATURE_ALL_BITS);
+        topoInfo->allDpuSupportFeatures = localFeatures;
+        HCCL_INFO(
+            "[NegotiateHostDpuFeatures] UBX asymmetric topology, skip negotiation, use local features only. "
+            "level0Symmetric[%d], level1Symmetric[%d], topoLevelNums[%u], features[%s].",
+            static_cast<s32>(topoInfo->level0Symmetric), static_cast<s32>(topoInfo->level1Symmetric),
+            topoInfo->topoLevelNums, FormatHostDpuFeatureBits(topoInfo->allDpuSupportFeatures).c_str());
         return HCCL_SUCCESS;
     }
     // 有效位=当前版本可查询全集：掩码外的bit不查询、不协商、恒0
