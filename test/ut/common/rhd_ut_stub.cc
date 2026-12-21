@@ -156,6 +156,24 @@ HcclResult HcclTunerInit(HcclComm comm, const ops_hccl::TopoInfoWithNetLayerDeta
     return HcclResult::HCCL_SUCCESS;
 }
 
+// ============ 批量传输原语实参录制口：供 Scatter、ReduceScatter、AllGather 的 RHD 提交路径 UT 反推切片偏移/长度
+// ============ 每次调用录下通道句柄与全部描述符（src/dst 已由 wrapper 层合成为 addr+offset）。 单线程 UT
+// 无需加锁。定义与测试文件中的声明保持一致（ODR）。
+struct UtBatchTransferCall {
+    ChannelHandle channel;
+    std::vector<HcclHcommBatchTransferDesc> descs;
+};
+std::vector<UtBatchTransferCall> g_utBatchTransferCalls;
+
+// 通道级 notify 原语录制口：供提交路径 UT 核对链路两端使用的通道集合（发送端批量提交的通道
+// 与接收端 RecvWrite 等待的通道必须一致）。单线程 UT 无需加锁。定义与测试文件保持一致（ODR）。
+struct UtChannelNotifyCall {
+    bool isRecord;
+    ChannelHandle channel;
+    uint32_t notifyIdx;
+};
+std::vector<UtChannelNotifyCall> g_utChannelNotifyCalls;
+
 // ============ 外部 C 接口（设备类型 / batch 模式切换 / 批量传输原语） ============
 
 extern "C" {
@@ -230,23 +248,25 @@ int32_t HcommWaitResponse(uint64_t handle, void* dst, size_t sizeByte, uint32_t*
     return 0;
 }
 
-// 批量传输原语（hcomm_dlsym 强声明路径）：UT 不执行数据面，桩值不影响选路断言
+// 批量传输原语（hcomm_dlsym 强声明路径）：录下通道与描述符，供提交路径 UT 断言；不执行数据面
 int32_t HcclHcommBatchTransferOnThread(
     ThreadHandle thread, ChannelHandle channel, const HcclHcommBatchTransferDesc* transferDescs,
     uint32_t transferDescNum)
 {
     (void)thread;
-    (void)channel;
-    (void)transferDescs;
-    (void)transferDescNum;
+    UtBatchTransferCall call;
+    call.channel = channel;
+    if (transferDescs != nullptr) {
+        call.descs.assign(transferDescs, transferDescs + transferDescNum);
+    }
+    g_utBatchTransferCalls.push_back(call);
     return 0;
 }
 
 int32_t HcommChannelNotifyRecordOnThread(ThreadHandle thread, ChannelHandle channel, uint32_t localNotifyIdx)
 {
     (void)thread;
-    (void)channel;
-    (void)localNotifyIdx;
+    g_utChannelNotifyCalls.push_back(UtChannelNotifyCall{true, channel, localNotifyIdx});
     return 0;
 }
 
@@ -254,9 +274,8 @@ int32_t HcommChannelNotifyRecordOnThread(ThreadHandle thread, ChannelHandle chan
 int32_t HcommChannelNotifyWaitOnThread(ThreadHandle thread, ChannelHandle channel, uint32_t notifyIdx, uint32_t timeout)
 {
     (void)thread;
-    (void)channel;
-    (void)notifyIdx;
     (void)timeout;
+    g_utChannelNotifyCalls.push_back(UtChannelNotifyCall{false, channel, notifyIdx});
     return 0;
 }
 

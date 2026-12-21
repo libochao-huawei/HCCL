@@ -9,6 +9,7 @@
  */
 
 #include "ins_temp_reduce_scatter_rhd.h"
+#include <algorithm>
 #include <set>
 
 namespace ops_hccl {
@@ -197,27 +198,23 @@ HcclResult InsTempReduceScatterRHD::KernelRun(
         part1Info_.unitStart, rsSteps_.size(), preStep_.txSegStart, preStep_.txSegEnd, postStep_.txSegStart,
         postStep_.txSegEnd);
 
-    // 槽级通道切分（镜像/终态回搬消费）：按端口组把【单槽】数据水平切分到各通道（本地拷贝，
-    // 家族既有模式）。交换相位（PRE/MAIN/POST）的通道切分按【合并后大段】比例进行、
-    // 每通道单条连续子段（BuildSegSlices 内实现，需求 5.1.2 多通道口径；单通道即整段一条）
-    std::vector<u64> elemCountOut;
-    std::vector<u64> sizeOut;
-    std::vector<u64> elemOffset;
-    const u64 totalDataCount = tempAlgParams_.sliceSize / dataTypeSize_;
-    CHK_RET(CalcDataSplitByPortGroup(
-        totalDataCount, dataTypeSize_, channels_.begin()->second, elemCountOut, sizeOut, elemOffset));
-    sizeOut_ = sizeOut;
-    elemOffset_ = elemOffset;
-    // 通道切分表与 channelsPerRank_ 一致性校验（防止后续按 channelIdx 下标访问越界）
-    CHK_PRT_RET(
-        channelsPerRank_ > sizeOut_.size() || channelsPerRank_ > elemOffset_.size(),
-        HCCL_ERROR(
-            "[InsTempReduceScatterRHD][KernelRun] split size[%zu]/offset size[%zu] less than "
-            "channelsPerRank_[%u].",
-            sizeOut_.size(), elemOffset_.size(), channelsPerRank_),
-        HcclResult::HCCL_E_INTERNAL);
-
+    // 线程数取全部对端中的最大通道数（与建链申请时的线程分配一致）
     threadNum_ = static_cast<u32>(GetThreadNum());
+    // 槽级通道切分（镜像/终态回搬消费）：按端口组把【单槽】数据水平切分到各通道（本地拷贝，
+    // 家族既有模式）。各对端的通道数可以不同（非 2 幂时补建的对端只有 1 条），切分表取通道数
+    // 最多的对端，并按可用的线程数截断，保证整槽都被搬到、且每个线程最多搬一段。
+    // 交换相位（PRE/MAIN/POST）不使用这张表：每一步按该步对端的通道数另行切分（BuildSegSplit）
+    const std::vector<ChannelInfo>* localSplitChannels = &channels_.begin()->second;
+    for (const auto& channelsByRank : channels_) {
+        if (channelsByRank.second.size() > localSplitChannels->size()) {
+            localSplitChannels = &channelsByRank.second;
+        }
+    }
+    const u32 localChannelNum = std::min(threadNum_, static_cast<u32>(localSplitChannels->size()));
+    std::vector<u64> elemCountOut;
+    const u64 totalDataCount = tempAlgParams_.sliceSize / dataTypeSize_;
+    CHK_RET(CalcDataSplitByPortGroupCommon(
+        totalDataCount, dataTypeSize_, *localSplitChannels, elemCountOut, sizeOut_, elemOffset_, localChannelNum));
     CHK_PRT_RET(
         threadNum_ > templateResource.threads.size(),
         HCCL_ERROR(
@@ -232,7 +229,7 @@ HcclResult InsTempReduceScatterRHD::KernelRun(
     }
 
     // 阶段一：全量镜像（p 槽，algIdx i 的输入片进槽 σ(i)；槽内即本 rank 对该份额的贡献）
-    for (u32 channelIdx = 0; channelIdx < channelsPerRank_; channelIdx++) {
+    for (u32 channelIdx = 0; channelIdx < localChannelNum; channelIdx++) {
         CHK_RET(LocalDataCopy(templateResource.threads, channelIdx));
     }
     // 镜像→交换线程屏障（多通道正确性）：镜像按【单槽】切分到各通道，交换相位按
@@ -248,17 +245,30 @@ HcclResult InsTempReduceScatterRHD::KernelRun(
         GetNotifyIdxMainToSub(notifyIdxMainToSub_);
         CHK_RET(PreSyncInterThreads(templateResource.threads[0], subThreads, notifyIdxMainToSub_));
     }
-    // 阶段二：前处理（仅非 2 幂：被合并方全量段整块交给代表，代表侧等待）
-    for (u32 channelIdx = 0; channelIdx < channelsPerRank_; channelIdx++) {
-        CHK_RET(RunPre(templateResource.threads, channelIdx));
+    // 阶段二：前处理（仅非 2 幂：被合并方把全量段交给代表，代表侧等待）。
+    // 每一步在“该步对端”的全部通道上各提交一次：同一条链路两端的通道数相同，两端提交数才一致
+    if (part1Info_.inPart1) {
+        const std::vector<ChannelInfo>* pairedChannels = nullptr;
+        CHK_RET(GetPeerChannels(subCommRanks_[0].at(part1Info_.pairedAlgRank), "PRE", pairedChannels));
+        for (u32 channelIdx = 0; channelIdx < pairedChannels->size(); channelIdx++) {
+            CHK_RET(RunPre(templateResource.threads, channelIdx));
+        }
     }
     // PRE 入向写只在配对通道线程上等待，MAIN 跨通道读写同区段，多通道需屏障定序
     CHK_RET(BarrierInterThreads(templateResource.threads));
-    // 阶段三：主体折半（代表 + block；每步每对端单条连续大块，步内归约 DMA 侧完成）。
+    // 阶段三：主体折半（代表 + block；每步在对端的每条通道上各一条连续大块，步内归约 DMA 侧完成）。
     // 多通道步间屏障：入向写完成通知只在对端通道所在线程等待，步间跨线程读写同区段需
     // 定序；末步屏障兼承 MAIN→POST。单通道退化为空操作（同队列定序既有口径）
     for (size_t stepIdx = 0; stepIdx < rsSteps_.size(); ++stepIdx) {
-        for (u32 channelIdx = 0; channelIdx < channelsPerRank_; channelIdx++) {
+        const RhdStepInfo& step = rsSteps_[stepIdx];
+        const u32 peerAlgRank = RhdAlgRankOfVirtual(templateRankSize_, INVALID_VALUE_RANKID, step.peer);
+        CHK_PRT_RET(
+            peerAlgRank == INVALID_VALUE_RANKID,
+            HCCL_ERROR("[InsTempReduceScatterRHD][KernelRun] peer virtualRank[%u] resolve failed.", step.peer),
+            HcclResult::HCCL_E_INTERNAL);
+        const std::vector<ChannelInfo>* peerChannels = nullptr;
+        CHK_RET(GetPeerChannels(subCommRanks_[0].at(peerAlgRank), "MAIN", peerChannels));
+        for (u32 channelIdx = 0; channelIdx < peerChannels->size(); channelIdx++) {
             CHK_RET(RunMainStep(templateResource.threads, channelIdx, static_cast<u32>(stepIdx)));
         }
         CHK_RET(BarrierInterThreads(templateResource.threads));
@@ -269,8 +279,10 @@ HcclResult InsTempReduceScatterRHD::KernelRun(
     // GenRhdPrePostSteps 无条件生成、RunPost 仅动作被门控——即「保留 POST 步骤、仅跳过动作」，
     // 相位结构不因 skipPost 变长；与 DPU inter 模板「POST 不入扁平步骤表」机制不同但行为等价
     // （均跳过 POST 交换 + 被合并方终态回搬，见 template_utils.h rhdSkipPost 字段注释）。
-    if (!tempAlgParams_.rhdSkipPost) {
-        for (u32 channelIdx = 0; channelIdx < channelsPerRank_; channelIdx++) {
+    if (!tempAlgParams_.rhdSkipPost && part1Info_.inPart1) {
+        const std::vector<ChannelInfo>* pairedChannels = nullptr;
+        CHK_RET(GetPeerChannels(subCommRanks_[0].at(part1Info_.pairedAlgRank), "POST", pairedChannels));
+        for (u32 channelIdx = 0; channelIdx < pairedChannels->size(); channelIdx++) {
             CHK_RET(RunPost(templateResource.threads, channelIdx));
         }
     }
@@ -281,7 +293,7 @@ HcclResult InsTempReduceScatterRHD::KernelRun(
     // 仍为自身贡献非终态，跳过回搬——结果由上层算子承担，代表/block 成员不受影响）
     const bool skipMergedCopy = tempAlgParams_.rhdSkipPost && part1Info_.inPart1 && !part1Info_.isRepresentative;
     if (!skipMergedCopy) {
-        for (u32 channelIdx = 0; channelIdx < channelsPerRank_; channelIdx++) {
+        for (u32 channelIdx = 0; channelIdx < localChannelNum; channelIdx++) {
             CHK_RET(PostLocalCopy(templateResource.threads, channelIdx));
         }
     }
@@ -324,59 +336,78 @@ u64 InsTempReduceScatterRHD::RptScratchBase(u64 rpt) const
     return tempAlgParams_.buffInfo.hcclBuffBaseOff + rpt * rptScratchStride;
 }
 
-// 构造槽位段 [segStart, segStart+segSlots) 的交换切片（合并发送核心，需求 5.1.2）：
-// - 段偏移/长度经 RhdSegToBytesUniform 推导（需求 5.1.1，末 unit 长 tailSize——本家族恒
-//   tailSize==sliceSize，与整槽算术等价）；
-// - 单通道：整段一条大 slice（每步每对端 1 条 WQE）；多通道：对合并后大段按端口组比例切分，
-//   每通道单条连续子段；空子段不产 slice 但原语调用恒发生（wrapper 零长跳过 + 握手完整）。
-//   RHD 注册 MESH_1D 准入（需求 4.3）下每对端恒 1 通道，多通道臂按条款构造正确备用。
-HcclResult InsTempReduceScatterRHD::BuildSegSlices(
-    void* addr, const u64 base, const u32 segStart, const u32 segSlots, const u32 channelIdx,
-    std::vector<DataSlice>& slices) const
+// 取某个相位上对端的通道表：对端有几条通道，就在几条通道上提交。同一条链路两端的通道数相同，
+// 两端各自在本端的通道表上得到相同的提交数，逐通道的握手才能配对。对端通道数多于 threadNum_ 时，
+// 线程分配与建链结果不一致（多出的通道没有线程可用，也不参加步间同步），报错而不是少提交几条
+HcclResult InsTempReduceScatterRHD::GetPeerChannels(
+    const u32 peerUserRank, const char* phase, const std::vector<ChannelInfo>*& peerChannels) const
 {
-    slices.clear();
-    const u64 sliceSize = tempAlgParams_.sliceSize;
+    auto peerIt = channels_.find(peerUserRank);
     CHK_PRT_RET(
-        segSlots == 0, HCCL_ERROR("[InsTempReduceScatterRHD][BuildSegSlices] empty seg [%u, +%u).", segStart, segSlots),
+        peerIt == channels_.end() || peerIt->second.empty(),
+        HCCL_ERROR(
+            "[InsTempReduceScatterRHD][GetPeerChannels] rank[%u] phase[%s] link missing: peer[%u], channels "
+            "size[%zu].",
+            myRank_, phase, peerUserRank, channels_.size()),
         HcclResult::HCCL_E_INTERNAL);
+    CHK_PRT_RET(
+        peerIt->second.size() > threadNum_,
+        HCCL_ERROR(
+            "[InsTempReduceScatterRHD][GetPeerChannels] rank[%u] phase[%s] peer[%u] channelNum[%zu] exceeds "
+            "threadNum[%u], channels and threads are inconsistent.",
+            myRank_, phase, peerUserRank, peerIt->second.size(), threadNum_),
+        HcclResult::HCCL_E_INTERNAL);
+    peerChannels = &peerIt->second;
+    return HcclResult::HCCL_SUCCESS;
+}
+
+// 槽位段 [segStart, segStart+segSlots) 在某一步对端的各通道间的切分：按端口组比例切分，
+// 每通道一条连续子段；对端只有 1 条通道时整段一条（段槽数 > 1 时即合并发送的兑现点）
+HcclResult InsTempReduceScatterRHD::BuildSegSplit(
+    const std::vector<ChannelInfo>& peerChannels, const u32 segStart, const u32 segSlots, RhdSegSplit& split) const
+{
+    CHK_PRT_RET(
+        segSlots == 0, HCCL_ERROR("[InsTempReduceScatterRHD][BuildSegSplit] empty seg [%u, +%u).", segStart, segSlots),
+        HcclResult::HCCL_E_INTERNAL);
+    const u64 sliceSize = tempAlgParams_.sliceSize;
     // 无尾块契约：tailSize == sliceSize；防御框架未填（0）时同样按整槽长度，不缩小
     const u64 tailLen = (tempAlgParams_.tailSize != 0) ? tempAlgParams_.tailSize : sliceSize;
     const RhdSegBytes seg
         = RhdSegToBytesUniform(segStart, segStart + segSlots, sliceSize, tailLen, templateRankSize_ - 1);
-    // [AllReduce 复用] 段偏移改用 σ unit 前缀（tailSize != sliceSize 时末 unit 槽位前移；
-    // 均匀退化时 unitOffsets_[segStart] == segStart*sliceSize 与 RhdSegToBytesUniform 的
-    // seg.offset 逐字节一致）；段长度 seg.len 已由 RhdSegToBytesUniform 尾块精确
-    const u64 segOffset = unitOffsets_[segStart];
     CHK_PRT_RET(
         seg.len == 0,
-        HCCL_ERROR("[InsTempReduceScatterRHD][BuildSegSlices] seg [%u, +%u) len is 0.", segStart, segSlots),
+        HCCL_ERROR("[InsTempReduceScatterRHD][BuildSegSplit] seg [%u, +%u) len is 0.", segStart, segSlots),
         HcclResult::HCCL_E_INTERNAL);
+    // [AllReduce 复用] 段偏移用 σ unit 前缀（均匀退化时与 RhdSegToBytesUniform 的 seg.offset 逐字节一致）；
+    // 段长度 seg.len 已由 RhdSegToBytesUniform 按尾块精确计算
+    split.segOffset = unitOffsets_[segStart];
+    split.segLen = seg.len;
+    CHK_RET(CalcDataSplitByPortGroupCommon(
+        seg.len / dataTypeSize_, dataTypeSize_, peerChannels, split.elemCountOut, split.sizeOut, split.elemOffset,
+        static_cast<u32>(peerChannels.size())));
+    return HcclResult::HCCL_SUCCESS;
+}
 
-    if (channelsPerRank_ == 1) {
-        // 整段连续大块（段槽数 > 1 时即合并发送的兑现点）
-        slices.emplace_back(addr, base + segOffset, seg.len, seg.len / dataTypeSize_);
+// 由切分结果取第 channelIdx 个通道的子段；空子段不产 slice，原语调用由调用方恒发起（握手完整）
+HcclResult InsTempReduceScatterRHD::BuildSegSlices(
+    void* addr, const u64 base, const RhdSegSplit& split, const u32 channelIdx, std::vector<DataSlice>& slices) const
+{
+    slices.clear();
+    if (split.sizeOut.size() == 1) {
+        slices.emplace_back(addr, base + split.segOffset, split.segLen, split.segLen / dataTypeSize_);
         return HcclResult::HCCL_SUCCESS;
     }
-
-    // 段级比例切分：每通道一条连续子段（切分输入用首对端通道表，与镜像/回搬的槽级切分同源）
-    std::vector<u64> elemCountOut;
-    std::vector<u64> sizeOut;
-    std::vector<u64> elemOffset;
-    CHK_RET(CalcDataSplitByPortGroupCommon(
-        seg.len / dataTypeSize_, dataTypeSize_, channels_.begin()->second, elemCountOut, sizeOut, elemOffset,
-        channelsPerRank_));
     CHK_PRT_RET(
-        channelIdx >= sizeOut.size() || channelIdx >= elemOffset.size(),
+        channelIdx >= split.sizeOut.size() || channelIdx >= split.elemOffset.size(),
         HCCL_ERROR(
-            "[InsTempReduceScatterRHD][BuildSegSlices] split size[%zu]/offset size[%zu] less than "
-            "channelIdx[%u].",
-            sizeOut.size(), elemOffset.size(), channelIdx),
+            "[InsTempReduceScatterRHD][BuildSegSlices] split size[%zu]/offset size[%zu] less than channelIdx[%u].",
+            split.sizeOut.size(), split.elemOffset.size(), channelIdx),
         HcclResult::HCCL_E_INTERNAL);
-    if (sizeOut[channelIdx] == 0) {
-        return HcclResult::HCCL_SUCCESS; // 空子段：不产 slice；原语调用由调用方恒发起（握手完整）
+    if (split.sizeOut[channelIdx] == 0) {
+        return HcclResult::HCCL_SUCCESS;
     }
-    slices.emplace_back(
-        addr, base + seg.offset + elemOffset[channelIdx], sizeOut[channelIdx], sizeOut[channelIdx] / dataTypeSize_);
+    const u64 size = split.sizeOut[channelIdx];
+    slices.emplace_back(addr, base + split.segOffset + split.elemOffset[channelIdx], size, size / dataTypeSize_);
     return HcclResult::HCCL_SUCCESS;
 }
 
@@ -460,7 +491,7 @@ HcclResult InsTempReduceScatterRHD::LocalDataCopy(const std::vector<ThreadHandle
 
 HcclResult InsTempReduceScatterRHD::RunPre(const std::vector<ThreadHandle>& threads, u32 channelIdx)
 {
-    // 2 的幂 / block 成员：空步骤（nSlices == 0 且 peer 无效），直接跳过
+    // 只有非 2 幂的配对双方（被合并方与代表）有前处理
     if (!part1Info_.inPart1) {
         return HcclResult::HCCL_SUCCESS;
     }
@@ -470,19 +501,24 @@ HcclResult InsTempReduceScatterRHD::RunPre(const std::vector<ThreadHandle>& thre
         part1Info_.pairedAlgRank == INVALID_VALUE_RANKID,
         HCCL_ERROR("[InsTempReduceScatterRHD][RunPre] pairedAlgRank invalid."), HcclResult::HCCL_E_INTERNAL);
     const u32 pairedUserRank = subCommRanks_[0].at(part1Info_.pairedAlgRank);
+    const std::vector<ChannelInfo>* pairedChannels = nullptr;
+    CHK_RET(GetPeerChannels(pairedUserRank, "PRE", pairedChannels));
     CHK_PRT_RET(
-        channels_.count(pairedUserRank) == 0 || channelIdx >= channels_.at(pairedUserRank).size(),
+        channelIdx >= pairedChannels->size(),
         HCCL_ERROR(
-            "[InsTempReduceScatterRHD][RunPre] link missing: paired=%u channelIdx=%u", pairedUserRank, channelIdx),
+            "[InsTempReduceScatterRHD][RunPre] channelIdx[%u] exceeds channel num[%zu].", channelIdx,
+            pairedChannels->size()),
         HcclResult::HCCL_E_INTERNAL);
-    const ChannelInfo& channel = channels_.at(pairedUserRank).at(channelIdx);
+    const ChannelInfo& channel = pairedChannels->at(channelIdx);
     const u64 rptNum = std::max<u64>(1, tempAlgParams_.repeatNum);
     const u64 segStart = preStep_.txSegStart; // FULL 模式 = 0，SHARE 模式 = 被合并方份额槽
     const u64 segEnd = preStep_.txSegEnd;     // FULL 模式 = p
 
     HCCL_INFO(
-        "[InsTempReduceScatterRHD][RunPre] isRep[%u] pairedUserRank[%u] preSeg[%llu,%llu) channelIdx[%u]",
-        static_cast<u32>(part1Info_.isRepresentative), pairedUserRank, segStart, segEnd, channelIdx);
+        "[InsTempReduceScatterRHD][RunPre] isRep[%u] pairedUserRank[%u] preSeg[%llu,%llu) channelIdx[%u] "
+        "channelNum[%zu]",
+        static_cast<u32>(part1Info_.isRepresentative), pairedUserRank, segStart, segEnd, channelIdx,
+        pairedChannels->size());
 
     if (part1Info_.isRepresentative) {
         // 代表：接收镜像（push 模型数据由被合并方写入本端槽位，仅需握手等待）
@@ -496,21 +532,21 @@ HcclResult InsTempReduceScatterRHD::RunPre(const std::vector<ThreadHandle>& thre
         return HcclResult::HCCL_SUCCESS;
     }
 
-    // 被合并方：全量镜像段 [segStart,segEnd) 在槽位空间整段连续——合并发送（每 repeat 至多
-    // 一条/通道；单通道下即单条大块），write-reduce 进代表同号槽（代表槽内已有自身贡献，
-    // RMW 后 = ×2）；本通道空子段时仍发起原语（握手完整）
+    // 被合并方：全量镜像段 [segStart,segEnd) 在槽位空间整段连续，按本对端的通道比例切分；全部
+    // repeat 共用同一张切分表，每个 repeat 在本通道上至多一条子段，write-reduce 进代表同号槽
+    // （代表槽内已有自身贡献，RMW 后 = ×2）；本通道分到空子段时仍发起原语（握手完整）
+    RhdSegSplit split;
+    CHK_RET(BuildSegSplit(*pairedChannels, static_cast<u32>(segStart), static_cast<u32>(segEnd - segStart), split));
     std::vector<DataSlice> srcSlices;
     std::vector<DataSlice> dstSlices;
+    srcSlices.reserve(rptNum);
+    dstSlices.reserve(rptNum);
     for (u64 rpt = 0; rpt < rptNum; ++rpt) {
         const u64 scratchBase = RptScratchBase(rpt);
         std::vector<DataSlice> segSrc;
         std::vector<DataSlice> segDst;
-        CHK_RET(BuildSegSlices(
-            tempAlgParams_.buffInfo.hcclBuff.addr, scratchBase, static_cast<u32>(segStart),
-            static_cast<u32>(segEnd - segStart), channelIdx, segSrc));
-        CHK_RET(BuildSegSlices(
-            channel.remoteCclMem.addr, scratchBase, static_cast<u32>(segStart), static_cast<u32>(segEnd - segStart),
-            channelIdx, segDst));
+        CHK_RET(BuildSegSlices(tempAlgParams_.buffInfo.hcclBuff.addr, scratchBase, split, channelIdx, segSrc));
+        CHK_RET(BuildSegSlices(channel.remoteCclMem.addr, scratchBase, split, channelIdx, segDst));
         srcSlices.insert(srcSlices.end(), segSrc.begin(), segSrc.end());
         dstSlices.insert(dstSlices.end(), segDst.begin(), segDst.end());
     }
@@ -536,23 +572,26 @@ HcclResult InsTempReduceScatterRHD::RunMainStep(const std::vector<ThreadHandle>&
     const u64 rptNum = std::max<u64>(1, tempAlgParams_.repeatNum);
     const RhdStepInfo& step = rsSteps_.at(stepIdx);
 
-    // 步 k：dist = P>>(k+1)、伙伴 = v ⊕ dist；tx/rx 各一条 DataSlice 覆盖整步区段（合并发送，
-    // COMMON-2），write-reduce 双向 RMW 对端同号槽；步间屏障由 KernelRun 统一编排
+    // 步 k：dist = P>>(k+1)、伙伴 = v ⊕ dist；tx/rx 各覆盖整步区段、在本通道上为一条 DataSlice
+    // （合并发送，COMMON-2），write-reduce 双向 RMW 对端同号槽；步间屏障由 KernelRun 统一编排
     const u32 peerAlgRank = RhdAlgRankOfVirtual(templateRankSize_, INVALID_VALUE_RANKID, step.peer);
     CHK_PRT_RET(
         peerAlgRank == INVALID_VALUE_RANKID,
         HCCL_ERROR("[InsTempReduceScatterRHD][RunMainStep] peer virtualRank[%u] resolve failed.", step.peer),
         HcclResult::HCCL_E_INTERNAL);
     const u32 peerUserRank = subCommRanks_[0].at(peerAlgRank);
+    const std::vector<ChannelInfo>* peerChannels = nullptr;
+    CHK_RET(GetPeerChannels(peerUserRank, "MAIN", peerChannels));
     CHK_PRT_RET(
-        channels_.count(peerUserRank) == 0 || channelIdx >= channels_.at(peerUserRank).size(),
+        channelIdx >= peerChannels->size(),
         HCCL_ERROR(
-            "[InsTempReduceScatterRHD][RunMainStep] link missing: peer=%u channelIdx=%u", peerUserRank, channelIdx),
+            "[InsTempReduceScatterRHD][RunMainStep] channelIdx[%u] exceeds channel num[%zu].", channelIdx,
+            peerChannels->size()),
         HcclResult::HCCL_E_INTERNAL);
-    const ChannelInfo& channel = channels_.at(peerUserRank).at(channelIdx);
+    const ChannelInfo& channel = peerChannels->at(channelIdx);
 
-    const u64 txSlots = step.txSegEnd - step.txSegStart;
-    const u64 rxSlots = step.rxSegEnd - step.rxSegStart;
+    const u32 txSlots = step.txSegEnd - step.txSegStart;
+    const u32 rxSlots = step.rxSegEnd - step.rxSegStart;
     CHK_PRT_RET(
         txSlots == 0 || rxSlots == 0,
         HCCL_ERROR(
@@ -562,12 +601,18 @@ HcclResult InsTempReduceScatterRHD::RunMainStep(const std::vector<ThreadHandle>&
 
     HCCL_INFO(
         "[InsTempReduceScatterRHD][RunMainStep] step[%u/%zu] peerV[%u] peerAlgRank[%u] peerUserRank[%u] "
-        "txSeg[%u,%u) rxSeg[%u,%u) channelIdx[%u]",
+        "txSeg[%u,%u) rxSeg[%u,%u) channelIdx[%u] channelNum[%zu]",
         step.step + 1, rsSteps_.size(), step.peer, peerAlgRank, peerUserRank, step.txSegStart, step.txSegEnd,
-        step.rxSegStart, step.rxSegEnd, channelIdx);
+        step.rxSegStart, step.rxSegEnd, channelIdx, peerChannels->size());
 
     void* localCclBuffAddr = tempAlgParams_.buffInfo.hcclBuff.addr;
     void* remoteCclBuffAddr = channel.remoteCclMem.addr;
+    // 发送段与接收段的长度不同，各自按本对端的通道比例切分一次；全部 repeat 共用这两张切分表，
+    // 每个 repeat 在本通道上收、发各一条子段（多通道时为合并后大段的连续子段）
+    RhdSegSplit txSplit;
+    RhdSegSplit rxSplit;
+    CHK_RET(BuildSegSplit(*peerChannels, step.txSegStart, txSlots, txSplit));
+    CHK_RET(BuildSegSplit(*peerChannels, step.rxSegStart, rxSlots, rxSplit));
     std::vector<DataSlice> txSrcSlices;
     std::vector<DataSlice> txDstSlices;
     std::vector<DataSlice> rxSrcSlices;
@@ -579,20 +624,14 @@ HcclResult InsTempReduceScatterRHD::RunMainStep(const std::vector<ThreadHandle>&
 
     for (u64 rpt = 0; rpt < rptNum; ++rpt) {
         const u64 scratchBase = RptScratchBase(rpt);
-        // 合并发送核心（需求 5.1.2）：整步区段单条连续大块（单通道下一条大 slice 覆盖整段 =
-        // 1 条 WQE；多通道每通道一条连续子段），write 模式下 tx/rx 双端同号槽位对称
         std::vector<DataSlice> txSrc;
         std::vector<DataSlice> txDst;
         std::vector<DataSlice> rxSrc;
         std::vector<DataSlice> rxDst;
-        CHK_RET(BuildSegSlices(
-            localCclBuffAddr, scratchBase, step.txSegStart, static_cast<u32>(txSlots), channelIdx, txSrc));
-        CHK_RET(BuildSegSlices(
-            remoteCclBuffAddr, scratchBase, step.txSegStart, static_cast<u32>(txSlots), channelIdx, txDst));
-        CHK_RET(BuildSegSlices(
-            remoteCclBuffAddr, scratchBase, step.rxSegStart, static_cast<u32>(rxSlots), channelIdx, rxSrc));
-        CHK_RET(BuildSegSlices(
-            localCclBuffAddr, scratchBase, step.rxSegStart, static_cast<u32>(rxSlots), channelIdx, rxDst));
+        CHK_RET(BuildSegSlices(localCclBuffAddr, scratchBase, txSplit, channelIdx, txSrc));
+        CHK_RET(BuildSegSlices(remoteCclBuffAddr, scratchBase, txSplit, channelIdx, txDst));
+        CHK_RET(BuildSegSlices(remoteCclBuffAddr, scratchBase, rxSplit, channelIdx, rxSrc));
+        CHK_RET(BuildSegSlices(localCclBuffAddr, scratchBase, rxSplit, channelIdx, rxDst));
         txSrcSlices.insert(txSrcSlices.end(), txSrc.begin(), txSrc.end());
         txDstSlices.insert(txDstSlices.end(), txDst.begin(), txDst.end());
         rxSrcSlices.insert(rxSrcSlices.end(), rxSrc.begin(), rxSrc.end());
@@ -636,16 +675,22 @@ HcclResult InsTempReduceScatterRHD::RunPost(const std::vector<ThreadHandle>& thr
         part1Info_.pairedAlgRank == INVALID_VALUE_RANKID,
         HCCL_ERROR("[InsTempReduceScatterRHD][RunPost] pairedAlgRank invalid."), HcclResult::HCCL_E_INTERNAL);
     const u32 pairedUserRank = subCommRanks_[0].at(part1Info_.pairedAlgRank);
+    const std::vector<ChannelInfo>* pairedChannels = nullptr;
+    CHK_RET(GetPeerChannels(pairedUserRank, "POST", pairedChannels));
     CHK_PRT_RET(
-        channels_.count(pairedUserRank) == 0 || channelIdx >= channels_.at(pairedUserRank).size(),
+        channelIdx >= pairedChannels->size(),
         HCCL_ERROR(
-            "[InsTempReduceScatterRHD][RunPost] link missing: paired=%u channelIdx=%u", pairedUserRank, channelIdx),
+            "[InsTempReduceScatterRHD][RunPost] channelIdx[%u] exceeds channel num[%zu].", channelIdx,
+            pairedChannels->size()),
         HcclResult::HCCL_E_INTERNAL);
-    const ChannelInfo& channel = channels_.at(pairedUserRank).at(channelIdx);
+    const ChannelInfo& channel = pairedChannels->at(channelIdx);
     const u64 rptNum = std::max<u64>(1, tempAlgParams_.repeatNum);
 
     if (part1Info_.isRepresentative) {
-        // 代表：被合并方份额槽（SHARE 段，1 槽）终态单条整块覆盖写回被合并方同号槽
+        // 代表：被合并方份额槽（SHARE 段，1 槽）终态按本对端的通道比例切分，
+        // 每个 repeat 在本通道上写回被合并方同号槽
+        RhdSegSplit split;
+        CHK_RET(BuildSegSplit(*pairedChannels, postStep_.txSegStart, postStep_.txSegEnd - postStep_.txSegStart, split));
         std::vector<DataSlice> srcSlices;
         std::vector<DataSlice> dstSlices;
         srcSlices.reserve(rptNum);
@@ -654,12 +699,8 @@ HcclResult InsTempReduceScatterRHD::RunPost(const std::vector<ThreadHandle>& thr
             const u64 scratchBase = RptScratchBase(rpt);
             std::vector<DataSlice> segSrc;
             std::vector<DataSlice> segDst;
-            CHK_RET(BuildSegSlices(
-                tempAlgParams_.buffInfo.hcclBuff.addr, scratchBase, postStep_.txSegStart,
-                postStep_.txSegEnd - postStep_.txSegStart, channelIdx, segSrc));
-            CHK_RET(BuildSegSlices(
-                channel.remoteCclMem.addr, scratchBase, postStep_.txSegStart, postStep_.txSegEnd - postStep_.txSegStart,
-                channelIdx, segDst));
+            CHK_RET(BuildSegSlices(tempAlgParams_.buffInfo.hcclBuff.addr, scratchBase, split, channelIdx, segSrc));
+            CHK_RET(BuildSegSlices(channel.remoteCclMem.addr, scratchBase, split, channelIdx, segDst));
             srcSlices.insert(srcSlices.end(), segSrc.begin(), segSrc.end());
             dstSlices.insert(dstSlices.end(), segDst.begin(), segDst.end());
         }

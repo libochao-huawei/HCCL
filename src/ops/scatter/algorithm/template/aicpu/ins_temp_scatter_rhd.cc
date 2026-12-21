@@ -33,14 +33,30 @@ InsTempScatterRHD::~InsTempScatterRHD() {}
 
 u64 InsTempScatterRHD::GetThreadNum() const
 {
-    u64 threadNum = channelsPerRank_;
-    return threadNum;
+    // 线程数等于每对端最大通道数（对齐 AllGather RHD :81 GetThreadNum 返回 maxChannelsPerRank_）
+    return maxChannelsPerRank_;
 }
 
 void InsTempScatterRHD::SetRoot(u32 root)
 {
     HCCL_INFO("[InsTempScatterRHD][SetRoot] myRank_ [%u], set root_ [%u] ", myRank_, root);
     root_ = root;
+}
+
+// 运行时重算（对齐 AllGather RHD / NHR 的双变量 override）：executor 建链完成后回调，用实际
+// ChannelInfo 重算。maxChannelsPerRank_（Max）驱动线程分配；channelsPerRank_（Min）只用来发现
+// 某对端通道数为 0——每步的提交上界在 RunRHD 里按该步对端的链路确定，不用这个最小值
+HcclResult InsTempScatterRHD::SetchannelsPerRank(const std::map<u32, std::vector<ChannelInfo>>& channels)
+{
+    CHK_PRT_RET(channels.empty(), HCCL_ERROR("[SetchannelsPerRank] channels is empty."), HCCL_E_INTERNAL);
+    channelsPerRank_ = CalcChannelsPerRankMin(channels);
+    maxChannelsPerRank_ = CalcChannelsPerRank(channels);
+    CHK_PRT_RET(
+        channelsPerRank_ == 0, HCCL_ERROR("[SetchannelsPerRank] min channel num per rank is 0."), HCCL_E_INTERNAL);
+    HCCL_INFO(
+        "[InsTempScatterRHD][SetchannelsPerRank] channelsPerRank_[%u], maxChannelsPerRank_[%u]", channelsPerRank_,
+        maxChannelsPerRank_);
+    return HCCL_SUCCESS;
 }
 
 void InsTempScatterRHD::SetRearrangeScratch(void* ptr, u64 size)
@@ -86,22 +102,23 @@ HcclResult InsTempScatterRHD::CalcRes(
             myRank_, remoteRank);
     }
     resourceRequest.channels.push_back(level0Channels);
-    channelsPerRank_ = CalcChannelsPerRank(level0Channels);
-    HCCL_DEBUG(" %s channelsPerRank_ is %u ", __func__, channelsPerRank_);
+    // O(p·log p) 全 root 并集建链使各对端通道数不均：maxChannelsPerRank_（Max）驱动线程分配，
+    // 保证每条物理通道都有线程可提交。channelsPerRank_（Min）不在这里赋值：建链完成后由
+    // SetchannelsPerRank 按实际通道重算，并用它发现某对端通道数为 0
+    maxChannelsPerRank_ = CalcChannelsPerRank(level0Channels);
+    HCCL_INFO("[InsTempScatterRHD][CalcRes] maxChannelsPerRank_[%u]", maxChannelsPerRank_);
     CHK_RET(GetRes(resourceRequest));
     return HCCL_SUCCESS;
 }
 
 HcclResult InsTempScatterRHD::GetRes(AlgResourceRequest& resourceRequest) const
 {
-    // 防御：退化层或建链为空时 channelsPerRank_ 可能为 0，threadNum-1 的 u32 下溢会把
-    // notifyNumPerThread.assign(0xFFFFFFFF, 1) 变成巨量分配（OOM/length_error），显式置零兜底。
-    if (channelsPerRank_ == 0) {
-        resourceRequest.slaveThreadNum = 0;
-        resourceRequest.notifyNumOnMainThread = 0;
-        return HCCL_SUCCESS;
-    }
-    u32 threadNum = channelsPerRank_;
+    u32 threadNum = static_cast<u32>(GetThreadNum());
+    // 从线程数和通知数都由 threadNum - 1 得到，线程数为 0 时会下溢，先拦截
+    CHK_PRT_RET(
+        threadNum == 0,
+        HCCL_ERROR("[InsTempScatterRHD][GetRes] threadNum is 0, maxChannelsPerRank_[%u].", maxChannelsPerRank_),
+        HCCL_E_INTERNAL);
     resourceRequest.slaveThreadNum = threadNum - 1;
     resourceRequest.notifyNumPerThread.assign(resourceRequest.slaveThreadNum, 1);
     resourceRequest.notifyNumOnMainThread = threadNum - 1;
@@ -372,25 +389,25 @@ HcclResult InsTempScatterRHD::RunRHD(
     CHK_RET(GetAlgRank(root_, subCommRanks_[0], rootAlgRank));
     std::vector<RhdScatterStep> steps;
     CHK_RET(GenRhdScatterSteps(templateRankSize_, rootAlgRank, myAlgRank, steps, RhdFusedWithNextAg(tempAlgParams)));
-    // 退化防御：无步骤或无链路时早退（对空 map 取 begin()->second 是解引用 end() 的 UB）。
-    if (steps.empty() || channels.empty()) {
-        HCCL_INFO(
-            "[InsTempScatterRHD][RunRHD] degenerate layer: steps[%zu] channels[%zu], skip.", steps.size(),
-            channels.size());
+    // 没有步骤：本层只有一个 rank，不需要通信
+    if (steps.empty()) {
+        HCCL_INFO("[InsTempScatterRHD][RunRHD] no step, skip. rankSize[%u]", templateRankSize_);
         return HCCL_SUCCESS;
     }
+    // 有步骤却没有建链：无法传输，显式报错
+    CHK_PRT_RET(
+        channels.empty(), HCCL_ERROR("[InsTempScatterRHD][RunRHD] steps[%zu] but channels is empty.", steps.size()),
+        HCCL_E_INTERNAL);
     const u32 dataTypeSize = DATATYPE_SIZE_TABLE[dataType_];
-    // 端口组代表通道表（对齐 NHR PrepareDataSplitForMultiChannel 的取表方式）
-    const std::vector<ChannelInfo>& splitChannels = channels.begin()->second;
     HCCL_INFO(
         "[InsTempScatterRHD][RunRHD] rootAlgRank[%u] myAlgRank[%u] rankSize[%u] steps[%zu]", rootAlgRank, myAlgRank,
         templateRankSize_, steps.size());
-    // 多通道步间屏障：递归折半的步间数据依赖系统性跨通道——比例切分边界随步长缩半错位
+    // 多线程步间屏障：递归折半的步间数据依赖会跨线程——比例切分边界随步长减半错位
     // （2 通道时 ch1 的 k+1 步发送恰读 ch0 的 k 步接收区段），每通道独立 SDMA 队列无跨线程
     // 序，不同步会读到未落地数据静默错发。逐步 PostSync+PreSync 对构成全屏障（队列 notify
-    // 原语）；单通道线程内 FIFO 已保证序，零开销跳过。
+    // 原语）；单线程时线程内 FIFO 已保证序，零开销跳过。
     std::vector<ThreadHandle> subThreads;
-    if (channelsPerRank_ > 1) {
+    if (maxChannelsPerRank_ > 1) {
         CHK_PRT_RET(
             threads.size() < threadNum_,
             HCCL_ERROR(
@@ -413,29 +430,42 @@ HcclResult InsTempScatterRHD::RunRHD(
                 step.segEndUnit, step.step, static_cast<u32>(step.phase));
             continue;
         }
-        // 多通道：对合并后大段做比例切分（输出每通道仍为单条连续子段）
+        // 提交通道数按本步对端的链路确定：同一条链路两端物理通道数相同，两端各自算出的上界
+        // 才一致，逐通道的握手才能配对。RHD 的建链对端集合逐 rank 不同，互相连接的两个 rank
+        // 的"全部对端通道数最小值"可以不等，不能用它做上界。
+        const u32 peerRank = subCommRanks_[0].at(step.peerAlgRank);
+        auto peerIt = channels.find(peerRank);
+        CHK_PRT_RET(
+            peerIt == channels.end() || peerIt->second.empty(),
+            HCCL_ERROR("[InsTempScatterRHD][RunRHD] remoteRank[%u] not found in channels", peerRank), HCCL_E_INTERNAL);
+        // 对端有几条通道就在几条通道上提交，不做截断。对端通道数多于 threadNum_ 时，线程分配与建链结果
+        // 不一致（多出的通道没有线程可用，也不参加步间同步），报错而不是少提交几条
+        const u32 channelNum = static_cast<u32>(peerIt->second.size());
+        CHK_PRT_RET(
+            channelNum > threadNum_,
+            HCCL_ERROR(
+                "[InsTempScatterRHD][RunRHD] remoteRank[%u] channelNum[%u] exceeds threadNum[%u], channels and threads "
+                "are inconsistent.",
+                peerRank, channelNum, threadNum_),
+            HCCL_E_INTERNAL);
         std::vector<u64> elemCountOut;
         std::vector<u64> sizeOut;
         std::vector<u64> elemOffset;
-        CHK_RET(CalcDataSplitByPortGroup(
-            seg.len / dataTypeSize, dataTypeSize, splitChannels, elemCountOut, sizeOut, elemOffset));
-        // 观测口径：每步每对端恰一条传输任务
+        CHK_RET(CalcDataSplitByPortGroupCommon(
+            seg.len / dataTypeSize, dataTypeSize, peerIt->second, elemCountOut, sizeOut, elemOffset, channelNum));
         HCCL_INFO(
-            "[RHD-Scatter] step=%u phase=%u peer=%u seg=[%u,%u) bytes=[%llu,%llu)", step.step,
-            static_cast<u32>(step.phase), step.peerAlgRank, step.segStartUnit, step.segEndUnit, seg.offset, seg.len);
-        for (u32 repeat = 0; repeat < tempAlgParams.repeatNum; repeat++) {
-            // 上界用切分表长度（与 CalcDataSplitByPortGroup 的输出同源），而非 channelsPerRank_
-            // （各对端最大值）——不对称链路下首对端通道数 < max 时，切分表比 max 短，
-            // 按_max_遍历会越界读 elemOffset/sizeOut/elemCountOut（UB）。对通道数更多的
-            // 对端只欠利用不丢数据（全段已按首对端通道数比例切分）
-            for (u32 channelIdx = 0; channelIdx < splitChannels.size(); channelIdx++) {
-                RhdChannelSplit split{&elemCountOut, &sizeOut, &elemOffset, repeat, channelIdx};
-                CHK_RET(ScatterStep(step, channels, threads, tempAlgParams, seg, split));
-            }
+            "[RHD-Scatter] step=%u phase=%u peer=%u seg=[%u,%u) bytes=[%llu,%llu) channels=%u", step.step,
+            static_cast<u32>(step.phase), step.peerAlgRank, step.segStartUnit, step.segEndUnit, seg.offset, seg.len,
+            channelNum);
+        // 每步每通道一次提交：全部 repeat 的子段聚合进同一个 SlicesList
+        for (u32 channelIdx = 0; channelIdx < channelNum; channelIdx++) {
+            CHK_RET(ScatterStepAggregated(
+                step, channels, threads, tempAlgParams, seg,
+                RhdChannelSplit{&elemCountOut, &sizeOut, &elemOffset, channelIdx}));
         }
-        // 多通道步间全屏障：本步全部通道收发落地（RecvWrite 完成=数据已在本地 ccl）后，任一
-        // 线程才进入下一步提交——封死跨通道读未落地的竞态窗口（单通道零开销跳过）
-        if (channelsPerRank_ > 1) {
+        // 步间全屏障：本步全部通道收发落地（RecvWrite 完成=数据已在本地 ccl）后，任一
+        // 线程才进入下一步提交——封死跨线程读未落地的竞态窗口（单线程零开销跳过）
+        if (maxChannelsPerRank_ > 1) {
             CHK_RET(PostSyncInterThreads(threads[0], subThreads, notifyIdxSubToMain_));
             CHK_RET(PreSyncInterThreads(threads[0], subThreads, notifyIdxMainToSub_));
         }
@@ -443,26 +473,30 @@ HcclResult InsTempScatterRHD::RunRHD(
     return HcclResult::HCCL_SUCCESS;
 }
 
-HcclResult InsTempScatterRHD::ScatterStep(
+// 单步单通道聚合传输：把当前步骤的全部 repeat 子段聚合进一个 SlicesList 一次提交（对齐 NHR BatchSR 的批量模式）
+HcclResult InsTempScatterRHD::ScatterStepAggregated(
     const RhdScatterStep& step, const std::map<u32, std::vector<ChannelInfo>>& channels,
     const std::vector<ThreadHandle>& threads, const TemplateDataParams& tempAlgParams, const RhdSegBytes& seg,
     const RhdChannelSplit& split) const
 {
     const u32 channelIdx = split.channelIdx;
-    const u32 repeat = split.repeat;
+    const std::vector<u64>& elemCountOut = *split.elemCountOut;
+    const std::vector<u64>& sizeOut = *split.sizeOut;
+    const std::vector<u64>& elemOffset = *split.elemOffset;
     const u32 peerRank = subCommRanks_[0].at(step.peerAlgRank);
     auto peerIt = channels.find(peerRank);
     CHK_PRT_RET(
         peerIt == channels.end() || peerIt->second.empty(),
-        HCCL_ERROR("[InsTempScatterRHD][ScatterStep] remoteRank[%u] not found in channels", peerRank), HCCL_E_INTERNAL);
-    // 逐对端 bounds：channelIdx 上界来自层级值 channelsPerRank_，安全性依赖建链"每对端条数
-    // 一致"的隐式契约——显式校验，把不对称形态下 vector::operator[] 的静默越界变为可诊断的
-    // HCCL_E_INTERNAL（threads.at 同步越界会 throw，此处统一失败模式）。
+        HCCL_ERROR("[InsTempScatterRHD][ScatterStepAggregated] remoteRank[%u] not found in channels", peerRank),
+        HCCL_E_INTERNAL);
+    // 逐对端 bounds：channelIdx 的上界由 RunRHD 按本对端链路确定，这里显式校验，
+    // 把 vector::operator[] 的静默越界变为可诊断的 HCCL_E_INTERNAL
+    // （threads.at 同步越界会 throw，此处统一失败模式）。
     CHK_PRT_RET(
         channelIdx >= peerIt->second.size(),
         HCCL_ERROR(
-            "[InsTempScatterRHD][ScatterStep] remoteRank[%u] channelIdx[%u] exceeds channel num[%zu]", peerRank,
-            channelIdx, peerIt->second.size()),
+            "[InsTempScatterRHD][ScatterStepAggregated] remoteRank[%u] channelIdx[%u] exceeds channel num[%zu]",
+            peerRank, channelIdx, peerIt->second.size()),
         HCCL_E_INTERNAL);
     const ChannelInfo& link = peerIt->second[channelIdx];
     // 按分支校验实际使用的远端指针（图模式的 remoteOutputGraphMode.addr 与 ccl 的填充条件不同）
@@ -474,71 +508,83 @@ HcclResult InsTempScatterRHD::ScatterStep(
         CHK_PTR_NULL(link.remoteOutputGraphMode.addr);
         remoteBuff = link.remoteOutputGraphMode.addr;
     }
-    // 切分表尺寸防线：正常执行路径下 RunRHD 的循环上界已与切分表同源（splitChannels.size()），
-    // 本守卫为函数级自洽防御——防未来调用路径绕过循环上界时静默越界
+    // 切分表尺寸防线：RunRHD 按本步对端生成的切分表长度为 channelNum，正常执行路径下 channelIdx 必然在表内；
+    // 本守卫防止其他调用路径传入超出切分表的 channelIdx 时静默越界
     CHK_PRT_RET(
-        channelIdx >= split.elemOffset->size(),
+        channelIdx >= elemOffset.size(),
         HCCL_ERROR(
-            "[InsTempScatterRHD][ScatterStep] remoteRank[%u] channelIdx[%u] exceeds split table size[%zu]", peerRank,
-            channelIdx, split.elemOffset->size()),
+            "[InsTempScatterRHD][ScatterStepAggregated] remoteRank[%u] channelIdx[%u] exceeds split table size[%zu]",
+            peerRank, channelIdx, elemOffset.size()),
         HCCL_E_INTERNAL);
     void* localBuff
         = (!enableRemoteMemAccess_) ? tempAlgParams.buffInfo.hcclBuff.addr : tempAlgParams.buffInfo.outputPtr;
 
-    // 本步本通道单条连续子段（合并段内按端口组比例切分）；elemOffset 为字节口径，不可再乘 dataTypeSize
-    const u64 partialOffset = split.elemOffset->at(channelIdx);
-    const u64 partialSize = split.sizeOut->at(channelIdx);
-    const u64 partialCount = split.elemCountOut->at(channelIdx);
-    u64 srcDstOffset = 0;
-    if (!enableRemoteMemAccess_) {
-        srcDstOffset = repeat * templateRankSize_ * tempAlgParams.sliceSize + tempAlgParams.buffInfo.hcclBuffBaseOff
-                       + seg.offset + partialOffset;
-    } else {
-        // 图模式直写（KernelRun 已守卫非 2^N 拒绝）：unit=rank 恒等，按 outputSliceStride 定位
-        srcDstOffset = tempAlgParams.buffInfo.outBuffBaseOff + step.segStartUnit * tempAlgParams.outputSliceStride
-                       + repeat * tempAlgParams.sliceSize + partialOffset;
+    // 聚合全部 repeat 到一个 SlicesList：每 repeat 一条连续子段（端口组比例切分的第 channelIdx 子段），
+    // 由一次 SendBatchWrite/RecvWrite 提交
+    const u64 partialOffset = elemOffset.at(channelIdx);
+    const u64 partialSize = sizeOut.at(channelIdx);
+    const u64 partialCount = elemCountOut.at(channelIdx);
+    std::vector<DataSlice> srcVec;
+    std::vector<DataSlice> dstVec;
+    srcVec.reserve(tempAlgParams.repeatNum);
+    dstVec.reserve(tempAlgParams.repeatNum);
+    for (u32 repeat = 0; repeat < tempAlgParams.repeatNum; repeat++) {
+        u64 srcDstOffset = 0;
+        if (!enableRemoteMemAccess_) {
+            srcDstOffset = repeat * templateRankSize_ * tempAlgParams.sliceSize + tempAlgParams.buffInfo.hcclBuffBaseOff
+                           + seg.offset + partialOffset;
+        } else {
+            // 图模式直写（KernelRun 已守卫非 2^N 拒绝）：unit=rank 恒等，按 outputSliceStride 定位
+            srcDstOffset = tempAlgParams.buffInfo.outBuffBaseOff + step.segStartUnit * tempAlgParams.outputSliceStride
+                           + repeat * tempAlgParams.sliceSize + partialOffset;
+        }
+        DataSlice localSlice = DataSlice(localBuff, srcDstOffset, partialSize, partialCount);
+        DataSlice remoteSlice = DataSlice(remoteBuff, srcDstOffset, partialSize, partialCount);
+        if (step.isSend) {
+            srcVec.push_back(localSlice);
+            dstVec.push_back(remoteSlice);
+        } else {
+            srcVec.push_back(remoteSlice);
+            dstVec.push_back(localSlice);
+        }
     }
-    DataSlice localSlice = DataSlice(localBuff, srcDstOffset, partialSize, partialCount);
-    DataSlice remoteSlice = DataSlice(remoteBuff, srcDstOffset, partialSize, partialCount);
+    SlicesList slicesList(std::move(srcVec), std::move(dstVec));
+    DataInfo dataInfo(link, slicesList);
     if (step.isSend) {
-        SlicesList txSlicesList({localSlice}, {remoteSlice});
-        DataInfo sendData(link, txSlicesList);
         if (isDmaRead_) {
             CHK_PRT_RET(
-                static_cast<HcclResult>(SendRead(sendData, threads.at(channelIdx))),
+                static_cast<HcclResult>(SendRead(dataInfo, threads.at(channelIdx))),
                 HCCL_ERROR(
-                    "[InsTempScatterRHD][ScatterStep] step[%u] repeat[%u] channelIdx[%u] SendRead failed", step.step,
-                    repeat, channelIdx),
+                    "[InsTempScatterRHD][ScatterStepAggregated] step[%u] channelIdx[%u] SendRead failed", step.step,
+                    channelIdx),
                 HcclResult::HCCL_E_INTERNAL);
         } else {
             CHK_PRT_RET(
-                static_cast<HcclResult>(SendBatchWrite(sendData, threads.at(channelIdx))),
+                static_cast<HcclResult>(SendBatchWrite(dataInfo, threads.at(channelIdx))),
                 HCCL_ERROR(
-                    "[InsTempScatterRHD][ScatterStep] step[%u] repeat[%u] channelIdx[%u] SendWrite failed", step.step,
-                    repeat, channelIdx),
+                    "[InsTempScatterRHD][ScatterStepAggregated] step[%u] channelIdx[%u] SendWrite failed", step.step,
+                    channelIdx),
                 HcclResult::HCCL_E_INTERNAL);
         }
     } else {
         // 接收步：rx 与 tx 同段同偏移（同构布局），RecvWrite 按既有 NHR 模式做计数与同步
-        SlicesList rxSlicesList({remoteSlice}, {localSlice});
-        DataInfo recvData(link, rxSlicesList);
         if (isDmaRead_) {
             CHK_PRT_RET(
-                static_cast<HcclResult>(RecvRead(recvData, threads.at(channelIdx))),
+                static_cast<HcclResult>(RecvRead(dataInfo, threads.at(channelIdx))),
                 HCCL_ERROR(
-                    "[InsTempScatterRHD][ScatterStep] step[%u] repeat[%u] channelIdx[%u] RecvRead failed", step.step,
-                    repeat, channelIdx),
+                    "[InsTempScatterRHD][ScatterStepAggregated] step[%u] channelIdx[%u] RecvRead failed", step.step,
+                    channelIdx),
                 HcclResult::HCCL_E_INTERNAL);
         } else {
             CHK_PRT_RET(
-                static_cast<HcclResult>(RecvWrite(recvData, threads.at(channelIdx))),
+                static_cast<HcclResult>(RecvWrite(dataInfo, threads.at(channelIdx))),
                 HCCL_ERROR(
-                    "[InsTempScatterRHD][ScatterStep] step[%u] repeat[%u] channelIdx[%u] RecvWrite failed", step.step,
-                    repeat, channelIdx),
+                    "[InsTempScatterRHD][ScatterStepAggregated] step[%u] channelIdx[%u] RecvWrite failed", step.step,
+                    channelIdx),
                 HcclResult::HCCL_E_INTERNAL);
         }
     }
-    return HcclResult::HCCL_SUCCESS;
+    return HCCL_SUCCESS;
 }
 
 void InsTempScatterRHD::GetNotifyIdxMainToSub(std::vector<u32>& notifyIdxMainToSub)

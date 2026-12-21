@@ -21,6 +21,7 @@ set(SOURCE_FILES
     ${PROJECT_SOURCE_DIR}/src/common/alg_parse.cc
     ${PROJECT_SOURCE_DIR}/src/ops/scatter/algorithm/template/rhd_scatter_step.cc
     ${PROJECT_SOURCE_DIR}/src/ops/op_common/algorithm/template/template_utils.cc
+    ${PROJECT_SOURCE_DIR}/test/ut/common/rhd_ut_stub.cc
     ${PROJECT_SOURCE_DIR}/src/ops/scatter/algorithm/executor/scatter_sequence_aicpu_executor_3level.cc
     ${PROJECT_SOURCE_DIR}/src/ops/scatter/algorithm/executor/ins_v2_scatter_sequence_executor.cc
     ${PROJECT_SOURCE_DIR}/src/ops/scatter/algorithm/executor/ins_v2_scatter_sequence_executor_3level_dpu.cc

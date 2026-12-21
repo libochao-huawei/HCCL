@@ -83,7 +83,7 @@ protected:
     // σ⁻¹（RhdUnitStartOfRank 反查，upstream 脚手架未提供的闭式）：unit u → 持有者 algRank。
     //   u ≥ 2r → u；u < 2r 偶 → u/2（代表 t）；u < 2r 奇 → u/2 + r（被合并方 t+r）
     u32 RhdOwnerOfUnit(const u32 unit) const;
-    // run 划分闭式（提取自基类 BuildStepSlice 与 DPU 版 BuildStepSlicesDpu 两处同源 lambda
+    // run 划分闭式（AppendStepSlices 与 DPU 版 BuildStepSlicesDpu 共用）：
     // unitLenOf/buildRuns，PR#3933 评审消除双份维护的静默漂移风险）：
     //   段（σ unit 区间 [segStart, segEnd)）→ 逐 unit 反查 owner=σ⁻¹(u) → owner 槽位落点
     //   run(u) = [RhdSlotOffset(owner(u), rpt), unitLen(u)) → 字节邻接合并出 run 表；
@@ -110,18 +110,21 @@ private:
     HcclResult PrepareDataSplitForMultiChannel(const TemplateResource& templateResource);
     HcclResult LocalDataCopy(const std::vector<ThreadHandle>& threads, const u32& channelIdx);
     HcclResult PostLocalCopy(const ThreadHandle& thread, const u32& channelIdx);
-    HcclResult BuildStepSlice(
-        const ChannelInfo& peerChannel, const std::map<u32, std::vector<ChannelInfo>>& channels,
-        const RhdStepInfo& step, const u64 rpt, const u32& channelIdx, std::vector<DataSlice>& txSrcSlices,
-        std::vector<DataSlice>& txDstSlices, std::vector<DataSlice>& rxSrcSlices, std::vector<DataSlice>& rxDstSlices);
+    // 取某一步对端的通道表，并校验其通道数不超过线程数
+    HcclResult GetPeerChannels(
+        const std::map<u32, std::vector<ChannelInfo>>& channels, u32 peerRankKey,
+        const std::vector<ChannelInfo>*& peerChannels) const;
+    // 把第 rpt 份在本步骤收发段上、第 channelIdx 个通道的子段追加到四个切片表（不清空）
+    HcclResult AppendStepSlices(
+        const ChannelInfo& peerChannel, const std::vector<ChannelInfo>& peerChannels, const RhdStepInfo& step, u64 rpt,
+        u32 channelIdx, std::vector<DataSlice>& txSrcSlices, std::vector<DataSlice>& txDstSlices,
+        std::vector<DataSlice>& rxSrcSlices, std::vector<DataSlice>& rxDstSlices);
+    // 一步一通道一次提交：全部 repeat 的子段聚合进同一个 SlicesList
     HcclResult RunStepRHD(
         const std::vector<ThreadHandle>& threads, const std::map<u32, std::vector<ChannelInfo>>& channels,
-        const u32& channelIdx, const RhdStepInfo& step, const u64 rpt, u32& wqeCntTotal);
-    HcclResult RunAllGatherRHD(
-        const std::vector<ThreadHandle>& threads, const std::map<u32, std::vector<ChannelInfo>>& channels,
-        const u32& channelIdx, u32& totalWqeNum);
+        const RhdStepInfo& step, u32 channelIdx, u32& wqeCntTotal);
     u32 maxChannelsPerRank_ = 1;
-    u32 totalWqeNum_{0}; // 本 rank 单份（每 rpt 份独立计数，RPT 不计入）发送 WQE 数（channel 0 口径）
+    u32 totalWqeNum_{0}; // 本 rank 发送切片总数（全部 repeat、全部通道合计，仅用于日志观测）
     std::vector<u64> dataSplit_;
     std::vector<u64> dataOffset_;
     std::vector<u64> dataSplitTail_;

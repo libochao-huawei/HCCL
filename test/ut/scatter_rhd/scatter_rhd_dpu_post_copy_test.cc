@@ -25,7 +25,7 @@
 
 using namespace ops_hccl;
 
-// ut_stub.cc 定义的录制口（定义见该文件；三处 UtLocalCopyCall 定义逐字一致，ODR 安全）
+// rhd_ut_stub.cc 定义的录制口（定义见该文件；三处 UtLocalCopyCall 定义逐字一致，ODR 安全）
 struct UtLocalCopyCall {
     const void* src;
     void* dst;

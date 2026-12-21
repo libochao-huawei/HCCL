@@ -381,36 +381,36 @@ HcclResult InsTempScatterRhdDpuInterNode::RunRhdSteps(
     HCCL_INFO(
         "[InsTempScatterRhdDpuInterNode][RunRhdSteps] rootAlgRank[%u] myAlgRank[%u] rankSize[%u] steps[%zu]",
         rootAlgRank, myAlgRank, templateRankSize_, steps.size());
-    for (u32 repeat = 0; repeat < tempAlgParams.repeatNum; repeat++) {
-        for (const auto& step : steps) {
-            // 合并段字节区间（变长契约经 unitSizes；均匀退化与 RhdSegToBytesUniform 输出一致）。
-            // 空区段返回 HCCL_SUCCESS + {0,0}（2^N PRE 常态）；unitSizes 越界返回
-            // HCCL_E_PARA 上抛（防御性，正常构造不触发）。
-            RhdSegBytes seg;
-            CHK_RET(RhdSegToBytesAllRank(step.segStartUnit, step.segEndUnit, unitSizes, seg));
-            // 零字节区段跳过（判据=区段实际字节数，含空区段 [s,s)）：主体步区段横跨多 rank 的
-            // unit（代表承载自身+被合并方两份额），按对端单一 rank 的 count==0 判断会误跳非空
-            // 区段（被合并方 POST 阶段读到未写入的 ccl——静默数据错误）；seg.len==0 语义精确。
-            if (seg.len == 0) {
-                HCCL_INFO(
-                    "[InsTempScatterRhdDpuInterNode][RunRhdSteps] segment[%u,%u) covers 0 byte, skip step[%u] "
-                    "phase[%u].",
-                    step.segStartUnit, step.segEndUnit, step.step, static_cast<u32>(step.phase));
-                continue;
-            }
-            const u32 peerRank = subCommRanks_[0].at(step.peerAlgRank);
-            auto peerIt = channels.find(peerRank);
-            CHK_PRT_RET(
-                peerIt == channels.end() || peerIt->second.empty(),
-                HCCL_ERROR(
-                    "[InsTempScatterRhdDpuInterNode][RunRhdSteps] remoteRank[%u] not found in channels", peerRank),
-                HCCL_E_INTERNAL);
-            const ChannelInfo& link = peerIt->second[0];
-            CHK_PTR_NULL(link.remoteCclMem.addr);
+    for (const auto& step : steps) {
+        // 合并段字节区间（变长契约经 unitSizes；均匀退化与 RhdSegToBytesUniform 输出一致）。
+        // 空区段返回 HCCL_SUCCESS + {0,0}（2^N PRE 常态）；unitSizes 越界返回
+        // HCCL_E_PARA 上抛（防御性，正常构造不触发）。
+        RhdSegBytes seg;
+        CHK_RET(RhdSegToBytesAllRank(step.segStartUnit, step.segEndUnit, unitSizes, seg));
+        // 零字节区段跳过（判据=区段实际字节数，含空区段 [s,s)）：主体步区段横跨多 rank 的
+        // unit（代表承载自身+被合并方两份额），按对端单一 rank 的 count==0 判断会误跳非空
+        // 区段（被合并方 POST 阶段读到未写入的 ccl——静默数据错误）；seg.len==0 语义精确。
+        if (seg.len == 0) {
+            HCCL_INFO(
+                "[InsTempScatterRhdDpuInterNode][RunRhdSteps] segment[%u,%u) covers 0 byte, skip step[%u] "
+                "phase[%u].",
+                step.segStartUnit, step.segEndUnit, step.step, static_cast<u32>(step.phase));
+            continue;
+        }
+        const u32 peerRank = subCommRanks_[0].at(step.peerAlgRank);
+        auto peerIt = channels.find(peerRank);
+        CHK_PRT_RET(
+            peerIt == channels.end() || peerIt->second.empty(),
+            HCCL_ERROR("[InsTempScatterRhdDpuInterNode][RunRhdSteps] remoteRank[%u] not found in channels", peerRank),
+            HCCL_E_INTERNAL);
+        const ChannelInfo& link = peerIt->second[0];
+        CHK_PTR_NULL(link.remoteCclMem.addr);
+        const u64 segCount = dataTypeSize != 0 ? seg.len / dataTypeSize : 0;
+        // 每步恰一个 DpuTransferCtx：单对端，全部 repeat 的连续大段聚合后一次提交
+        // （对齐 BatchTransferNHR：步在外、repeat 在内；两端由同一步骤和 repeatNum 对称构造）
+        DpuTransferCtx ctx;
+        for (u32 repeat = 0; repeat < tempAlgParams.repeatNum; repeat++) {
             const u64 srcDstOffset = tempAlgParams.buffInfo.hcclBuffBaseOff + repeat * totalUnitBytes + seg.offset;
-            const u64 segCount = dataTypeSize != 0 ? seg.len / dataTypeSize : 0;
-            // 每步恰一个 DpuTransferCtx：单对端、单条连续大段（合并发送约束：每步每对端一条任务）
-            DpuTransferCtx ctx;
             if (step.isSend) {
                 ctx.txCh = &link;
                 ctx.txSrcSlices.push_back(
@@ -422,14 +422,14 @@ HcclResult InsTempScatterRhdDpuInterNode::RunRhdSteps(
                 ctx.rxDstSlices.push_back(
                     DataSlice(tempAlgParams.buffInfo.hcclBuff.addr, srcDstOffset, seg.len, segCount));
             }
-            // 观测口径：每步每对端任务数 = 1
-            HCCL_INFO(
-                "[RHD-Scatter] step=%u phase=%u peer=%u seg=[%u,%u) bytes=[%llu,%llu)", step.step,
-                static_cast<u32>(step.phase), step.peerAlgRank, step.segStartUnit, step.segEndUnit, seg.offset,
-                seg.len);
-            std::vector<DpuTransferCtx> pairs = {ctx};
-            CHK_RET(DpuBatchTransfer(pairs));
         }
+        // 观测口径：每步每对端一次 DpuBatchTransfer，slices 为其中的切片数（= repeatNum）
+        HCCL_INFO(
+            "[RHD-Scatter] step=%u phase=%u peer=%u seg=[%u,%u) bytes=[%llu,%llu) slices=%zu", step.step,
+            static_cast<u32>(step.phase), step.peerAlgRank, step.segStartUnit, step.segEndUnit, seg.offset, seg.len,
+            ctx.txSrcSlices.size() + ctx.rxSrcSlices.size());
+        std::vector<DpuTransferCtx> pairs = {ctx};
+        CHK_RET(DpuBatchTransfer(pairs));
     }
 #endif
     return HcclResult::HCCL_SUCCESS;

@@ -112,6 +112,11 @@ add_subdirectory(reduce)
 # scatter_rhd: Scatter RHD 主体步骤生成（消费 template_utils 公共函数族），注册同 reduce_scatter_seq64
 # —— build.sh -u 不传 ENABLE_EXPERIMENTAL，须无条件注册才会被 -u 覆盖。
 add_subdirectory(scatter_rhd)
+# reduce_scatter_rhd / all_gather_rhd: ReduceScatter、AllGather 的 RHD 模板提交路径
+# （每一步按对端的通道数提交，AllGather 另聚合每步的 repeat），桩为 test/ut/common/rhd_ut_stub.cc，
+# 注册方式同上
+add_subdirectory(reduce_scatter_rhd)
+add_subdirectory(all_gather_rhd)
 # sym_win_dlsym: host 侧通信域 rank → LSA WorldTeam memberId 映射与取址语义覆盖。
 add_subdirectory(sym_win_dlsym)
 # recursive_executor 测试仅在 --experimental 构建（ENABLE_EXPERIMENTAL=ON）时编译

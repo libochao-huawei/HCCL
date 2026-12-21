@@ -22,8 +22,8 @@ namespace ops_hccl {
 // Scatter RHD 设备侧模板（AICPU 二级 L1 / 三级 L1、L2；DPU 三级 L1 复用同一实例）。
 // 步骤生成消费 rhd_scatter_step 骨架（GenRhdScatterSteps），区段字节换算消费公共函数
 // template_utils（RhdSegToBytesUniform / RhdUnitStartOfRank），模板内不私有实现步骤公式。
-// 合并发送硬约束：每步对每个对端只构造单条连续大块 DataSlice，禁止按 slice 逐条构造；
-// 多通道对合并后大段做 CalcDataSplitByPortGroup 比例切分。
+// 合并发送硬约束：每步每通道一次批量提交——把该步全部 repeat 的连续子段聚合进同一个 SlicesList，
+// 禁止按 slice 逐条提交或按 repeat 拆多次提交；多通道对合并后大段做 CalcDataSplitByPortGroupCommon 比例切分。
 class InsTempScatterRHD : public InsAlgTemplateBase {
 public:
     static constexpr TemplateProp props = {.algoType = AlgoType::RHD};
@@ -51,6 +51,9 @@ public:
     u64 GetThreadNum() const override;
     HcclResult GetRes(AlgResourceRequest& resourceRequest) const override;
     void SetRoot(u32 root);
+    // 运行时用实际 ChannelInfo 重算通道数（对齐 NHR :165 override）：建链描述符与运行时通道
+    // 可能不一致（executor 过滤/合并后每对端条数变少），CalcRes 时从描述符算出的通道数不能反映运行时状态
+    HcclResult SetchannelsPerRank(const std::map<u32, std::vector<ChannelInfo>>& channels) override;
     // Broadcast multi-loop 下由 executor 传入当前 loop 内最终会被完整重写的 scratch；
     // 未设置时 RearrangeToSigma 保留依赖整个输出尾部的兼容回退。
     void SetRearrangeScratch(void* ptr, u64 size);
@@ -69,17 +72,16 @@ private:
     HcclResult RunRHD(
         const std::map<u32, std::vector<ChannelInfo>>& channels, const std::vector<ThreadHandle>& threads,
         const TemplateDataParams& tempAlgParams);
-    // 单步单通道传输的上下文：CalcDataSplitByPortGroup 产出的三元组（成组产出、成组消费）
-    // + repeat/channelIdx 循环上下文，收敛形参到 6 个以内
+    // 单步单通道传输的切分上下文：CalcDataSplitByPortGroupCommon 按本步对端的通道表产出的三元组
+    // （成组产出、成组消费）+ 通道下标
     struct RhdChannelSplit {
         const std::vector<u64>* elemCountOut = nullptr;
         const std::vector<u64>* sizeOut = nullptr;
         const std::vector<u64>* elemOffset = nullptr;
-        u32 repeat = 0;
         u32 channelIdx = 0;
     };
-    // 单步单通道传输：对合并后大段按端口组比例切分的连续子段构造单条 DataSlice
-    HcclResult ScatterStep(
+    // 单步单通道聚合传输：把当前步骤的全部 repeat 子段聚合进一个 SlicesList 一次提交（对齐 NHR BatchSR 的批量模式）
+    HcclResult ScatterStepAggregated(
         const RhdScatterStep& step, const std::map<u32, std::vector<ChannelInfo>>& channels,
         const std::vector<ThreadHandle>& threads, const TemplateDataParams& tempAlgParams, const RhdSegBytes& seg,
         const RhdChannelSplit& split) const;
@@ -87,6 +89,7 @@ private:
     u64 processSize_{0};
     u64 count_{0};
     bool isDmaRead_{false};
+    u32 maxChannelsPerRank_{1}; // 线程分配用（Max，对齐 AllGather RHD :81）
     void* rearrangeScratchPtr_{nullptr};
     u64 rearrangeScratchSize_{0};
 };
