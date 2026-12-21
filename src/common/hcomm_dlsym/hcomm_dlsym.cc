@@ -29,6 +29,7 @@
 #include <cstring>
 #include <mutex>
 #include <acl/acl.h>
+#include "securec.h"
 
 static void* gLibHandle = nullptr;
 static std::atomic<int> gHcommVersion{0};
@@ -83,7 +84,11 @@ HcclResult GetDriverVersionStr(char* buf, size_t bufLen)
     if (len + 1 > bufLen) {
         return HCCL_E_PARA;
     }
-    (void)memcpy(buf, tmpVersion, len + 1);
+    errno_t memRet = memcpy_s(buf, bufLen, tmpVersion, len + 1);
+    if (memRet != EOK) {
+        HCCL_COMPAT_ERROR("[GetDriverVersionStr]memcpy_s failed, ret[%d].", memRet);
+        return HCCL_E_INTERNAL;
+    }
     return HCCL_SUCCESS;
 }
 
