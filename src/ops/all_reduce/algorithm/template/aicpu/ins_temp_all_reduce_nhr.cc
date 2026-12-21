@@ -66,11 +66,11 @@ std::vector<CostModelParam> InsTempAllReduceNHR::CalcCostCoeff(CalcCostCoeffPara
     if (param.netType == CommTopo::COMM_TOPO_CLOS && isMultiChannelNHR) {
         UpdateNhrMultiLinkPortNum(param.phyLevelPortNums, portNum);
     }
-    int kernelNum = 30;
     int log2R = 0;
     for (u32 r = param.rankSize; r > 1; r >>= 1) {
         log2R++;
     }
+    int kernelNum = 30 + log2R * 3;
     // 传输+主从流同步+两次本地拷贝
     int taskNum
         = CostModelManager::CalcTransTaskNum((log2R + 1)) * 4 + CostModelManager::CalcSyncTaskNum((log2R + 1)) * 12 + 2;
