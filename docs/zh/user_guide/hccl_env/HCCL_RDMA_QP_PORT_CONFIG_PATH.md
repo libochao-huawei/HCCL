@@ -12,7 +12,7 @@
 export HCCL_RDMA_QP_PORT_CONFIG_PATH=/home/tmp
 ```
 
-其中“/home/tmp”为<srcIP,dstIP\>与端口映射关系配置文件“MultiQpSrcPort.cfg”的存储路径，支持配置为绝对路径或相对路径，该路径最大长度需要小于等于4096个字符。
+其中“/home/tmp”为<srcIP,dstIP\>与端口映射关系配置文件“MultiQpSrcPort.cfg”的存储路径，支持配置为绝对路径或相对路径，该路径最大长度需要小于4096个字符。
 
 “MultiQpSrcPort.cfg”文件需要用户自定义（注意文件命名需要保持为“MultiQpSrcPort.cfg”），配置格式如下：
 

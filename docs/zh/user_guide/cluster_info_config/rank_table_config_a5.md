@@ -86,7 +86,6 @@
 
 ```json
 {
-    "status": "completed",         // rank table可用标识，completed为可用
     "version": "2.0",
     "rank_count": 4,
     "rank_list": [
@@ -257,7 +256,6 @@
 
 ```json
 {
-    "status": "completed",
     "version": "2.0",
     "rank_count": 2,
     "rank_list": [
@@ -363,9 +361,8 @@ rank table文件配置说明如下所示：
 
 | 一级配置项 | 二级配置项 | 三级配置项 | 四级配置项 | 配置说明 |
 | --- | --- | --- | --- | --- |
-| status |  |  |  | 可选，rank table可用标识。<br>  - completed：表示rank table可用。<br>  - initializing：表示rank table不可用。 |
 | version |  |  |  | 必选。<br>rank table模板版本信息。<br>固定配置为：2.0。 |
-| rank_count |  |  |  | 必选。<br>参与集合通信的rank数量，即NPU数量，取值范围：[1, 65536]。 |
+| rank_count |  |  |  | 必选。<br>参与集合通信的rank数量，即NPU数量，取值范围：[1, 262144]。 |
 | rank_list |  |  |  | 必选。<br>参与集合通信的rank列表。 |
 |  | rank_id |  |  | 必选。<br>rank唯一标识，请配置为整数，从0开始配置，且全局唯一，取值范围：[0, NPU总数-1]。<br>- 建议rank_id按照NPU物理连接顺序进行排序，即将物理连接上较近的NPU编排在一起，否则可能会对性能造成影响。<br>&nbsp;&nbsp;  例如，若device_ip按照物理连接从小到大设置，则rank_id也建议按照从小到大的顺序设置。<br>- 不同AI Server中的rank_id不支持交叉配置。<br> &nbsp;&nbsp; 正例：server 1中的rank_id集合为{0,1,2,3}，server 2中的rank_id集合为{4,5,6,7}。<br> &nbsp;&nbsp; 反例：server 1中的rank_id集合为{0,1,2,7}，server 2中的rank_id集合为{3,4,5,6}。 |
 |  | local_id |  |  | 必选。<br>NPU在当前AI Server中的唯一标识。请从0开始配置，取值范围：[0,64]。 |

@@ -2,15 +2,10 @@
 
 ## 问题现象
 
-在打屏日志中存在关键字"The arguments for collective communication are inconsistent between ranks"，如下所示：
+在打屏日志中存在关键字"The parameters of operator"，如下所示：
 
 ```text
-EI0005: 2024-04-24-06:32:27.781.599 The arguments for collective communication are inconsistent between ranks:parameter count, local end 16512, remote end 8320
-        TraceBack (most recent call last):
-        Transport init error. Reason: [Create] [DestLink]Create Dest error! createLink para:rank[5]-localUserrank[4]-localIpAddr[127.10.0.1], dst_rank[6]-remoteUserrank[7]-remote_ip_addr[127.10.0.1]
-        Transport init error. Reason: [Create] [DestLink]Create Dest error! createLink para:rank[5]-localUserrank[4]-localIpAddr[127.10.0.1], dst_rank[4]-remoteUserrank[5]-remote_ip_addr[127.10.0.1]
-        call hccl op:HcomAllReduce(HcomAllReduce) load task fail[FUNC:Distribute][FILE:hccl_task_info.cc] [LINE:329]
-        [[{[node Ge0p3_0]}]]
+EI0005: The parameters of operator HcomAllReduce are inconsistent between ranks, parameter count is 2176 on the local rank and 4224 on the remote rank.
 ```
 
 或在CANN日志中存在关键字"CMD information *** check fail"，如下所示：

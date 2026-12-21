@@ -5,7 +5,7 @@
 在打屏日志中会有EI0012的错误码打印，关键字为"Execution_Error_SDMA"，如下所示：
 
 ```text
-[PID: 3480365] 2025-12-24-14:10:31.094.189 Execution_Error_SDMA(EI0012): SDMA memory copy task exception occurred. Remote rank: [4800]. Base information: [streamID:[351], taskID[5], taskType[Memcpy], tag[], AlgType(level 0-1-2):[null-null-null].]. Task information: [src:[0x12c180000000], dst:[0x12c041800000], size:[0x80], notify id:[0xffffffffffffffff], link type:[HCCS], remote rank:[0]]. Communicator information: [group:[], user define information[], rankSize[0], rankId[0]].
+[PID: 3480365] 2025-12-24-14:10:31.094.189 Execution_Error_SDMA(EI0012): A data transmission (SDMA) exception occurred during the execution of the communication operator. Remote rank: [4800]. Base information: [streamID:[351], taskID[5], taskType[Memcpy], tag[], AlgType(level 0-1-2):[null-null-null].]. Task information: [src:[0x12c180000000], dst:[0x12c041800000], size:[0x80], notify id:[0xffffffffffffffff], link type:[HCCS], remote rank:[0]]. Communicator information: [group:[], user define information[], rankSize[0], rankId[0]].
 ```
 
 且在CANN日志中存在关键字"**fftsplus sdma error**"，如下所示：
