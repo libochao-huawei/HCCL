@@ -34,6 +34,7 @@ constexpr uint32_t CONST_4 = 4;
 // 与 alltoall_auto_selector.cc 保持一致：4P 且 mesh 数等于 clos 数时走并发算法的卡数上限与数据量分界
 constexpr uint32_t CONCURRENT_RANK_LIMIT = 4;
 constexpr uint64_t BIG_DATA_SIZE_LIMIT = 512;
+constexpr uint32_t CCU_MESH_WEIGHT_EXTRA = 40;
 
 template <typename AlgTopoMatch, typename InsAlgTemplate0, typename InsAlgTemplate1>
 InsV2AllToAllConcurrentExecutor<AlgTopoMatch, InsAlgTemplate0, InsAlgTemplate1>::InsV2AllToAllConcurrentExecutor()
@@ -444,7 +445,8 @@ void InsV2AllToAllConcurrentExecutor<AlgTopoMatch, InsAlgTemplate0, InsAlgTempla
     meshPort = rankSize - 1;
     closPort = CONST_4;
     if (param.engine == CommEngine::COMM_ENGINE_CCU) {
-        GetConcurrentPortNum(rankSize, 35, 0, meshPort, closPort, 31, 25);
+        GetConcurrentPortNum(rankSize, 0, 0, meshPort, closPort, 13, 0);
+        meshPort += CCU_MESH_WEIGHT_EXTRA;
     } else if (param.engine == CommEngine::COMM_ENGINE_AICPU_TS) {
         if (param.supportSymmetricMemory) {
             GetConcurrentPortNum(rankSize, 1, (rankSize - 1), meshPort, closPort);
