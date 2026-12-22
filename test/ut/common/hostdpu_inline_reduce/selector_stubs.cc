@@ -25,6 +25,7 @@ u8 g_environmentLevel = 0;
 u32 g_deterministicLevel = 0;
 bool g_tunerLoaded = false;
 std::string g_preferredAlgorithm;
+bool g_ndaSupported = false;
 std::map<std::pair<HcclComm, std::string>, std::vector<char>> g_contexts;
 std::map<HcclComm, u32> g_costModelCreates;
 int32_t
@@ -53,12 +54,14 @@ void SetDeterministicLevel(DeterministicEnableLevel level)
 u32 CostModelCreationCount(HcclComm comm) { return g_costModelCreates[comm]; }
 void SetPreferredAlgorithm(const std::string& name) { g_preferredAlgorithm = name; }
 void SetTunerLoaded(bool loaded) { g_tunerLoaded = loaded; }
+void SetNdaSupported(bool supported) { g_ndaSupported = supported; }
 void ResetSelectorState()
 {
     g_contexts.clear();
     g_costModelCreates.clear();
     g_preferredAlgorithm.clear();
     g_tunerLoaded = false;
+    g_ndaSupported = false;
     SetDpuInlineReduceLogCaptureEnabled(false);
     SetPrimitiveAvailable(true);
     SetEnvironmentDeterministicLevel(DeterministicEnableLevel::DETERMINISTIC_DISABLE);
@@ -181,10 +184,10 @@ HcclResult CheckHostDPUOnly(HcclComm, const TopoInfoWithNetLayerDetails* topo, b
     only = topo->hostDpuOnly;
     return HCCL_SUCCESS;
 }
-// 本UT不链接op_common.cc，固定NDA探测结果，确保选路继续验证DPU路径。
+// 本UT不链接op_common.cc，NDA探测结果由测试注入；默认不支持以保持既有DPU路径口径。
 HcclResult CheckSupportNda(HcclComm, const TopoInfoWithNetLayerDetails*, bool& isSupportNda)
 {
-    isSupportNda = false;
+    isSupportNda = g_ndaSupported;
     return HCCL_SUCCESS;
 }
 void AlgoNameMapper::Init(const AllAlgos&) {}

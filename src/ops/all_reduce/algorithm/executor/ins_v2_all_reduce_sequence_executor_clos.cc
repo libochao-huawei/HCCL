@@ -21,6 +21,7 @@
 #include "alg_attrs_registry.h"
 #include "auto_selector_base.h"
 #include "dpu_inline_reduce_selector.h"
+#include "op_common.h"
 
 namespace ops_hccl {
 
@@ -634,8 +635,11 @@ REGISTER_EXECUTOR_BY_FOUR_TEMPS(
 REGISTER_ALG_ATTRS(
     DpuAllReduceSequenceNHRNHRNDA, topo.supportLevel0Topos = LEVEL0_TOPO_CLOS; topo.minTopoLevelNum = TOPO_LEVEL_NUM_3;
     topo.maxTopoLevelNum = TOPO_LEVEL_NUM_3; topo.isHostDpuOnly = true; topo.isSupportLevel1Nhr = true;
-    topo.isSupportLevel0PcieMix = false; topo.topoPrecondCheck = [](const TopoInfoWithNetLayerDetails* topo) -> bool {
-        return !topo->level0PcieMix;
+    topo.supportDevTypes = {HcclDevType::DEV_TYPE_950}; topo.isSupportLevel0PcieMix = false;
+    topo.topoPrecondCheck = [](const TopoInfoWithNetLayerDetails* topo) -> bool {
+        // NDA 校验：主板白名单 + topoLevelNums>1 + hostDPU 协商位图，口径与 selector 一致
+        bool isSupportNda = false;
+        return CheckSupportNda(nullptr, topo, isSupportNda) == HCCL_SUCCESS && isSupportNda;
     };
     op.isSupportProd = false; op.unsupportedDataTypes = UNSUPPORTED_64BIT;);
 

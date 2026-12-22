@@ -78,6 +78,7 @@ endfunction()
 
 add_library(inline_reduce_registration OBJECT
     ${_repo_root}/src/ops/all_reduce/algorithm/executor/ins_v2_all_reduce_sequence_executor.cc
+    ${_repo_root}/src/ops/all_reduce/algorithm/executor/ins_v2_all_reduce_sequence_executor_clos.cc
     ${_repo_root}/src/ops/reduce/algorithm/executor/ins_v2_reduce_sequence_executor.cc
     ${_repo_root}/src/ops/reduce_scatter/algorithm/executor/ins_v2_reduce_scatter_sequence_executor.cc)
 configure_inline_reduce_ut(inline_reduce_registration)
@@ -121,6 +122,11 @@ foreach(_part legacy_selector selector_engine)
     configure_inline_reduce_ut(dpu_${_part}_test)
     run_llt_test(TARGET dpu_${_part}_test TASK_NUM 1)
 endforeach()
+
+add_executable(dpu_nda_clos_attrs_test nda_clos_attrs_test.cc
+    $<TARGET_OBJECTS:inline_reduce_selector_support> $<TARGET_OBJECTS:inline_reduce_registration>)
+configure_inline_reduce_ut(dpu_nda_clos_attrs_test)
+run_llt_test(TARGET dpu_nda_clos_attrs_test TASK_NUM 1)
 
 add_executable(dpu_wrapper_test dpu_wrapper_test.cc nhr_host_handoff_test.cc wrapper_stubs.cc log_stub.cc
     ${_repo_root}/src/ops/op_common/exec_timeout_manager.cc
