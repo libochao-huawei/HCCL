@@ -57,7 +57,19 @@ namespace {
         EXPECT_EQ(LocalCopyCalls()[0].thread, 12u);
         EXPECT_EQ(LocalCopyCalls()[0].dst.offset_, 36u);
         EXPECT_TRUE(HandshakeCalls().empty());
-        EXPECT_TRUE(BatchCalls().empty());
+        EXPECT_EQ(BatchModeCallCount(), 0U);
+    }
+
+    TEST_F(InsTempDpuAlltoAllMeshNdaTest, InactiveRocePeersDoNotFlushTheOuterBatch)
+    {
+        InsTempDpuAlltoAllMeshNda mesh;
+        SetupTemplate(mesh, 0, 1, sizeof(u32), 32, 64);
+        TemplateResource resources;
+        resources.channels[1] = {MakeChannel(1, COMM_PROTOCOL_ROCE, EndpointLocType::ENDPOINT_LOC_TYPE_HOST)};
+        const auto data = MakeParams(2, {0, 0}, {0, 0}, {0, 0}, {0, 0}, nullptr, nullptr, nullptr, 0);
+        EXPECT_EQ(mesh.SendRecvData(OpParam{}, MakeRankIds(2), data, resources), HCCL_SUCCESS);
+        EXPECT_TRUE(HandshakeCalls().empty());
+        EXPECT_EQ(BatchModeCallCount(), 0U);
     }
 
     TEST_F(InsTempDpuAlltoAllMeshNdaTest, UbWriteFailuresPropagateBeforeRecvCopy)
@@ -127,7 +139,7 @@ namespace {
         EXPECT_EQ(copies[3].dst.offset_, 8U);
     }
 
-    TEST_F(InsTempDpuAlltoAllMeshNdaTest, MeshRestoresBatchModeOnHandshakeFailure)
+    TEST_F(InsTempDpuAlltoAllMeshNdaTest, HandshakeFailuresPropagateWithoutSwitchingBatchMode)
     {
         u8 cclBuffer[256] = {};
         u8 remote[256] = {};
@@ -143,13 +155,11 @@ namespace {
             ResetStubState();
             failCall(HCCL_E_INTERNAL);
             EXPECT_EQ(mesh.SendRecvData(op, MakeRankIds(2), data, resources), HCCL_E_INTERNAL);
-            ASSERT_EQ(BatchCalls().size(), 2u);
-            EXPECT_FALSE(BatchCalls()[0].start);
-            EXPECT_TRUE(BatchCalls()[1].start);
+            EXPECT_EQ(BatchModeCallCount(), 0U);
         }
     }
 
-    TEST_F(InsTempDpuAlltoAllMeshNdaTest, BatchModeBoundaryErrorsPropagate)
+    TEST_F(InsTempDpuAlltoAllMeshNdaTest, MeshPreservesOuterBatchMode)
     {
         u8 ccl[256]{}, remote[256]{};
         InsTempDpuAlltoAllMeshNda mesh;
@@ -159,27 +169,12 @@ namespace {
         resources.channels[1]
             = {MakeChannel(1, COMM_PROTOCOL_ROCE, EndpointLocType::ENDPOINT_LOC_TYPE_HOST, 7, remote, sizeof(remote))};
 
-        SetBatchModeResult(HCCL_E_PARA, HCCL_SUCCESS);
-        EXPECT_EQ(mesh.SendRecvData(OpParam{}, MakeRankIds(2), data, resources), HCCL_E_PARA);
-        ASSERT_EQ(BatchCalls().size(), 1U);
-        EXPECT_FALSE(BatchCalls().front().start);
-        EXPECT_TRUE(HandshakeCalls().empty());
-
-        ResetStubState();
-        SetBatchModeResult(HCCL_SUCCESS, HCCL_E_UNAVAIL);
-        EXPECT_EQ(mesh.SendRecvData(OpParam{}, MakeRankIds(2), data, resources), HCCL_E_UNAVAIL);
-        ASSERT_EQ(BatchCalls().size(), 2U);
-        EXPECT_FALSE(BatchCalls().front().start);
-        EXPECT_TRUE(BatchCalls().back().start);
-        ASSERT_FALSE(HandshakeCalls().empty());
+        ASSERT_EQ(mesh.SendRecvData(OpParam{}, MakeRankIds(2), data, resources), HCCL_SUCCESS);
+        // 只调用模板，不执行外层 kernel。即使桩返回成功，模板额外调用 Start 或 End 也应使测试失败。
+        EXPECT_EQ(BatchModeCallCount(), 0U);
+        ASSERT_EQ(HandshakeCalls().size(), 6U);
+        EXPECT_EQ(HandshakeCalls().back().kind, HandshakeCall::kNotifyWait);
         EXPECT_EQ(HandshakeCalls().back().notifyIdx, NOTIFY_IDX_FIN_ACK);
-
-        ResetStubState();
-        SetNotifyWaitResult(HCCL_E_INTERNAL);
-        SetBatchModeResult(HCCL_SUCCESS, HCCL_E_UNAVAIL);
-        EXPECT_EQ(mesh.SendRecvData(OpParam{}, MakeRankIds(2), data, resources), HCCL_E_INTERNAL);
-        ASSERT_EQ(BatchCalls().size(), 2U);
-        EXPECT_TRUE(BatchCalls().back().start);
     }
 
     // ---------------------------------------------------------------------------
@@ -443,6 +438,7 @@ namespace {
         EXPECT_FALSE(sync[2].beforeTransfer);
         EXPECT_EQ(sync[2].subThreads, (std::vector<ThreadHandle>{11, 12, 13, 14}));
         ASSERT_EQ(HandshakeCalls().size(), 24u);
+        EXPECT_EQ(BatchModeCallCount(), 0U);
         for (const auto& call : HandshakeCalls()) {
             EXPECT_EQ(call.thread, (call.channel & 1U) ? 14u : 10u);
         }
@@ -454,6 +450,7 @@ namespace {
         op.opType = HcclCMDType::HCCL_CMD_ALLTOALL;
         ASSERT_EQ(algorithm.KernelRun(op, data, resources), HCCL_SUCCESS);
         ASSERT_EQ(GroupSyncCalls().size(), 2u);
+        EXPECT_EQ(BatchModeCallCount(), 0U);
         for (const auto& call : HandshakeCalls()) {
             EXPECT_EQ(call.thread, 10u);
         }
@@ -484,10 +481,7 @@ namespace {
 
         EXPECT_EQ(tpl.SendRecvData(param, MakeRankIds(4), params, resource), HCCL_SUCCESS);
 
-        // batch 窗口：End 一次进入批量，Start 一次恢复
-        ASSERT_EQ(BatchCalls().size(), 2u);
-        EXPECT_FALSE(BatchCalls()[0].start);
-        EXPECT_TRUE(BatchCalls()[1].start);
+        EXPECT_EQ(BatchModeCallCount(), 0U);
         // 3 对端批量 MESH
         // 握手（Record(ACK)/Wait(ACK)/Write(DATA_SIGNAL)/Wait(DATA_SIGNAL)/Record(FIN_ACK)/Wait(FIN_ACK) 各 3 次）
         ASSERT_EQ(HandshakeCalls().size(), 18u);
@@ -519,7 +513,7 @@ namespace {
             ResetStubState();
             param.opType = type;
             ASSERT_EQ(tpl.SendRecvData(param, MakeRankIds(3), params, resource), HCCL_SUCCESS);
-            ASSERT_EQ(BatchCalls().size(), 2u);
+            EXPECT_EQ(BatchModeCallCount(), 0U);
             const auto& calls = HandshakeCalls();
             ASSERT_EQ(calls.size(), 12u);
             EXPECT_EQ(calls[0].kind, HandshakeCall::kNotifyRecord);

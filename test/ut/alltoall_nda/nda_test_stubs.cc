@@ -10,6 +10,8 @@
 
 #include "nda_test_access.h"
 
+#include <string>
+
 #include "alg_v2_template_base.h"
 #include "alg_v2_template_register.h"
 #include "alg_data_trans_wrapper.h"
@@ -23,7 +25,7 @@ std::vector<nda_ut::LocalCopyCall> g_localCopyCalls;
 std::vector<nda_ut::WriteCall> g_writeCalls;
 std::vector<nda_ut::ReadCall> g_readCalls;
 std::vector<nda_ut::HandshakeCall> g_handshakeCalls;
-std::vector<nda_ut::BatchCall> g_batchCalls;
+size_t g_batchModeCallCount = 0;
 std::vector<nda_ut::GroupSyncCall> g_groupSyncCalls;
 std::vector<nda_ut::ThreadNotifyCall> g_threadNotifyCalls;
 size_t g_localReduceCount = 0;
@@ -31,11 +33,15 @@ std::vector<HcclChannelDesc> g_meshChannelDescs;
 std::vector<CommTopo> g_priorityMeshTopoRequests;
 std::vector<u32> g_dpuTransferPeers;
 
+struct NotifyWaitResult {
+    size_t nth = 0; // 0 表示对每次 Wait 生效
+    s32 result = 0;
+    size_t calls = 0;
+};
+
 HcclResult g_sendRecvWriteResult = HCCL_SUCCESS;
-HcclResult g_batchEndResult = HCCL_SUCCESS;
-HcclResult g_batchStartResult = HCCL_SUCCESS;
 s32 g_notifyRecordResult = 0;
-s32 g_notifyWaitResult = 0;
+NotifyWaitResult g_notifyWaitResult;
 s32 g_writeWithNotifyResult = 0;
 
 } // namespace
@@ -46,7 +52,7 @@ std::vector<LocalCopyCall>& LocalCopyCalls() { return g_localCopyCalls; }
 std::vector<WriteCall>& WriteCalls() { return g_writeCalls; }
 const std::vector<ReadCall>& ReadCalls() { return g_readCalls; }
 std::vector<HandshakeCall>& HandshakeCalls() { return g_handshakeCalls; }
-std::vector<BatchCall>& BatchCalls() { return g_batchCalls; }
+size_t BatchModeCallCount() { return g_batchModeCallCount; }
 std::vector<GroupSyncCall>& GroupSyncCalls() { return g_groupSyncCalls; }
 const std::vector<ThreadNotifyCall>& ThreadNotifyCalls() { return g_threadNotifyCalls; }
 std::vector<HcclChannelDesc>& MeshChannelDescs() { return g_meshChannelDescs; }
@@ -54,13 +60,9 @@ const std::vector<CommTopo>& PriorityMeshTopoRequests() { return g_priorityMeshT
 std::vector<u32>& DpuTransferPeers() { return g_dpuTransferPeers; }
 
 void SetSendRecvWriteResult(HcclResult result) { g_sendRecvWriteResult = result; }
-void SetBatchModeResult(HcclResult endResult, HcclResult startResult)
-{
-    g_batchEndResult = endResult;
-    g_batchStartResult = startResult;
-}
 void SetNotifyRecordResult(s32 result) { g_notifyRecordResult = result; }
-void SetNotifyWaitResult(s32 result) { g_notifyWaitResult = result; }
+void SetNotifyWaitResult(s32 result) { SetNotifyWaitResultNth(0, result); }
+void SetNotifyWaitResultNth(size_t nth, s32 result) { g_notifyWaitResult = {nth, result}; }
 void SetWriteWithNotifyResult(s32 result) { g_writeWithNotifyResult = result; }
 
 void ResetStubState()
@@ -69,7 +71,7 @@ void ResetStubState()
     g_writeCalls.clear();
     g_readCalls.clear();
     g_handshakeCalls.clear();
-    g_batchCalls.clear();
+    g_batchModeCallCount = 0;
     g_groupSyncCalls.clear();
     g_threadNotifyCalls.clear();
     g_localReduceCount = 0;
@@ -77,10 +79,8 @@ void ResetStubState()
     g_priorityMeshTopoRequests.clear();
     g_dpuTransferPeers.clear();
     g_sendRecvWriteResult = HCCL_SUCCESS;
-    g_batchEndResult = HCCL_SUCCESS;
-    g_batchStartResult = HCCL_SUCCESS;
     g_notifyRecordResult = 0;
-    g_notifyWaitResult = 0;
+    g_notifyWaitResult = {};
     g_writeWithNotifyResult = 0;
 }
 
@@ -309,22 +309,16 @@ int32_t HcommWaitResponse(uint64_t, void*, size_t, uint32_t*)
     return HCCL_E_NOT_SUPPORT;
 }
 
-int32_t HcommBatchModeStart(const char* batchTag)
+int32_t HcommBatchModeStart(const char*)
 {
-    nda_ut::BatchCall call;
-    call.start = true;
-    call.tag = batchTag == nullptr ? "" : batchTag;
-    nda_ut::BatchCalls().push_back(call);
-    return g_batchStartResult;
+    ++g_batchModeCallCount;
+    return HCCL_SUCCESS;
 }
 
-int32_t HcommBatchModeEnd(const char* batchTag)
+int32_t HcommBatchModeEnd(const char*)
 {
-    nda_ut::BatchCall call;
-    call.start = false;
-    call.tag = batchTag == nullptr ? "" : batchTag;
-    nda_ut::BatchCalls().push_back(call);
-    return g_batchEndResult;
+    ++g_batchModeCallCount;
+    return HCCL_SUCCESS;
 }
 
 int32_t HcommChannelNotifyRecordOnThread(ThreadHandle thread, ChannelHandle channel, uint32_t remoteNotifyIdx)
@@ -348,7 +342,10 @@ HcommChannelNotifyWaitOnThread(ThreadHandle thread, ChannelHandle channel, uint3
     call.notifyIdx = localNotifyIdx;
     call.timeout = timeOut;
     nda_ut::HandshakeCalls().push_back(call);
-    return g_notifyWaitResult;
+    ++g_notifyWaitResult.calls;
+    return (g_notifyWaitResult.nth == 0 || g_notifyWaitResult.calls == g_notifyWaitResult.nth) ?
+               g_notifyWaitResult.result :
+               0;
 }
 
 int32_t HcommWriteWithNotifyOnThread(

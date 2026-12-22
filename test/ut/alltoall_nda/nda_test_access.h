@@ -11,8 +11,8 @@
 #ifndef NDA_TEST_ACCESS_H
 #define NDA_TEST_ACCESS_H
 
+#include <cstddef>
 #include <cstdint>
-#include <string>
 #include <vector>
 
 #include <gtest/gtest.h>
@@ -100,18 +100,13 @@ struct HandshakeCall {
 
 std::vector<HandshakeCall>& HandshakeCalls();
 
-// batch 模式窗口桩记录（Start/End 次数与 tag）
-struct BatchCall {
-    bool start = false;
-    std::string tag;
-};
-
-std::vector<BatchCall>& BatchCalls();
+// 只记录模板显式调用 Start / End 的总次数，不模拟 HCOMM 内部的满批下发。
+size_t BatchModeCallCount();
 
 void SetSendRecvWriteResult(HcclResult result);
-void SetBatchModeResult(HcclResult endResult, HcclResult startResult);
 void SetNotifyRecordResult(s32 result);
 void SetNotifyWaitResult(s32 result);
+void SetNotifyWaitResultNth(size_t nth, s32 result);
 void SetWriteWithNotifyResult(s32 result);
 void ResetStubState();
 

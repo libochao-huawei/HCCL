@@ -10,6 +10,7 @@
 
 #include "nda_test_access.h"
 
+#include <algorithm>
 #include <cstring>
 
 #include "coll_alg_v2_exec_registry.h"
@@ -105,6 +106,44 @@ namespace {
             context.threads = {1};
         }
 
+        void PrepareTwoPods(u32 rank, u32 firstPod, u32 secondPod, u64 count)
+        {
+            const u32 ranks = firstPod + secondPod;
+            Prepare(rank, std::vector<u64>(ranks, count), std::vector<u64>(ranks, 2 * ranks * HCCL_MIN_SLICE_ALIGN));
+            param.opMode = OpMode::OPBASE;
+            param.opType = HcclCMDType::HCCL_CMD_ALLTOALL;
+            for (auto& channel : context.channels.front()) {
+                if ((channel.remoteRank < firstPod) == (rank < firstPod)) {
+                    channel.protocol = COMM_PROTOCOL_UB_CTP;
+                    channel.locationType = EndpointLocType::ENDPOINT_LOC_TYPE_DEVICE;
+                    context.threads.push_back(2 + channel.remoteRank);
+                }
+            }
+            // 预留第二条 RoCE 流，定长单轮仍应只使用主流。
+            context.threads.push_back(2 + ranks);
+        }
+
+        void ExpectStagedRoceWrite(u32 rank, u32 peer, const HandshakeCall& write) const
+        {
+            // 本用例每个对端发送 64 B，CCL_IN 槽位间隔 128 B，预拷贝不会合并。
+            const u64 slotOffset = peer * HCCL_MIN_SLICE_ALIGN;
+            const auto& copies = LocalCopyCalls();
+            const auto staged = std::find_if(copies.begin(), copies.end(), [&](const LocalCopyCall& copy) {
+                return copy.dst.addr_ == memory[rank].data() && copy.dst.offset_ == slotOffset;
+            });
+            ASSERT_NE(staged, copies.end());
+            EXPECT_EQ(staged->thread, context.threads.front());
+            EXPECT_EQ(staged->src.addr_, input.data());
+            EXPECT_EQ(staged->src.offset_, displs[peer] * sizeof(float));
+            EXPECT_EQ(staged->src.size_, counts[peer] * sizeof(float));
+            EXPECT_EQ(staged->dst.size_, staged->src.size_);
+
+            // 远端写从预拷贝的目标槽位读取，写入对端 CCL_OUT 中本 rank 的槽位。
+            EXPECT_EQ(write.src, static_cast<const u8*>(staged->dst.addr_) + staged->dst.offset_);
+            EXPECT_EQ(write.dst, memory[peer].data() + context.cclMem.size / 2 + rank * HCCL_MIN_SLICE_ALIGN);
+            EXPECT_EQ(write.len, staged->dst.size_);
+        }
+
         template <typename MeshTemplate = MeshRecordingTemplate>
         HcclResult Run()
         {
@@ -120,6 +159,171 @@ namespace {
         std::vector<float> input;
         std::vector<float> output;
     };
+
+    TEST_F(SerialMeshExecutorTest, MeshKeepsOuterBatchAndPeerOrderAcrossPodSizes)
+    {
+        struct PodSizes {
+            u32 first;
+            u32 second;
+        };
+        const PodSizes layouts[] = {{2, 2}, {4, 4}, {8, 4}, {8, 8}};
+        for (const auto& [first, second] : layouts) {
+            const u32 ranks = first + second;
+            SCOPED_TRACE(ranks);
+            for (u32 rank = 0; rank < ranks; ++rank) {
+                SCOPED_TRACE(rank);
+                ResetStubState();
+                PrepareTwoPods(rank, first, second, 16);
+                const u32 peers = rank < first ? second : first;
+                ASSERT_EQ(Run<InsTempDpuAlltoAllMeshNda>(), HCCL_SUCCESS);
+                EXPECT_EQ(BatchModeCallCount(), 0U);
+                EXPECT_EQ(WriteCalls().size(), ranks - peers - 1);
+                ASSERT_EQ(GroupSyncCalls().size(), 2U);
+                EXPECT_EQ(GroupSyncCalls().back().handshakeCount, 6 * peers);
+                const auto& calls = HandshakeCalls();
+                ASSERT_EQ(calls.size(), 6 * peers);
+                u32 previousDistance = 0;
+                for (u32 p = 0; p < peers; ++p) {
+                    ASSERT_GE(calls[p].channel, 100U);
+                    ASSERT_LT(calls[p].channel, 100U + ranks);
+                    const u32 peer = static_cast<u32>(calls[p].channel - 100U);
+                    EXPECT_NE(peer < first, rank < first);
+                    EXPECT_GT(rank ^ peer, previousDistance);
+                    previousDistance = rank ^ peer;
+                    const u32 tx = peers + 2 * p;
+                    const u32 rx = 3 * peers + 2 * p;
+                    for (u32 i : {p, tx, tx + 1, rx, rx + 1, 5 * peers + p}) {
+                        EXPECT_EQ(calls[i].channel, 100U + peer);
+                        EXPECT_EQ(calls[i].thread, context.threads.front());
+                    }
+                    EXPECT_EQ(calls[p].kind, HandshakeCall::kNotifyRecord);
+                    EXPECT_EQ(calls[p].notifyIdx, NOTIFY_IDX_ACK);
+                    EXPECT_EQ(calls[tx].kind, HandshakeCall::kNotifyWait);
+                    EXPECT_EQ(calls[tx].notifyIdx, NOTIFY_IDX_ACK);
+                    const auto& write = calls[tx + 1];
+                    EXPECT_EQ(write.kind, HandshakeCall::kWriteWithNotify);
+                    ExpectStagedRoceWrite(rank, peer, write);
+                    EXPECT_EQ(write.notifyIdx, NOTIFY_IDX_DATA_SIGNAL);
+                    EXPECT_EQ(calls[rx].kind, HandshakeCall::kNotifyWait);
+                    EXPECT_EQ(calls[rx].notifyIdx, NOTIFY_IDX_DATA_SIGNAL);
+                    EXPECT_EQ(calls[rx + 1].kind, HandshakeCall::kNotifyRecord);
+                    EXPECT_EQ(calls[rx + 1].notifyIdx, NOTIFY_IDX_FIN_ACK);
+                    EXPECT_EQ(calls[5 * peers + p].kind, HandshakeCall::kNotifyWait);
+                    EXPECT_EQ(calls[5 * peers + p].notifyIdx, NOTIFY_IDX_FIN_ACK);
+                }
+            }
+        }
+    }
+
+    TEST_F(SerialMeshExecutorTest, MeshSupportsLargeSingleRoundTransfers)
+    {
+        constexpr u64 peerBytes = 512 * 1024;
+        constexpr u64 count = peerBytes / sizeof(float);
+        Prepare(0, {count, count}, {4 * peerBytes, 4 * peerBytes});
+        param.opType = HcclCMDType::HCCL_CMD_ALLTOALL;
+        param.opMode = OpMode::OPBASE;
+        ASSERT_EQ(Run<InsTempDpuAlltoAllMeshNda>(), HCCL_SUCCESS);
+        EXPECT_EQ(BatchModeCallCount(), 0U);
+        ASSERT_EQ(HandshakeCalls().size(), 6U);
+        EXPECT_EQ(HandshakeCalls()[2].len, peerBytes);
+    }
+
+    TEST_F(SerialMeshExecutorTest, MeshUsesOnlyActivePeersInEachVariableCountRound)
+    {
+        for (auto type : {HcclCMDType::HCCL_CMD_ALLTOALLV, HcclCMDType::HCCL_CMD_ALLTOALLVC}) {
+            ResetStubState();
+            Prepare(0, {0, 0, 1, 33}, {1024, 1024, 1024, 1024});
+            param.opType = type;
+            context.threads = {10, 11};
+            ASSERT_EQ(Run<InsTempDpuAlltoAllMeshNda>(), HCCL_SUCCESS);
+            // 首轮两个有效对端，尾轮只有对端 3 在第二条 RoCE 流上收发。
+            EXPECT_EQ(BatchModeCallCount(), 0U);
+            const auto& calls = HandshakeCalls();
+            ASSERT_EQ(calls.size(), 18U);
+            EXPECT_EQ(calls[3].len, sizeof(float));
+            EXPECT_EQ(calls[5].len, 32 * sizeof(float));
+            EXPECT_EQ(calls[14].len, sizeof(float));
+            for (size_t i = 12; i < calls.size(); ++i) {
+                EXPECT_EQ(calls[i].channel, 103U);
+                EXPECT_EQ(calls[i].thread, 11U);
+            }
+        }
+    }
+
+    TEST_F(SerialMeshExecutorTest, MeshKeepsFp16TailAndSymmetricLaneSelection)
+    {
+        // 每个 128 B 槽放 64 个 FP16 元素。第二轮只剩一个元素。
+        for (bool symmetric : {false, true}) {
+            SCOPED_TRACE(symmetric);
+            ResetStubState();
+            Prepare(0, {65, 65, 65, 65}, {1024, 1024, 1024, 1024});
+            param.opType = HcclCMDType::HCCL_CMD_ALLTOALL;
+            param.opMode = OpMode::OPBASE;
+            param.all2AllVDataDes.sendType = HCCL_DATA_TYPE_FP16;
+            param.all2AllVDataDes.recvType = HCCL_DATA_TYPE_FP16;
+            param.supportSymmetricMemory = symmetric;
+            context.threads = {10, 11};
+
+            ASSERT_EQ(Run<InsTempDpuAlltoAllMeshNda>(), HCCL_SUCCESS);
+            EXPECT_EQ(BatchModeCallCount(), 0U);
+            const auto& calls = HandshakeCalls();
+            ASSERT_EQ(calls.size(), 36U);
+            EXPECT_EQ(GroupSyncCalls().size(), symmetric ? 0U : 4U);
+            for (size_t i = 0; i < calls.size(); ++i) {
+                const auto& call = calls[i];
+                const bool secondLane = !symmetric && (call.channel & 1U) != 0;
+                EXPECT_EQ(call.thread, secondLane ? 11U : 10U);
+            }
+            for (size_t peer = 0; peer < 3; ++peer) {
+                const size_t write = 4 + 2 * peer;
+                EXPECT_EQ(calls[write].kind, HandshakeCall::kWriteWithNotify);
+                EXPECT_EQ(calls[write].len, 128U);
+                EXPECT_EQ(calls[18 + write].kind, HandshakeCall::kWriteWithNotify);
+                EXPECT_EQ(calls[18 + write].len, 2U);
+            }
+        }
+    }
+
+    TEST_F(SerialMeshExecutorTest, SecondPeerWaitFailureStopsBeforeJoinWithoutSwitchingBatchMode)
+    {
+        Prepare(0, {1, 1, 1}, {768, 768, 768});
+        context.threads = {10, 11};
+        struct Failure {
+            size_t nthWait;
+            u32 notifyIdx;
+            size_t handshakeCount;
+        };
+        // 两个对端分别走两条 RoCE 流。在第二个对端失败时，第一个对端已有原语入队。
+        const Failure failures[] = {
+            {2, NOTIFY_IDX_ACK, 5},
+            {4, NOTIFY_IDX_DATA_SIGNAL, 9},
+            {6, NOTIFY_IDX_FIN_ACK, 12},
+        };
+        for (const auto& failure : failures) {
+            SCOPED_TRACE(failure.nthWait);
+            ResetStubState();
+            SetNotifyWaitResultNth(failure.nthWait, HCCL_E_INTERNAL);
+            EXPECT_EQ(Run<InsTempDpuAlltoAllMeshNda>(), HCCL_E_INTERNAL);
+            EXPECT_EQ(BatchModeCallCount(), 0U);
+            ASSERT_EQ(HandshakeCalls().size(), failure.handshakeCount);
+            const auto& last = HandshakeCalls().back();
+            EXPECT_EQ(last.kind, HandshakeCall::kNotifyWait);
+            EXPECT_EQ(last.channel, 102U);
+            EXPECT_EQ(last.notifyIdx, failure.notifyIdx);
+            ASSERT_EQ(GroupSyncCalls().size(), 1U);
+            EXPECT_TRUE(GroupSyncCalls().front().beforeTransfer);
+        }
+    }
+
+    TEST_F(SerialMeshExecutorTest, MeshStopsBeforeJoinOnWriteFailure)
+    {
+        PrepareTwoPods(3, 2, 2, 16);
+        SetWriteWithNotifyResult(HCCL_E_PARA);
+        EXPECT_EQ(Run<InsTempDpuAlltoAllMeshNda>(), HCCL_E_PARA);
+        EXPECT_EQ(HandshakeCalls().size(), 4U);
+        EXPECT_EQ(BatchModeCallCount(), 0U);
+        EXPECT_EQ(GroupSyncCalls().size(), 1U);
+    }
 
     TEST_F(SerialMeshExecutorTest, AllThreeOperatorsUseTheSameRoundAndTailOffsets)
     {
@@ -273,6 +477,7 @@ namespace {
         const auto& handshakes = HandshakeCalls();
         ASSERT_EQ(sync.size(), 6U);
         ASSERT_EQ(handshakes.size(), 2 * handshakesPerRound);
+        EXPECT_EQ(BatchModeCallCount(), 0U);
         for (size_t round = 0; round < 2; ++round) {
             SCOPED_TRACE(round);
             const auto& ubStart = sync[round * 3];
@@ -289,6 +494,11 @@ namespace {
             EXPECT_EQ(roceStart.handshakeCount, round * handshakesPerRound);
             EXPECT_EQ(join.handshakeCount, (round + 1) * handshakesPerRound);
 
+            // 本轮两份预拷贝在第二条 RoCE 流启动前完成编排，尾轮复用槽位必须排在上轮汇合之后。
+            EXPECT_EQ(roceStart.localCopyCount, ubStart.localCopyCount + 2);
+            if (round > 0) {
+                EXPECT_LT(sync[round * 3 - 1].localCopyCount, ubStart.localCopyCount);
+            }
             std::vector<ChannelHandle> writeChannels;
             for (size_t i = round * handshakesPerRound; i < (round + 1) * handshakesPerRound; ++i) {
                 const auto& call = handshakes[i];
@@ -297,6 +507,9 @@ namespace {
                 if (call.kind == HandshakeCall::kWriteWithNotify) {
                     writeChannels.push_back(call.channel);
                     EXPECT_EQ(call.len, round == 0 ? 128U : 4U);
+                    if (round > 0) {
+                        EXPECT_EQ(call.src, handshakes[i - handshakesPerRound].src);
+                    }
                 }
             }
             EXPECT_EQ(writeChannels, (std::vector<ChannelHandle>{102, 103}));

@@ -217,6 +217,7 @@ HcclResult InsTempDpuAlltoAllMeshNda::KernelRun(
 
     if (!subThreads.empty()) {
         GetNotifyIdxSubToMain(notifyIdxSubToMain_);
+        // 主流先等从流（含第二条 RoCE 流）完成本轮传输，再拷回数据并在下一轮复用 CCL 槽位。
         CHK_RET(PostSyncInterThreads(mainThread, subThreads, notifyIdxSubToMain_));
     }
 
@@ -285,6 +286,7 @@ HcclResult InsTempDpuAlltoAllMeshNda::SendRecvData(
     const OpParam& param, const std::vector<u32>& commRanks, const TemplateDataParams& tempAlgParams,
     const TemplateResource& templateResource)
 {
+    (void)param;
     // DEVICE 对端从 1 号 thread 开始分配，额外的 RoCE 流在末尾。
     u32 threadIdx = 1;
     std::vector<RocePeer> rocePeers;
@@ -390,11 +392,10 @@ HcclResult InsTempDpuAlltoAllMeshNda::SendRecvData(
         return (myRank_ ^ left.channel->remoteRank) < (myRank_ ^ right.channel->remoteRank);
     });
 
-    CHK_RET(static_cast<HcclResult>(HcommBatchModeEnd(param.algTag)));
-    const HcclResult transferRet = SendRecvNdaMesh(rocePeers, tempAlgParams);
-    const HcclResult restoreRet = static_cast<HcclResult>(HcommBatchModeStart(param.algTag));
-    CHK_RET(transferRet);
-    return restoreRet;
+    // NDA 直接在设备流上收发，不经过共享内存代理。主流顺序和从流前同步保证先预拷贝再发送。
+    // NotifyWait 在设备流上等待，AICPU 可继续编排。跨 rank 的依赖由配对通知保证，无需对齐批次。
+    // 沿用外层 kernel 的批量模式，HCOMM 按流满批下发，kernel 末尾的 HcommBatchModeEnd 提交余量。
+    return SendRecvNdaMesh(rocePeers, tempAlgParams);
 }
 
 HcclResult
