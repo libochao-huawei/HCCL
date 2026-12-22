@@ -199,7 +199,7 @@ run日志和debug日志对应：
      run/device-1/device-2849331_20251024153928174.log:[INFO] HCCP(30877,hccp_service.bin):2025-10-24-15:39:25.142.466 [rs_ssl.c:1529]tid:30877,rs_ssl_init(1529) : TLS SWITCH (0)
      ```
 
-   - 检查`TLS SWITCH`字段（0：关闭，1：开启），确保通信双方TLS配置一致，[参考TLS配置](https://www.hiascend.com/document/detail/zh/canncommercial/latest/API/hcclug/hcclug_000045.html)。
+   - 检查`TLS SWITCH`字段（0：关闭，1：开启），确保通信双方TLS配置一致，[参考TLS配置](./tls_info_config_inconsistent_EI0016.md)。
 
 2. 检查Device网络连通性。
 

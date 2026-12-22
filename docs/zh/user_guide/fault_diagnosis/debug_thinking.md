@@ -34,7 +34,7 @@
 
 ### HCCL相关日志说明
 
-HCCL的日志信息会记录在CANN日志中，CANN的相关日志说明请参考《[日志参考](https://hiascend.com/document/redirect/CannCommunitylogref)》。
+HCCL的日志信息会记录在CANN日志中，CANN的相关日志说明请参考《[日志参考](https://gitcode.com/cann/runtime/blob/master/docs/zh/log_ref/README.md)》。
 
 - 当HCCL报错时会在CANN日志的debug目录下打印关键的故障信息；同时在使用部分训练框架的业务场景下，HCCL也会在业务的日志中打印关键的报错信息；
 - HCCL在CANN日志的run目录下会默认记录一些关键运行日志，如通信域的初始化与析构（默认打印）、通信算子的下发（需开启HCCL_ENTRY_LOG_ENABLE环境变量）等，关键日志示例如下：
