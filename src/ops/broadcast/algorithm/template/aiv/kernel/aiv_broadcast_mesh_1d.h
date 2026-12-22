@@ -12,6 +12,18 @@
 
 using namespace AscendC;
 
+// Broadcast 控核算法切换门限按卡数分档：32卡及以上32MB，16卡及以上4MB，其余2MB
+__aicore__ inline uint64_t GetBrDataLimit(uint32_t rankSize)
+{
+    if (rankSize >= 32U) {
+        return 32ULL * 1024ULL * 1024ULL;
+    }
+    if (rankSize >= 16U) {
+        return 4ULL * 1024ULL * 1024ULL;
+    }
+    return 2ULL * 1024ULL * 1024ULL;
+}
+
 class AivBroadcastMesh1D : public AivCommBase {
 public:
     __aicore__ inline AivBroadcastMesh1D() {}
@@ -264,10 +276,11 @@ __aicore__ inline void AivBroadcastV2Mesh1D(KERNEL_ARGS_DEF)
     if (op.IsFirstOP(sliceId)) {
         op.BarrierForFirstOP();
     }
-    // 基于实测结果，小于等于512K且小于等于16P，走控核算法性能更优，与host侧计算核数的逻辑保持一致
-    if (numBlocks < rankSize || (len * sizeof(T) <= DATA_LIMIT && rankSize <= BR_CTRL_CORE_LIMIT_RANK_SIZE)) {
+    // 基于实测结果，数据量不超过按卡数分档的门限且小于等于16P，走控核算法性能更优，与host侧计算核数的逻辑保持一致
+    const uint64_t dataLimit = GetBrDataLimit(rankSize);
+    if (numBlocks < rankSize || (len * sizeof(T) <= dataLimit && rankSize <= BR_CTRL_CORE_LIMIT_RANK_SIZE)) {
         op.ProcessCtrlCore<T>(len, sliceId);
-    } else if (len * sizeof(T) >= DATA_LIMIT && rankSize > 8) {
+    } else if (len * sizeof(T) >= dataLimit && rankSize > 8) {
         op.ProcessBigData<T>(len, sliceId);
     } else {
         op.Process<T>(len, sliceId, inputSliceStride);

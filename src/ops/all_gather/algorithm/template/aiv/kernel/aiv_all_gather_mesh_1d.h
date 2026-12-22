@@ -13,7 +13,7 @@
 using namespace AscendC;
 
 // 对称内存路径的 UB 缓冲：inOutQue 共 194560B。
-// 小档每核片长最多 512KB，块少笔长可摊薄固定开销（4 × 48640B）；
+// 小档每核片长最多 1MB，块少笔长可摊薄固定开销（4 × 48640B）；
 // 大档需要多笔 DMA 在飞填满 MTE 队列（8 × 24320B）。
 constexpr uint32_t AG_SYM_SMALL_BUF_NUM = 4;
 constexpr uint32_t AG_SYM_SMALL_TILE_BYTES = 48640U;
@@ -24,6 +24,7 @@ constexpr uint32_t AG_SYM_GROUP_SIZE = 4U;
 // 启用分层直读的最小 rankSize，且要求是 4 的倍数（组间只有 UB_SW4 一条瓶颈链路）
 constexpr uint32_t AG_SYM_HIER_RANK_SIZE = 16U;
 constexpr uint32_t AG_SYM_CORE_CAP = 16U;
+constexpr uint64_t AG_DATA_LIMIT = 1024 * 1024; // AllGather 大小数据分档门限，其他算子仍用 DATA_LIMIT
 
 template <typename T>
 class AivAllGatherMesh1D : public AivCommBase {
@@ -160,7 +161,7 @@ public:
         if (count == 0) {
             return;
         }
-        if (count * sizeof(T) > DATA_LIMIT) {
+        if (count * sizeof(T) > AG_DATA_LIMIT) {
             PullFlat(count, stride);
         } else {
             PullSlicesByCore(count, stride);
@@ -170,7 +171,7 @@ public:
     // 大档直读无跨 rank flag，读对端 input 前须确认对端已进本轮 kernel（小档已有 ready/consumed 握手）。
     __aicore__ inline bool NeedSymEntrySync(uint64_t count) const
     {
-        return (symInEnable_ == 1) && (symOutEnable_ == 1) && (count * sizeof(T) > DATA_LIMIT);
+        return (symInEnable_ == 1) && (symOutEnable_ == 1) && (count * sizeof(T) > AG_DATA_LIMIT);
     }
 
     // 小档：按 rank 分片搬，每核负责一段 rank（分段方式与 BarrierAll 的 rank 分段一致）：
@@ -411,7 +412,7 @@ public:
         uint32_t rankMultiple = 2;
         curTag_ = (static_cast<uint32_t>(tag_) << AIV_TAG_MOVE_RIGHT_BITS) | (sliceId & LOW_16_BITS);
         // 免 staging、免 flag 中转；小档不限核数，大档按 SymCoreCount 受 AG_SYM_CORE_CAP 约束。
-        const bool smallData = (count * sizeof(T) <= DATA_LIMIT);
+        const bool smallData = (count * sizeof(T) <= AG_DATA_LIMIT);
         if (symInEnable_ == 1 && symOutEnable_ == 1) {
             // rankSize >= 16 且为组大小整数倍、一槽一核（核数 >= rankSize）才分层，否则退扁平直读
             const uint32_t groupNum = static_cast<uint32_t>(rankSize_) / AG_SYM_GROUP_SIZE;
@@ -429,7 +430,7 @@ public:
             }
             return;
         }
-        if (count * sizeof(T) >= DATA_LIMIT && numBlocks_ >= rankMultiple * rankSize_) {
+        if (count * sizeof(T) >= AG_DATA_LIMIT && numBlocks_ >= rankMultiple * rankSize_) {
             // 核数大于等于2倍ranksize
             curStageCoreNum = numBlocks_ / rankSize_ * rankSize_; // 总的核数
             coreNumStage1 = rankSize_;
@@ -509,7 +510,7 @@ __aicore__ inline void AivAllGatherV2Mesh1D(KERNEL_ARGS_DEF)
 {
     AivAllGatherMesh1D<T> op;
     bool pingpong = false;
-    if (len * sizeof(T) <= DATA_LIMIT && rankSize * len * sizeof(T) <= PINGPONG_TOTAL_DATA_LIMIT) {
+    if (len * sizeof(T) <= AG_DATA_LIMIT && rankSize * len * sizeof(T) <= PINGPONG_TOTAL_DATA_LIMIT) {
         pingpong = true;
     }
     op.Init(KERNEL_CLASS_INIT, true, pingpong);
