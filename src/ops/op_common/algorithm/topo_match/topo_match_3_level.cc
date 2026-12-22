@@ -181,7 +181,7 @@ HcclResult TopoMatch3Level::MatchTopo(
         uint32_t layer1Size = topoInfo->netLayerDetails.localNetInsSizeOfLayer[1];
         uint32_t layer2Size = topoInfo->netLayerDetails.localNetInsSizeOfLayer[2];
         if (layer1Size == 0 || layer2Size == 0 || (layer2Size < layer1Size)) {
-            HCCL_ERROR("super Pod Num is 0 layer1Size %u layer2Size %u.", layer1Size, layer2Size);
+            HCCL_ERROR("invalid layer size: layer1Size %u layer2Size %u.", layer1Size, layer2Size);
             return HcclResult::HCCL_E_NOT_SUPPORT;
         }
         uint32_t baseModSizeL2 = layer1Size;

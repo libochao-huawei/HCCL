@@ -169,6 +169,10 @@ HcclResult InsTempRecvHostNicDpu::RunDpuTransfer(
             // 等待数据接收完成
             offset += sizePerRound;
             sizePerRound = (sizeResidue > cclOutputSize) ? cclOutputSize : sizeResidue;
+            CHK_PRT_RET(
+                sizePerRound == 0,
+                HCCL_ERROR("[InsTempRecvHostNicDpu] sizePerRound is 0, cclBuffSize[%llu].", cclOutputSize),
+                HCCL_E_INTERNAL);
             HCCL_DEBUG("rx async outputmem's offset[%llu], size[%llu]", offset, sizePerRound);
             CHK_RET(static_cast<HcclResult>(
                 HcommChannelNotifyWaitOnThread(thread, channels.at(rankId)[0].handle, 1, CUSTOM_TIMEOUT)));

@@ -210,6 +210,11 @@ HcclResult InsV2ReduceScatterSequenceExecutor<AlgTopoMatch, InsAlgTemplate0, Ins
     reduceOp_ = param.reduceType;
     algHierarchyInfo_ = resCtx.algHierarchyInfo;
     threads_ = resCtx.threads;
+    CHK_PRT_RET(
+        algHierarchyInfo_.infos.size() < SEQUENCE_EXECUTOR_LEVEL_NUM || algHierarchyInfo_.infos[0].empty()
+            || algHierarchyInfo_.infos[1].empty() || algHierarchyInfo_.infos[0][0].empty()
+            || algHierarchyInfo_.infos[1][0].empty(),
+        HCCL_ERROR("[InsV2ReduceScatterSequenceExecutor][%s] invalid algHierarchyInfo infos.", __func__), HCCL_E_PARA);
 
     if (resCtx.topoInfo.level0Topo == Level0Shape::MESH_1D_CLOS && !resCtx.topoInfo.level0PcieMix
         && resCtx.algHierarchyInfo.infos[0].size() > 1) {

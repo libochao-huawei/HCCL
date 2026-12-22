@@ -165,6 +165,9 @@ HcclResult InsTempScatterOmniPipeNHR::FillOneRankDataSplit(
         }
         return HcclResult::HCCL_SUCCESS;
     }
+    CHK_PRT_RET(
+        templateResource.channels.empty() || templateResource.channels.begin()->second.empty(),
+        HCCL_ERROR("[InsTempScatterOmniPipeNHR][FillOneRankDataSplit] channels is empty."), HCCL_E_INTERNAL);
     for (u32 rpt = 0; rpt < repeatNum_; rpt++) {
         u64 sliceStrideIndex = repeatNum_ * originIndex + rpt;
         u64 sliceSize = stepSliceInfo.stepSliceSize[dim0Idx][sliceStrideIndex];

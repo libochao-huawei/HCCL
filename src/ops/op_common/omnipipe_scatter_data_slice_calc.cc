@@ -411,8 +411,11 @@ static void CalcScatterZSameAxisFwdPieces(
         CalcScatterZSameAxisFwdOffset(
             osn, outerStepNum, zSDataSize, xySDataSize, xySOffset, perLoop, root, pieceId, sliceSizeOnePiece,
             inputPieceIdOffset, outputPieceIdOffset);
-        if (inputPieceIdOffset + sliceSizeOnePiece > perLoop[pieceId].offset + perLoop[pieceId].size) {
-            sliceSizeOnePiece = perLoop[pieceId].offset + perLoop[pieceId].size - inputPieceIdOffset;
+        const u64 pieceEnd = perLoop[pieceId].offset + perLoop[pieceId].size;
+        if (inputPieceIdOffset >= pieceEnd) {
+            sliceSizeOnePiece = 0;
+        } else if (inputPieceIdOffset + sliceSizeOnePiece > pieceEnd) {
+            sliceSizeOnePiece = pieceEnd - inputPieceIdOffset;
         }
         pieces.cnt.push_back(sliceSizeOnePiece / topo.dataTypeSize);
         pieces.in.push_back(inputPieceIdOffset);

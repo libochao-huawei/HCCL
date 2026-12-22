@@ -118,7 +118,8 @@ InconsistentCheckParams(HcclComm comm, const OpExchangeInfo& exchangeInfo, const
             continue;
         } else if (rmtDataLen != sizeof(OpExchangeInfo)) {
             HCCL_ERROR(
-                "[InconsistentCheckParams] locDataLen is not equal to rmtDataLen. remoteRank[%u]", channel.remoteRank);
+                "[InconsistentCheckParams] rmtDataLen is not equal to sizeof(OpExchangeInfo). remoteRank[%u]",
+                channel.remoteRank);
             return HCCL_E_PARA;
         }
         CheckFailLogCtx logCtx{localRank, channel.remoteRank, {0}, {0}};

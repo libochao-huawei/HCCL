@@ -251,6 +251,9 @@ HcclResult InsTempScatterNHR::PrepareDataSplitForMultiChannel(
     u32 dataTypeSize = DATATYPE_SIZE_TABLE[dataType_];
     u64 totalDataCount = tempAlgParams.sliceSize / dataTypeSize;
     std::vector<u64> elemCountOut;
+    CHK_PRT_RET(
+        templateResource.channels.empty() || templateResource.channels.begin()->second.empty(),
+        HCCL_ERROR("[InsTempScatterNHR][PrepareDataSplitForMultiChannel] channels is empty."), HCCL_E_INTERNAL);
     CHK_RET(CalcDataSplitByPortGroup(
         totalDataCount, dataTypeSize, templateResource.channels.begin()->second, elemCountOut, dataSplit_,
         dataOffset_));

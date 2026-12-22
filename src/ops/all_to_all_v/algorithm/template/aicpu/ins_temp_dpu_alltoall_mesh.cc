@@ -260,12 +260,12 @@ HcclResult InsTempDpuAlltoAllMesh::RunAicpuTransfer(
         CHK_PRT_RET(
             it == templateResource.channels.end(),
             HCCL_ERROR(
-                "[InsTempDpuAlltoAllMesh] [RunAicpuTransfer] myRank[%u] key not found in channels map", remoteRank),
+                "[InsTempDpuAlltoAllMesh] [RunAicpuTransfer] remoteRank[%u] key not found in channels map", remoteRank),
             HCCL_E_PARA);
         CHK_PRT_RET(
             templateResource.channels.at(remoteRank).empty(),
             HCCL_ERROR(
-                "[InsTempDpuAlltoAllMesh] [RunAicpuTransfer] ChannelInfo Vector for myRank[%u] key is empty",
+                "[InsTempDpuAlltoAllMesh] [RunAicpuTransfer] ChannelInfo Vector for remoteRank[%u] key is empty",
                 remoteRank),
             HCCL_E_PARA);
         const ChannelInfo& link = templateResource.channels.at(remoteRank)[0];
@@ -468,7 +468,8 @@ HcclResult InsTempDpuAlltoAllMesh::RunDpuTransfer(
         auto it = channels.find(remoteRank);
         CHK_PRT_RET(
             it == channels.end(),
-            HCCL_ERROR("[InsTempDpuAlltoAllMesh] [DPUKernelRun] myRank[%u] key not found in channels map", remoteRank),
+            HCCL_ERROR(
+                "[InsTempDpuAlltoAllMesh] [DPUKernelRun] remoteRank[%u] key not found in channels map", remoteRank),
             HCCL_E_PARA);
         CHK_PRT_RET(
             channels.at(remoteRank).empty(),

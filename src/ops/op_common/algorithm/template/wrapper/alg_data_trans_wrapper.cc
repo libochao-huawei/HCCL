@@ -1049,14 +1049,14 @@ HcclResult PostSyncInterThreads(
     CHK_PRT_RET(
         subThreads.size() == 0 || notifyIdxSubToMain.size() == 0,
         HCCL_ERROR(
-            "[AlgDataTransWrapper] [PreSyncInterThreads] subThreads size: [%zu], notifyIdxSubToMain size [%zu] "
+            "[AlgDataTransWrapper] [PostSyncInterThreads] subThreads size: [%zu], notifyIdxSubToMain size [%zu] "
             "0 is not correct.",
             subThreads.size(), notifyIdxSubToMain.size()),
         HcclResult::HCCL_E_INTERNAL);
     CHK_PRT_RET(
         subThreads.size() != notifyIdxSubToMain.size(),
         HCCL_ERROR(
-            "[AlgDataTransWrapper] [PreSyncInterThreads] subThreads size: [%zu], notifyIdxSubToMain size [%zu] "
+            "[AlgDataTransWrapper] [PostSyncInterThreads] subThreads size: [%zu], notifyIdxSubToMain size [%zu] "
             "is not equal.",
             subThreads.size(), notifyIdxSubToMain.size()),
         HcclResult::HCCL_E_INTERNAL);

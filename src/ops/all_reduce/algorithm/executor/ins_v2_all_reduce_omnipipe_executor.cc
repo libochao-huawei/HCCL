@@ -1042,6 +1042,14 @@ HcclResult InsV2AllReduceOmniPipeExecutor<
             CHK_RET(PostSyncInterThreads(controlThread_, tempMainThreadsLevel01RS_, ntfIdxTempToCtrlLevel01RS_));
         }
 
+        CHK_PRT_RET(
+            OmniPipeSliceInfoRS.dataSliceLevel2.size() == 0,
+            HCCL_ERROR(
+                "[InsV2AllReduceOmniPipeExecutor][OrchestrateLoop] level-2 slice plan is "
+                "empty, rank[%u], loop[%llu].",
+                myRank_, loop),
+            HCCL_E_PARA);
+
         u32 interPodStepNum = OmniPipeSliceInfoRS.dataSliceLevel2.size();
         u32 intraPodStepNum = OmniPipeSliceInfoRS.dataSliceLevel0.size() / OmniPipeSliceInfoRS.dataSliceLevel2.size();
 
@@ -1122,6 +1130,14 @@ HcclResult InsV2AllReduceOmniPipeExecutor<
             DataSlice dst(param.outputPtr, bridgeOff, currDataCount * dataTypeSize_, currDataCount);
             CHK_RET(LocalCopy(controlThread_, src, dst));
         }
+
+        CHK_PRT_RET(
+            OmniPipeSliceInfoAG.dataSliceLevel2.size() == 0,
+            HCCL_ERROR(
+                "[InsV2AllReduceOmniPipeExecutor][OrchestrateLoop] level-2 slice plan is "
+                "empty, rank[%u], loop[%llu].",
+                myRank_, loop),
+            HCCL_E_PARA);
 
         interPodStepNum = OmniPipeSliceInfoAG.dataSliceLevel2.size();
         intraPodStepNum = OmniPipeSliceInfoAG.dataSliceLevel0.size() / OmniPipeSliceInfoAG.dataSliceLevel2.size();

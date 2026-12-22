@@ -35,7 +35,7 @@ HcclResult TopoMatch1D::MatchTopo(
 
     for (const auto& netLayerIdx : topoInfo->netLayerDetails.netLayers) {
         CommTopo topoType;
-        HcclRankGraphGetTopoTypeByLayer(comm, netLayerIdx, &topoType);
+        CHK_RET(HcclRankGraphGetTopoTypeByLayer(comm, netLayerIdx, &topoType));
         CHK_PRT_RET(
             (topoType != COMM_TOPO_CUSTOM && topoType != CommTopo::COMM_TOPO_CLOS),
             HCCL_ERROR(

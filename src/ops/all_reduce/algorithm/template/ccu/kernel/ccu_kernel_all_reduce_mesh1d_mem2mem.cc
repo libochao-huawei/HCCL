@@ -88,14 +88,14 @@ static CcuResult PairwiseLocalReduce(
             len += sliceSize;
         }
 
-        ccu::LocalReduce(inputVec[0], inputVec[srcIdx], len, dataType, opType, ctx.events[0], 1);
-        ccu::EventWait(ctx.events[0], 1);
+        CCU_CHK_RET(ccu::LocalReduce(inputVec[0], inputVec[srcIdx], len, dataType, opType, ctx.events[0], 1));
+        CCU_CHK_RET(ccu::EventWait(ctx.events[0], 1));
 
         remainPieces -= reducePieces;
     }
 
-    ccu::LocalCopy(myOutput, inputVec[0], sliceSize, ctx.events[0], 1);
-    ccu::EventWait(ctx.events[0], 1);
+    CCU_CHK_RET(ccu::LocalCopy(myOutput, inputVec[0], sliceSize, ctx.events[0], 1));
+    CCU_CHK_RET(ccu::EventWait(ctx.events[0], 1));
     return CCU_SUCCESS;
 }
 
@@ -489,7 +489,7 @@ static CcuResult PreSync(AllReduceMeshMem2Mem1DContext& ctx)
 
     uint32_t allBit = (1 << INPUT_XN_ID) | (1 << OUTPUT_XN_ID) | (1 << TOKEN_XN_ID);
     for (uint32_t i = 0; i < arg->channelCount; i++) {
-        ccu::NotifyWait(arg->channels[i], CKE_IDX_0, allBit);
+        CCU_CHK_RET(ccu::NotifyWait(arg->channels[i], CKE_IDX_0, allBit));
     }
     return CCU_SUCCESS;
 }
@@ -499,10 +499,10 @@ static CcuResult PostSync(AllReduceMeshMem2Mem1DContext& ctx)
     const auto* arg = ctx.arg;
 
     for (uint32_t i = 0; i < arg->channelCount; i++) {
-        ccu::NotifyRecord(arg->channels[i], CKE_IDX_0, 1 << POST_SYNC_ID);
+        CCU_CHK_RET(ccu::NotifyRecord(arg->channels[i], CKE_IDX_0, 1 << POST_SYNC_ID));
     }
     for (uint32_t i = 0; i < arg->channelCount; i++) {
-        ccu::NotifyWait(arg->channels[i], CKE_IDX_0, 1 << POST_SYNC_ID);
+        CCU_CHK_RET(ccu::NotifyWait(arg->channels[i], CKE_IDX_0, 1 << POST_SYNC_ID));
     }
     HCCL_INFO("[CcuKernelAllReduceMeshMem2Mem1D] AllReduceMeshMem2Mem1D AllReduce GroupWait end");
     return CCU_SUCCESS;
@@ -524,7 +524,7 @@ static CcuResult BcastLocToRmt(
     for (uint32_t rmtId = 0; rmtId < dstAddr.size(); rmtId++) {
         uint32_t eventIdx = rmtId / BIT_NUM_PER_CKE;
         if (rmtId == arg->rankId) {
-            ccu::EventRecord(ctx.events[eventIdx], 1 << (rmtId % BIT_NUM_PER_CKE));
+            CCU_CHK_RET(ccu::EventRecord(ctx.events[eventIdx], 1 << (rmtId % BIT_NUM_PER_CKE)));
             continue;
         }
         ctx.remoteDstMem.addr = dstAddr[rmtId];
@@ -542,7 +542,7 @@ static CcuResult BcastLocToRmt(
         if (arg->rankSize % BIT_NUM_PER_CKE != 0 && eventIdx == (eventNum - 1)) {
             sigNum = arg->rankSize % BIT_NUM_PER_CKE;
         }
-        ccu::EventWait(ctx.events[eventIdx], (1 << sigNum) - 1);
+        CCU_CHK_RET(ccu::EventWait(ctx.events[eventIdx], (1 << sigNum) - 1));
     }
     return CCU_SUCCESS;
 }
@@ -593,14 +593,14 @@ static CcuResult ReduceRmtToLoc(
         uint32_t eventIdx = rankIdx / BIT_NUM_PER_CKE;
         if (rankIdx == arg->rankId) {
             if (arg->rankSize <= GROUP_REDUCE_MAX_PIECE_CNT) {
-                ccu::EventRecord(ctx.events[eventIdx], 1 << (rankIdx % BIT_NUM_PER_CKE));
+                CCU_CHK_RET(ccu::EventRecord(ctx.events[eventIdx], 1 << (rankIdx % BIT_NUM_PER_CKE)));
             } else {
                 ccu::LocalAddr src;
                 src.addr = ctx.reduceScatterSrc[rankIdx].addr;
                 src.token = ctx.reduceScatterSrc[rankIdx].token;
-                ccu::LocalCopy(
+                CCU_CHK_RET(ccu::LocalCopy(
                     ctx.reduceScatterDst[rankIdx], src, ctx.sliceSize, ctx.events[eventIdx],
-                    1 << (rankIdx % BIT_NUM_PER_CKE));
+                    1 << (rankIdx % BIT_NUM_PER_CKE)));
             }
         } else {
             ccu::Read(
@@ -615,7 +615,7 @@ static CcuResult ReduceRmtToLoc(
         if (arg->rankSize % BIT_NUM_PER_CKE != 0 && i == (eventNum - 1)) {
             sigNum = arg->rankSize % BIT_NUM_PER_CKE;
         }
-        ccu::EventWait(ctx.events[i], (1 << sigNum) - 1);
+        CCU_CHK_RET(ccu::EventWait(ctx.events[i], (1 << sigNum) - 1));
     }
     CCU_CHK_RET(DoLocalReduce(ctx));
     return CCU_SUCCESS;

@@ -125,7 +125,7 @@ void CostModelManager::InitBandwidth()
     ccuCircleLocalCopyBw_ = 47.6f * 1024 * 1024 * 1024;
     ccuCircleLocalReduceBw_ = 47.6f * 1024 * 1024 * 1024;
     HCCL_INFO(
-        "[CostModelManager] localCopyBw=%f localReduceBw=%f crossChipBw=%f crossChipReduceBw=%f roceBw=%f"
+        "[CostModelManager] localCopyBw=%f localReduceBw=%f crossChipBw=%f crossChipReduceBw=%f roceBw=%f "
         "ccuLocalCopyBw=%f ccuLocalReduceBw=%f ccuCircleLocalCopyBw=%f ccuCircleLocalReduceBw=%f.",
         localCopyBw_, localReduceBw_, crossChipBw_, crossChipReduceBw_, roceBw_, ccuLocalCopyBw_, ccuLocalReduceBw_,
         ccuCircleLocalCopyBw_, ccuCircleLocalReduceBw_);

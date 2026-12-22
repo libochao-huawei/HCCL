@@ -64,7 +64,7 @@ HcclResult TopoMatchMultilevel::TopoForLayer0(
         layer0Size = 1;
     } else if (topoInstNum >= NET_INST_NUM_2) {
         // mesh2d
-        HCCL_INFO("[CollAlgFactory] [TopoMatchMultilevel] layer0 topoInstNum [%d], Mesh 1D.", topoInstNum);
+        HCCL_INFO("[CollAlgFactory] [TopoMatchMultilevel] layer0 topoInstNum [%d], Mesh 2D.", topoInstNum);
         std::vector<uint32_t> ranks_x;
         std::vector<uint32_t> ranks_y;
 
@@ -373,6 +373,9 @@ HcclResult TopoMatchMultilevel::MatchTopo(
 
     // 5. 计算layer2的topo (3层拓扑场景)
     if (topoInfo->topoLevelNums >= COMM_LAYER_SIZE_3 && !needDowngrade) {
+        CHK_PRT_RET(
+            topoInfo->netLayerDetails.netLayerNum == 0,
+            HCCL_ERROR("[TopoMatchMultilevel][MatchTopo] netLayerNum is 0."), HCCL_E_PARA);
         uint32_t layer1Size = algHierarchyInfo.infos[1][0].size();
         uint32_t netLayer2 = topoInfo->netLayerDetails.netLayers[topoInfo->netLayerDetails.netLayerNum - 1];
         CHK_RET(TopoForLayer2(comm, netLayer2, layer0Size, layer1Size, myRank, algHierarchyInfo));
