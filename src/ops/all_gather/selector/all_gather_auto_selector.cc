@@ -553,6 +553,13 @@ SelectorStatus AllGatherAutoSelector::SelectNdaAlgo(
         __func__, topoInfo->topoLevelNums, topoInfo->netLayerDetails.localNetInsSizeOfLayer[0],
         static_cast<u32>(topoInfo->level0Topo), topoInfo->level0PcieMix, dataSize, AG_NDA_PIPELINE_MIN_DATA_SIZE);
     if (topoInfo->topoLevelNums > 1) {
+        // UBX机型，跨机非对称走sequence nda
+        if (IsUbxAsymmetricTopology(topoInfo)) {
+            selectAlgName = "DpuAllGatherSequenceNHRNHRNDA";
+            HCCL_INFO(
+                "[AllGatherAutoSelector][%s] Algo match [%s], branch[ubx-asymmetric]", __func__, selectAlgName.c_str());
+            return SelectorStatus::MATCH;
+        }
         if ((topoInfo->netLayerDetails.localNetInsSizeOfLayer[0] == 1)
             || (topoInfo->level0Topo == Level0Shape::MESH_1D)) {
             selectAlgName = "DpuAllGatherSequenceMeshNHRNDA";

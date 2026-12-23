@@ -302,6 +302,14 @@ SelectorStatus ScatterAutoSelector::SelectNdaAlgo(
     if (topoInfo->topoLevelNums <= 1 || topoInfo->netLayerDetails.localNetInsSizeOfLayer.empty()) {
         return SelectorStatus::NOT_MATCH;
     }
+    if (topoInfo->topoLevelNums > 1) {
+        // UBX机型，跨机非对称走sequence nda
+        if (IsUbxAsymmetricTopology(topoInfo)) {
+            selectAlgName = "DpuScatterSequenceMeshNHRNDA";
+            HCCL_INFO("[ScatterAutoSelector] Using algo DpuScatterSequenceMeshNHRNDA, branch[ubx-asymmetric]");
+            return SelectorStatus::MATCH;
+        }
+    }
     if (topoInfo->netLayerDetails.localNetInsSizeOfLayer[0] == 1 || topoInfo->level0Topo == Level0Shape::MESH_1D
         || topoInfo->level0Topo == Level0Shape::CLOS) {
         selectAlgName = "DpuScatterSequenceMeshNHRNDA";

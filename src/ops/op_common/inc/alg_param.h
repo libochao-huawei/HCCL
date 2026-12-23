@@ -499,6 +499,13 @@ inline bool IsGraphModeRemoteMemAccessEnabled(const TopoInfoWithNetLayerDetails&
     return opMode == OpMode::OFFLOAD && !topoInfo.hostDpuOnly;
 }
 
+// UBX机型跨层非对称：两层以上且任意一层非对称。
+// 单层场景level1Symmetric无意义（恒false），必须先以topoLevelNums排除，防止误判为非对称
+inline bool IsUbxAsymmetricTopology(const TopoInfoWithNetLayerDetails* topoInfo)
+{
+    return topoInfo->topoLevelNums > 1 && topoInfo->isUBX && (!topoInfo->level0Symmetric || !topoInfo->level1Symmetric);
+}
+
 struct CcuKernelArgBase {
     ChannelHandle channels[CCU_MAX_RANK_SIZE];
     uint32_t channelCount;

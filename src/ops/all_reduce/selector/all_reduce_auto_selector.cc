@@ -794,6 +794,12 @@ SelectorStatus AllReduceAutoSelector::SelectNdaAlgo(
         topoInfo->topoLevelNums, topoInfo->deviceNumPerModule, static_cast<u32>(topoInfo->level0Topo),
         topoInfo->level0PcieMix, dataSize, topoInfo->userRankSize, scaledDataSize, AR_NDA_PIPELINE_MIN_DATA_SIZE);
     if (topoInfo->topoLevelNums > 1) {
+        // UBX机型，跨机非对称走sequence nda
+        if (IsUbxAsymmetricTopology(topoInfo)) {
+            selectAlgName = "DpuAllReduceSequenceMeshNHRNDA";
+            HCCL_INFO("[AllReduceAutoSelector] Using algo DpuAllReduceSequenceMeshNHRNDA, branch[ubx-asymmetric]");
+            return SelectorStatus::MATCH;
+        }
         if ((topoInfo->deviceNumPerModule == 1) || (topoInfo->level0Topo == Level0Shape::MESH_1D)) {
             selectAlgName = "DpuAllReduceSequenceMeshNHRNDA";
             HCCL_INFO("[AllReduceAutoSelector] Using algo DpuAllReduceSequenceMeshNHRNDA, branch[1dev-or-mesh1d]");
