@@ -984,7 +984,6 @@ HcclResult InsV2AllReduceOmniPipeExecutor<
     OmniPipeSliceParam sliceParam;
     CHK_RET(InitOmniPipeSliceParam(sliceParam, param, resCtx, endpointAttrBwNew, tempMap, maxCountPerLoop));
 
-    u64 processedDataCount{0};
     OmniPipeSliceInfo OmniPipeSliceInfoRS;
     OmniPipeSliceInfo OmniPipeSliceInfoAG;
 
@@ -1003,7 +1002,7 @@ HcclResult InsV2AllReduceOmniPipeExecutor<
                 loop, multiLoopAllRankSplitData.size()),
             HCCL_E_PARA);
 
-        // 各 rank 的单轮数据量可能不同；对称窗口必须使用所有 rank 一致的逻辑 loop 起点。
+        // 尾分片可能提前耗尽，所有 rank 仍须按相同的轮内起点访问其他分片。
         const u64 loopOffsetCount = loop * maxCountPerLoop;
 
         // 4.1首轮计算, 或者与上轮不同loop重新计算OmniPipeSliceInfoRS、OmniPipeSliceInfoAG
@@ -1026,8 +1025,7 @@ HcclResult InsV2AllReduceOmniPipeExecutor<
         // 4.2 普通路径在每个 loop 前把各 rank 的 user input 分片压紧到 ccl scratch；
         // 对称路径的 RS 模板直接读取 user input，因此跳过本地拷贝。
         tempParamLocalcopy.buffInfo.inBuffType = BufferType::INPUT;
-        tempParamLocalcopy.buffInfo.inBuffBaseOff
-            = processedDataCount * dataTypeSize_; // 每轮loop对应每个rank的搬运起始地址
+        tempParamLocalcopy.buffInfo.inBuffBaseOff = loopOffsetCount * dataTypeSize_;
         tempParamLocalcopy.buffInfo.outBuffBaseOff = 0;
         tempParamLocalcopy.repeatNum = rankSize_;
 
@@ -1207,7 +1205,7 @@ HcclResult InsV2AllReduceOmniPipeExecutor<
         // 5.2 普通路径将当前 loop 的完整结果从 ccl scratch 回拷到 user output。
         tempParamLocalcopy.buffInfo.inBuffType = BufferType::HCCL_BUFFER;
         tempParamLocalcopy.buffInfo.inBuffBaseOff = 0;
-        tempParamLocalcopy.buffInfo.outBuffBaseOff = processedDataCount * dataTypeSize_;
+        tempParamLocalcopy.buffInfo.outBuffBaseOff = loopOffsetCount * dataTypeSize_;
         tempParamLocalcopy.repeatNum = rankSize_;
 
         if (!tempMainThreadsLevel01AG_.empty()) {
@@ -1220,8 +1218,6 @@ HcclResult InsV2AllReduceOmniPipeExecutor<
         if (!tempMainThreadsLevel01AG_.empty()) {
             CHK_RET(PostSyncInterThreads(controlThread_, tempMainThreadsLevel01AG_, ntfIdxTempToCtrlLevel01AG_));
         }
-
-        processedDataCount += currDataCount;
     }
     HCCL_INFO("[InsV2AllReduceOmniPipeExecutor][OrchestrateLoop] finish RS-to-AG pipeline loops, rank[%u].", myRank_);
     return HCCL_SUCCESS;
