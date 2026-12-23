@@ -410,3 +410,5 @@ foreach(target ${AIV_TARGETS})
         add_dependencies(aiv_all_targets ${target})
     endif()
 endforeach()
+
+include(mc2_legacy/legacy.cmake)

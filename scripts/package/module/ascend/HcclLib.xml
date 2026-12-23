@@ -42,6 +42,7 @@
         <!-- hccl -->
         <file value="libhccl.so" file_type="shared"/>
         <file value="libhccl_compat.so" file_type="shared"/>
+        <file value="libhccl_mc2_compat.so" file_type="shared" optional="true"/>
         <file value="hccl_aiv_reduce_scatter_op_910_95.o" optional="true"/>
         <file value="hccl_aiv_all_gather_op_910_95.o" optional="true"/>
         <file value="hccl_aiv_scatter_op_910_95.o" optional="true"/>
@@ -150,6 +151,7 @@
     </file_info>
     <file_info value="json" copy_type="delivery" src_path="build" dst_path="opp/built-in/op_impl/aicpu/config" install_path="opp/built-in/op_impl/aicpu/config" install_type="all" install_mod="440">
         <file value="libhccl_aicpu_kernel.json"/>
+        <file value="libscatter_aicpu_kernel.json"/>
     </file_info>
     <file_info value="lib64" copy_type="delivery" dst_path="opp/built-in/op_graph/lib/linux/$(ARCH)" install_path="opp/built-in/op_graph/lib/linux/$(ARCH)" install_type="all" install_mod="550">
         <file value="libopgraph_hccl.so" file_type="shared"/>

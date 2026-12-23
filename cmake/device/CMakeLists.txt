@@ -55,10 +55,13 @@ if(ENABLE_EXPERIMENTAL)
     add_subdirectory(${HCCL_DIR}/experimental/ops experimental/ops)
 endif()
 
+if(TARGET scatter_aicpu_kernel)
+    set(MC2_LEGACY_DEVICE_TARGET scatter_aicpu_kernel)
+endif()
 cann_pack_targets_and_files(
     OUTPUT_TARGET "generate_device_aicpu_package"
     OUTPUT "aicpu_hccl.tar.gz"
-    TARGETS hccl_aicpu_kernel hccl_kernel_compat
+    TARGETS hccl_aicpu_kernel hccl_kernel_compat ${MC2_LEGACY_DEVICE_TARGET}
     MANIFEST "bin_hash.cfg"
     TAR_ROOT_DIR "aicpu_kernels_device"
 )

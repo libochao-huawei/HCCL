@@ -26,10 +26,21 @@ add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/libhccl_aicpu_kernel.json
             ${HCCL_CMAKE_DIR}/scripts/parser_ini.py
             ${CMAKE_CURRENT_SOURCE_DIR}/ops/scatter/hccl_aicpu_kernel.ini
             ${CMAKE_CURRENT_BINARY_DIR}/libhccl_aicpu_kernel.json
+    DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/ops/scatter/hccl_aicpu_kernel.ini
+            ${HCCL_CMAKE_DIR}/scripts/parser_ini.py
     WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
 )
-add_custom_target(aicpu_kernel_json DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/libhccl_aicpu_kernel.json)
+# Older HCOMM opens this filename during communicator initialization.
+# Both manifests must launch the native HCCL kernel, including for non-MC2 calls.
+add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/libscatter_aicpu_kernel.json
+    COMMAND ${CMAKE_COMMAND} -E copy ${CMAKE_CURRENT_BINARY_DIR}/libhccl_aicpu_kernel.json
+            ${CMAKE_CURRENT_BINARY_DIR}/libscatter_aicpu_kernel.json
+    DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/libhccl_aicpu_kernel.json
+    VERBATIM
+)
+add_custom_target(aicpu_kernel_json DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/libscatter_aicpu_kernel.json)
 install(FILES ${CMAKE_CURRENT_BINARY_DIR}/libhccl_aicpu_kernel.json
+              ${CMAKE_CURRENT_BINARY_DIR}/libscatter_aicpu_kernel.json
     DESTINATION ${INSTALL_AICPU_KERNEL_JSON_DIR}/config
     ${INSTALL_OPTIONAL}
     COMPONENT hccl
@@ -125,9 +136,9 @@ if(NOT STATIC_MODE)
         $<$<CONFIG:Release>:-s>
     )
 
-    set(HCCL_EXPORT_MAP
-        "${CMAKE_CURRENT_LIST_DIR}/hccl.map"
-    )
+    set(HCCL_EXPORT_MAP "${CMAKE_CURRENT_BINARY_DIR}/hccl.map")
+    # The bridge owns the legacy dlsym entries only when it is built.
+    file(GENERATE OUTPUT "${HCCL_EXPORT_MAP}" INPUT "${CMAKE_CURRENT_LIST_DIR}/hccl.map")
 
     target_link_options(hccl PRIVATE
         "-Wl,--version-script=${HCCL_EXPORT_MAP}"

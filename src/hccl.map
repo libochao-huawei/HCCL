@@ -123,6 +123,7 @@
          * - ops/op_common/algorithm/executor/registry/coll_alg_v2_exec_registry.cc
          * - ops/op_common/op_common.cc
          */
+        $<$<TARGET_EXISTS:hccl_mc2_compat>:/*>
         extern "C++" {
             "ops_hccl::ExecuteSelector::ExecuteSelector()";
             "ops_hccl::ExecuteSelector::Run(ops_hccl::OpParam&, ops_hccl::TopoInfoWithNetLayerDetails*, std::string&) const";
@@ -132,6 +133,7 @@
 
             "ops_hccl::HcclGetAlgRes(void*, ops_hccl::OpParam&, std::unique_ptr<ops_hccl::InsCollAlgBase, std::default_delete<ops_hccl::InsCollAlgBase> >&, ops_hccl::TopoInfoWithNetLayerDetails*, std::unique_ptr<ops_hccl::AlgResourceCtxSerializable, std::default_delete<ops_hccl::AlgResourceCtxSerializable> >&, void**, bool&, ops_hccl::ResPackGraphMode const&)";
         };
+        $<$<TARGET_EXISTS:hccl_mc2_compat>:*/>
 
     local:
         *;
