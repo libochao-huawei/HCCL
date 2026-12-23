@@ -173,13 +173,15 @@ HcclResult InsTempReduceScatterNHR::KernelRun(
     }
     tempAlgParams_ = tempAlgParams;
     channels_ = templateResource.channels;
-    // 单 rank 没通道就跳过；多 rank 没通道说明建链异常，直接报错。
-    if (channels_.empty()) {
-        CHK_PRT_RET(
-            templateRankSize_ > 1, HCCL_ERROR("[InsTempReduceScatterNHR] channels is empty for multi-rank level0."),
-            HCCL_E_INTERNAL);
-        HCCL_INFO("[InsTempReduceScatterNHR] channels is empty (single-rank level0), skip L0 NHR.");
-        return HCCL_SUCCESS;
+    // 单 rank 空通道直通；多 rank 空通道报错。
+    const bool singleRank = channels_.empty();
+    CHK_PRT_RET(
+        singleRank && templateRankSize_ > 1,
+        HCCL_ERROR("[InsTempReduceScatterNHR] channels is empty for multi-rank level0."), HCCL_E_INTERNAL);
+    if (singleRank) {
+        // 单 rank 直通执行 LocalDataCopy/PostLocalCopy，不进入 NHR 步骤循环。
+        HCCL_INFO("[InsTempReduceScatterNHR] channels is empty (single-rank level0), run straight-through "
+                  "LocalDataCopy/PostLocalCopy.");
     }
     dataType_ = param.DataDes.dataType;
     dataTypeSize_ = DATATYPE_SIZE_TABLE[dataType_];
@@ -206,8 +208,15 @@ HcclResult InsTempReduceScatterNHR::KernelRun(
     std::vector<u64> elemOffset;
     // sliceSize 表示单个 rank 输出片的字节数；这里只调整片内通道分界，不改变 rank 对应的数据范围。
     u64 totalDataCount = tempAlgParams.sliceSize / dataTypeSize_;
-    CHK_RET(CalcDataSplitByPortGroup(
-        totalDataCount, dataTypeSize_, channels_.begin()->second, elemCountOut, sizeOut, elemOffset));
+    if (singleRank) {
+        // 单 rank 无通道可分片，正片按整片直通。
+        elemCountOut = {totalDataCount};
+        sizeOut = {tempAlgParams.sliceSize};
+        elemOffset = {0};
+    } else {
+        CHK_RET(CalcDataSplitByPortGroup(
+            totalDataCount, dataTypeSize_, channels_.begin()->second, elemCountOut, sizeOut, elemOffset));
+    }
     const bool alignChannelSlices = param.engine == CommEngine::COMM_ENGINE_AICPU_TS && param.opMode == OpMode::OPBASE
                                     && param.opExecuteConfig == OpExecuteConfig::AICPU_TS
                                     && std::strcmp(param.algName, "AicpuReduceScatterConcurMeshNHR") == 0 && !isDmaRead_
@@ -224,9 +233,16 @@ HcclResult InsTempReduceScatterNHR::KernelRun(
         std::vector<u64> sizeOutTail;
         std::vector<u64> elemOffsetTail;
         u64 totalDataCountTail = tempAlgParams.tailSize / dataTypeSize_;
-        CHK_RET(CalcDataSplitByPortGroup(
-            totalDataCountTail, dataTypeSize_, channels_.begin()->second, elemCountOutTail, sizeOutTail,
-            elemOffsetTail));
+        if (singleRank) {
+            // 单 rank 尾片同样按整片构造。
+            elemCountOutTail = {totalDataCountTail};
+            sizeOutTail = {tempAlgParams.tailSize};
+            elemOffsetTail = {0};
+        } else {
+            CHK_RET(CalcDataSplitByPortGroup(
+                totalDataCountTail, dataTypeSize_, channels_.begin()->second, elemCountOutTail, sizeOutTail,
+                elemOffsetTail));
+        }
         if (alignChannelSlices) {
             CHK_RET(AlignConcurrentChannelSlices(dataTypeSize_, elemCountOutTail, sizeOutTail, elemOffsetTail));
         }

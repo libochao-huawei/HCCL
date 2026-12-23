@@ -727,7 +727,8 @@ SelectorStatus AllReduceAutoSelector::SelectNdrAlgo(
         "[AllReduceAutoSelector] hccl algo op config: config opType:%d, level0:%u, level1:%u, level2:%u, level3:%u",
         opParam.opType, algos[0], algos[1], algos[2], algos[3]);
     if (topoInfo->topoLevelNums > 1) {
-        if ((topoInfo->deviceNumPerModule == 1) || (topoInfo->level0Topo == Level0Shape::MESH_1D)) {
+        if ((topoInfo->deviceNumPerModule == 1) || HasLevel0InstSizeOne(topoInfo)
+            || (topoInfo->level0Topo == Level0Shape::MESH_1D)) {
             return SelectDpuAllReduceSequenceAlgo(opParam, topoInfo, selectAlgName, false);
         } else if (topoInfo->level0Topo == Level0Shape::MESH_1D_CLOS) {
             if (!topoInfo->level0PcieMix && !IsDataTypeOrReduceTypeSpecial(opParam)) {
@@ -789,10 +790,12 @@ SelectorStatus AllReduceAutoSelector::SelectNdaAlgo(
     }
 
     HCCL_INFO(
-        "[AllReduceAutoSelector] SelectNdaAlgo topoLevelNums[%u], deviceNumPerModule[%u], level0Topo[%u], "
-        "level0PcieMix[%d], dataSize[%llu], userRankSize[%u], scaledDataSize[%llu], pipelineMinDataSize[%llu]",
-        topoInfo->topoLevelNums, topoInfo->deviceNumPerModule, static_cast<u32>(topoInfo->level0Topo),
-        topoInfo->level0PcieMix, dataSize, topoInfo->userRankSize, scaledDataSize, AR_NDA_PIPELINE_MIN_DATA_SIZE);
+        "[AllReduceAutoSelector] SelectNdaAlgo topoLevelNums[%u], instSizeOne[%d], deviceNumPerModule[%u], "
+        "level0Topo[%u], level0PcieMix[%d], dataSize[%llu], userRankSize[%u], scaledDataSize[%llu], "
+        "pipelineMinDataSize[%llu]",
+        topoInfo->topoLevelNums, static_cast<int>(HasLevel0InstSizeOne(topoInfo)), topoInfo->deviceNumPerModule,
+        static_cast<u32>(topoInfo->level0Topo), topoInfo->level0PcieMix, dataSize, topoInfo->userRankSize,
+        scaledDataSize, AR_NDA_PIPELINE_MIN_DATA_SIZE);
     if (topoInfo->topoLevelNums > 1) {
         // UBX机型，跨机非对称走sequence nda
         if (IsUbxAsymmetricTopology(topoInfo)) {
@@ -800,9 +803,11 @@ SelectorStatus AllReduceAutoSelector::SelectNdaAlgo(
             HCCL_INFO("[AllReduceAutoSelector] Using algo DpuAllReduceSequenceMeshNHRNDA, branch[ubx-asymmetric]");
             return SelectorStatus::MATCH;
         }
-        if ((topoInfo->deviceNumPerModule == 1) || (topoInfo->level0Topo == Level0Shape::MESH_1D)) {
+        if ((topoInfo->deviceNumPerModule == 1) || HasLevel0InstSizeOne(topoInfo)
+            || (topoInfo->level0Topo == Level0Shape::MESH_1D)) {
             selectAlgName = "DpuAllReduceSequenceMeshNHRNDA";
-            HCCL_INFO("[AllReduceAutoSelector] Using algo DpuAllReduceSequenceMeshNHRNDA, branch[1dev-or-mesh1d]");
+            HCCL_INFO("[AllReduceAutoSelector] Using algo DpuAllReduceSequenceMeshNHRNDA, "
+                      "branch[1dev-or-singleInst-or-mesh1d]");
             return SelectorStatus::MATCH;
         } else if (topoInfo->level0Topo == Level0Shape::MESH_1D_CLOS) {
             if (!topoInfo->level0PcieMix && scaledDataSize > AR_NDA_PIPELINE_MIN_DATA_SIZE

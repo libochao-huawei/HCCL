@@ -128,6 +128,19 @@ public:
         // CLOS 实例列表缺失或为空时均不可判定单 die，保守回退 NHR
         return closItr != rankNumMap.end() && closItr->second.size() == 1;
     }
+    // 存在 1 卡 level0 实例时各 rank 统一选路。
+    static bool HasLevel0InstSizeOne(const TopoInfoWithNetLayerDetails* topoInfo)
+    {
+        if (topoInfo == nullptr || topoInfo->netLayerDetails.instSizeListOfLayer.empty()) {
+            return false;
+        }
+        for (u32 instSize : topoInfo->netLayerDetails.instSizeListOfLayer[0]) {
+            if (instSize == 1) {
+                return true;
+            }
+        }
+        return false;
+    }
 
     // 与 GetProtocolByEngine 的 CCU 协议支持范围一致，低版本不编译 UB_CTP 链路检查。
 #if CANN_VERSION_NUM < CANN_VERSION(9, 1, 0)

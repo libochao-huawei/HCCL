@@ -506,8 +506,7 @@ SelectorStatus AllGatherAutoSelector::SelectNdrAlgo(
     (void)configAlgMap;
     HCCL_DEBUG("[AllGatherAutoSelector][%s] start, topoInfo topoLevelNums[%u]", __func__, topoInfo->topoLevelNums);
     if (topoInfo->topoLevelNums > 1) {
-        if ((topoInfo->netLayerDetails.localNetInsSizeOfLayer[0] == 1)
-            || (topoInfo->level0Topo == Level0Shape::MESH_1D)) {
+        if (HasLevel0InstSizeOne(topoInfo) || (topoInfo->level0Topo == Level0Shape::MESH_1D)) {
             selectAlgName = "DpuAllGatherSequenceMeshNHR";
             HCCL_DEBUG("[AllGatherAutoSelector][%s] Algo match [%s]", __func__, selectAlgName.c_str());
             return SelectorStatus::MATCH;
@@ -548,9 +547,9 @@ SelectorStatus AllGatherAutoSelector::SelectNdaAlgo(
     (void)configAlgMap;
     u64 dataSize = opParam.DataDes.count * DATATYPE_SIZE_TABLE[opParam.DataDes.dataType];
     HCCL_INFO(
-        "[AllGatherAutoSelector][%s] topoLevelNums[%u], localNetInsSizeOfLayer0[%u], level0Topo[%u], "
+        "[AllGatherAutoSelector][%s] topoLevelNums[%u], instSizeOne[%d], level0Topo[%u], "
         "level0PcieMix[%d], dataSize[%llu], pipelineMinDataSize[%llu]",
-        __func__, topoInfo->topoLevelNums, topoInfo->netLayerDetails.localNetInsSizeOfLayer[0],
+        __func__, topoInfo->topoLevelNums, static_cast<int>(HasLevel0InstSizeOne(topoInfo)),
         static_cast<u32>(topoInfo->level0Topo), topoInfo->level0PcieMix, dataSize, AG_NDA_PIPELINE_MIN_DATA_SIZE);
     if (topoInfo->topoLevelNums > 1) {
         // UBX机型，跨机非对称走sequence nda
@@ -560,11 +559,10 @@ SelectorStatus AllGatherAutoSelector::SelectNdaAlgo(
                 "[AllGatherAutoSelector][%s] Algo match [%s], branch[ubx-asymmetric]", __func__, selectAlgName.c_str());
             return SelectorStatus::MATCH;
         }
-        if ((topoInfo->netLayerDetails.localNetInsSizeOfLayer[0] == 1)
-            || (topoInfo->level0Topo == Level0Shape::MESH_1D)) {
+        if (HasLevel0InstSizeOne(topoInfo) || (topoInfo->level0Topo == Level0Shape::MESH_1D)) {
             selectAlgName = "DpuAllGatherSequenceMeshNHRNDA";
             HCCL_INFO(
-                "[AllGatherAutoSelector][%s] Algo match [%s], branch[singleNetIns-or-mesh1d]", __func__,
+                "[AllGatherAutoSelector][%s] Algo match [%s], branch[singleInst-or-mesh1d]", __func__,
                 selectAlgName.c_str());
             return SelectorStatus::MATCH;
         } else if (topoInfo->level0Topo == Level0Shape::MESH_1D_CLOS) {

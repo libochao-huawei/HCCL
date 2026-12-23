@@ -380,13 +380,19 @@ InsV2AllReduceSequenceExecutorClos<AlgTopoMatch, InsAlgTemplate0, InsAlgTemplate
     TemplateResource templateResourceAGL0;
     SetTemplateCommResource(templateResourceAGL0, remoteRankToChannelInfo_[0], resCtx);
 
-    // 优化1：executor 在 KernelRun 前调用 SetchannelsPerRank 传播 channelsPerRank_，
-    // 使 NHR 模板在 Clos 多通道场景下正确分片并行传输
-    CHK_RET(algTemplateStepOne->SetchannelsPerRank(templateResourceRSL0.channels));
-    CHK_RET(algTemplateStepTwo->SetchannelsPerRank(templateResourceRSL2.channels));
-    CHK_RET(algTemplateStepThree->SetchannelsPerRank(templateResourceAGL2.channels));
-    CHK_RET(algTemplateStepFour->SetchannelsPerRank(templateResourceAGL0.channels));
-    HCCL_INFO("[InsV2AllReduceSequenceExecutorClos][OrchestrateLoop] SetchannelsPerRank done for all 4 templates.");
+    // 按层级规模传播 channelsPerRank_，单 rank 层级空 channels 退化为本地拷贝。
+    if (rankSizeLevel0_ > 1) {
+        CHK_RET(algTemplateStepOne->SetchannelsPerRank(templateResourceRSL0.channels));
+        CHK_RET(algTemplateStepFour->SetchannelsPerRank(templateResourceAGL0.channels));
+    }
+    if (rankSizeLevel1_ > 1) {
+        CHK_RET(algTemplateStepTwo->SetchannelsPerRank(templateResourceRSL2.channels));
+        CHK_RET(algTemplateStepThree->SetchannelsPerRank(templateResourceAGL2.channels));
+    }
+    HCCL_INFO(
+        "[InsV2AllReduceSequenceExecutorClos][OrchestrateLoop] SetchannelsPerRank done, level0Skipped[%d], "
+        "level1Skipped[%d].",
+        rankSizeLevel0_ <= 1, rankSizeLevel1_ <= 1);
 
     // 中转内存单次最多能接受的 output count
     u64 maxCountPerLoop
@@ -441,7 +447,7 @@ InsV2AllReduceSequenceExecutorClos<AlgTopoMatch, InsAlgTemplate0, InsAlgTemplate
 
         // ----------- Step2: RSL2 框间 ReduceScatter (Mesh DPU Inter) -----------
         tempAlgParamsStepTwo.count = tempAlgParamsStepOne.allRankProcessedDataCount.at(rankIdxLevel0_);
-        if (tempAlgParamsStepTwo.count != 0) {
+        if (rankSizeLevel1_ > 1 && tempAlgParamsStepTwo.count != 0) {
             tempAlgParamsStepTwo.buffInfo.inBuffBaseOff = resCtx.cclMem.size / 2;
             tempAlgParamsStepTwo.buffInfo.outBuffBaseOff = resCtx.cclMem.size / 2;
             tempAlgParamsStepTwo.buffInfo.hcclBuffBaseOff = 0;
@@ -471,7 +477,7 @@ InsV2AllReduceSequenceExecutorClos<AlgTopoMatch, InsAlgTemplate0, InsAlgTemplate
 
         // ----------- Step3: AGL2 框间 AllGather (NHR DPU Inter) -----------
         tempAlgParamsStepThree.count = tempAlgParamsStepOne.allRankProcessedDataCount.at(rankIdxLevel0_);
-        if (tempAlgParamsStepThree.count != 0) {
+        if (rankSizeLevel1_ > 1 && tempAlgParamsStepThree.count != 0) {
             tempAlgParamsStepThree.buffInfo.inBuffBaseOff = resCtx.cclMem.size / 2;
             tempAlgParamsStepThree.buffInfo.outBuffBaseOff = resCtx.cclMem.size / 2;
             tempAlgParamsStepThree.buffInfo.hcclBuffBaseOff = 0;

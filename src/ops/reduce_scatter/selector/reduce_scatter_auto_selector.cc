@@ -676,8 +676,7 @@ SelectorStatus ReduceScatterAutoSelector::SelectNdrAlgo(
     (void)configAlgMap;
     u64 dataSize = opParam.DataDes.count * DATATYPE_SIZE_TABLE[opParam.DataDes.dataType];
     if (topoInfo->topoLevelNums > 1) {
-        if ((topoInfo->netLayerDetails.localNetInsSizeOfLayer[0] == 1)
-            || (topoInfo->level0Topo == Level0Shape::MESH_1D)) {
+        if (HasLevel0InstSizeOne(topoInfo) || (topoInfo->level0Topo == Level0Shape::MESH_1D)) {
             return SelectDpuReduceScatterSequenceAlgo(opParam, topoInfo, selectAlgName, false);
         } else if (topoInfo->level0Topo == Level0Shape::MESH_1D_CLOS) {
             if (!topoInfo->level0PcieMix && !IsDataTypeOrReduceTypeSpecial(opParam)) {
@@ -733,9 +732,9 @@ SelectorStatus ReduceScatterAutoSelector::SelectNdaAlgo(
     (void)configAlgMap;
     u64 dataSize = opParam.DataDes.count * DATATYPE_SIZE_TABLE[opParam.DataDes.dataType];
     HCCL_INFO(
-        "[ReduceScatterAutoSelector][%s] topoLevelNums[%u], localNetInsSizeOfLayer0[%u], level0Topo[%u], "
+        "[ReduceScatterAutoSelector][%s] topoLevelNums[%u], instSizeOne[%d], level0Topo[%u], "
         "level0PcieMix[%d], dataSize[%llu], pipelineMinDataSize[%llu]",
-        __func__, topoInfo->topoLevelNums, topoInfo->netLayerDetails.localNetInsSizeOfLayer[0],
+        __func__, topoInfo->topoLevelNums, static_cast<int>(HasLevel0InstSizeOne(topoInfo)),
         static_cast<u32>(topoInfo->level0Topo), topoInfo->level0PcieMix, dataSize, RS_NDA_PIPELINE_MIN_DATA_SIZE);
     if (topoInfo->topoLevelNums > 1) {
         // UBX机型，跨机非对称走sequence nda
@@ -746,11 +745,10 @@ SelectorStatus ReduceScatterAutoSelector::SelectNdaAlgo(
                 selectAlgName.c_str());
             return SelectorStatus::MATCH;
         }
-        if ((topoInfo->netLayerDetails.localNetInsSizeOfLayer[0] == 1)
-            || (topoInfo->level0Topo == Level0Shape::MESH_1D)) {
+        if (HasLevel0InstSizeOne(topoInfo) || (topoInfo->level0Topo == Level0Shape::MESH_1D)) {
             selectAlgName = "DpuReduceScatterSequenceMeshMeshNDA";
             HCCL_INFO(
-                "[ReduceScatterAutoSelector][%s] Algo match [%s], branch[singleNetIns-or-mesh1d]", __func__,
+                "[ReduceScatterAutoSelector][%s] Algo match [%s], branch[singleInst-or-mesh1d]", __func__,
                 selectAlgName.c_str());
             return SelectorStatus::MATCH;
         } else if (topoInfo->level0Topo == Level0Shape::MESH_1D_CLOS) {

@@ -103,6 +103,7 @@ endmacro()
 set(ut_src_list
     ${CMAKE_CURRENT_SOURCE_DIR}/selector_engine_test.cc
     ${CMAKE_CURRENT_SOURCE_DIR}/selector_dpu_guard_test.cc
+    ${CMAKE_CURRENT_SOURCE_DIR}/selector_asymmetric_level0_test.cc
     ${CMAKE_CURRENT_SOURCE_DIR}/stub/log_stub.cc
     ${CMAKE_CURRENT_SOURCE_DIR}/stub/securec_stub.cc
     ${CMAKE_CURRENT_SOURCE_DIR}/stub/selector_deps_stub.cc
