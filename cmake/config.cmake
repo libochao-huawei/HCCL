@@ -175,6 +175,9 @@ set(WHL_INSTALL_DIR ops_hccl)
 
 if (ENABLE_TEST)
     set(CMAKE_SKIP_RPATH FALSE)
+elseif (PRODUCT_SIDE STREQUAL "device")
+    # device 侧 so 经 cann_pack_targets_and_files 从 build 树直接打包, 不经过 install(TARGETS), 需在此关闭
+    set(CMAKE_SKIP_RPATH TRUE)
 else ()
     # build 树保留原生 rpath 供构建期工具解析自产库; 安装时由 cmake 统一剥除
     set(CMAKE_SKIP_INSTALL_RPATH TRUE)
