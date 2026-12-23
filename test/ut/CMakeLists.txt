@@ -83,6 +83,9 @@ add_subdirectory(order_preserved_group)
 # all_gather_mesh_1d_detour: AllGather/ReduceScatter ZAxisDetour CalcRes/SetchannelsPerRank 单 rank 零通道放行 /
 # 多 rank 零通道拦截 UT。通道申请返回空集，直接命中放行/拦截分支。
 add_subdirectory(all_gather_mesh_1d_detour)
+# nhr_unequal_channels: reduce_scatter/broadcast/all_reduce/all_gather/scatter 五个 NHR 模板链路数不等的 min/max 契约 UT。
+# SetchannelsPerRank 后切分按最小链路数、线程按最大链路数，空通道图按内部错误拒绝。
+add_subdirectory(nhr_unequal_channels)
 add_subdirectory(alltoall_aiv)
 # alltoall_urma_aiv: AIV直驱URMA AllToAllV kernel（Mesh1D）的 CPU 桩级覆盖，重点是奇偶rankSize分轮
 # 配对全集性、核间对端均分(remainder)与空闲核旁路、notify 1/2 双值协议多轮清零复用推进（调度器死锁

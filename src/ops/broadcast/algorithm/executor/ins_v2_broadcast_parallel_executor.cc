@@ -9,6 +9,7 @@
  */
 
 #include "ins_v2_broadcast_parallel_executor.h"
+#include "broadcast_parallel_executor_utils.h"
 #include "ins_temp_all_gather_mesh_1D.h"
 #include "ins_temp_all_gather_nhr.h"
 #include "ins_temp_scatter_mesh_1D.h"
@@ -29,6 +30,7 @@
 #include "alg_attrs_registry.h"
 #include "auto_selector_base.h"
 #include <cmath>
+#include <type_traits>
 
 namespace ops_hccl {
 constexpr u32 MAIN_THREAD_NUM = 2;       // main(0) + intra main(1) + inter main(2) = 3个main
@@ -278,8 +280,17 @@ InsBroadcastParallelExecutor<AlgTopoMatch, InsAlgTemplate0, InsAlgTemplate1, Ins
     InsAlgTemplate2 tempAlgIntra1(param, resCtx.topoInfo.userRank, temp0HierarchyInfo_);
     InsAlgTemplate3 tempAlgInter1(param, resCtx.topoInfo.userRank, temp1HierarchyInfo_);
     if (param.engine == CommEngine::COMM_ENGINE_AICPU_TS) {
-        tempAlgInter.SetchannelsPerRank(interLinks_);
-        tempAlgInter1.SetchannelsPerRank(interLinks_);
+        // 框内两个子模板也要校准(见 CalibrateChannelsByLinks)，并按各自的线程-通道联动关系分别开关：
+        // InsAlgTemplate0 为 InsTempScatterMesh1D 时恒不校准(同 scatter sole 执行器的先例)：该模板线程数
+        // 不随通道数联动，校准后 RunMesh 的发送计数会超过线程池；InsAlgTemplate2(如 InsTempAllGatherMesh1D)
+        // 与框内 NHR 模板同类，线程数随通道联动，执行阶段同样校准才与资源阶段口径一致
+        if constexpr (!std::is_same_v<InsAlgTemplate0, InsTempScatterMesh1D>) {
+            CHK_RET(
+                broadcast_parallel_executor::CalibrateChannelsByLinks(tempAlgIntra, intraLocalRankSize_, intraLinks_));
+        }
+        CHK_RET(broadcast_parallel_executor::CalibrateChannelsByLinks(tempAlgIntra1, intraLocalRankSize_, intraLinks_));
+        CHK_RET(broadcast_parallel_executor::CalibrateChannelsByLinks(tempAlgInter, interLocalRankSize_, interLinks_));
+        CHK_RET(broadcast_parallel_executor::CalibrateChannelsByLinks(tempAlgInter1, interLocalRankSize_, interLinks_));
     }
     // 算法展开
     HcclResult ret = OrchestrateLoop(param, resCtx, tempAlgIntra, tempAlgInter, tempAlgIntra1, tempAlgInter1);

@@ -600,6 +600,8 @@ struct AlgResourceRequest {
     std::vector<CcuKernelInfo> ccuKernelInfos;
     std::vector<u32> ccuKernelNum;
     std::vector<ChannelHandle> acquiredChannels;
+    // 全域一致切分通道数下限(见 CalcNhrDomainChannelMin)，随 ctx 下发供执行期钳制；非 NHR 路径为 INVALID_UINT
+    u32 nhrDomainChannelMin = INVALID_UINT;
 };
 
 struct SubCommInfo {
@@ -695,6 +697,9 @@ struct AlgResourceCtxSerializable {
     std::vector<u32> ccuKernelNum;
     std::vector<CcuKernelHandle> ccuKernels;
     ParallelChannelPortInfo parallelPortInfo; // CCU模式下资源阶段采集的端口信息
+    // 全域一致切分通道数下限(与 AlgResourceRequest 同名字段相同，见 CalcNhrDomainChannelMin)；非 NHR 路径为
+    // INVALID_UINT
+    u32 nhrDomainChannelMin = INVALID_UINT;
     u32 topoInfoSeqSize = 0;
     TopoInfoWithNetLayerDetails topoInfo; // 提取的拓扑信息
     // DeSerialize 是否成功。失败时 topoInfo 为默认值，调用方须检查后再使用；该标志不参与序列化
@@ -731,6 +736,7 @@ struct AlgResourceCtxSerializable {
         binaryStream << ccuKernels;
         binaryStream << dieSplitRatio;
         binaryStream << parallelPortInfo;
+        binaryStream << nhrDomainChannelMin;
         std::vector<char> seq = topoInfo.Serialize();
         topoInfoSeqSize = seq.size();
         binaryStream << topoInfoSeqSize;
@@ -772,6 +778,7 @@ struct AlgResourceCtxSerializable {
         binaryStream >> ccuKernels;
         binaryStream >> dieSplitRatio;
         binaryStream >> parallelPortInfo;
+        binaryStream >> nhrDomainChannelMin;
         binaryStream >> topoInfoSeqSize;
         // topoInfo 段由 Serialize 固定追加在流尾：长度必须非 0 且恰好等于头部之后的剩余字节数，
         // 否则说明 ctx 损坏（长度越界、被截断或与头部字段重叠）。

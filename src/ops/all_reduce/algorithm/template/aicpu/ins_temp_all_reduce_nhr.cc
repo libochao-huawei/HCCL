@@ -128,10 +128,23 @@ HcclResult InsTempAllReduceNHR::CalcRes(
     }
     HCCL_DEBUG(" %s level1Channels.size() is %zu ", __func__, level1Channels.size());
     resourceRequest.channels.push_back(level1Channels);
-    channelsPerRank_ = CalcChannelsPerRank(level1Channels);
-    if (isUBX && channelsPerRank_ > MAX_JETTY_NUM) {
+    channelsPerRank_ = CalcChannelsPerRankMin(level1Channels);
+    maxChannelsPerRank_ = CalcChannelsPerRank(level1Channels);
+    // 全域一致切分下限只随资源请求下发，执行期在 SetchannelsPerRank 里钳制(见 CalcNhrDomainChannelMin)；
+    // 开关由 sole 执行器按执行期是否下发打开，关闭时不扫描
+    if (!isUBX && calcDomainChannelMin_) {
+        u32 domainChannelMin = channelsPerRank_;
+        CHK_RET(CalcNhrDomainChannelMin(comm, param, topoInfo, subCommRanks_, domainChannelMin));
+        resourceRequest.nhrDomainChannelMin = domainChannelMin;
+    }
+    HCCL_INFO(
+        "[InsTempAllReduceNHR][CalcRes] channelsPerRank: [%u], maxChannelsPerRank: [%u].", channelsPerRank_,
+        maxChannelsPerRank_);
+    if (isUBX && maxChannelsPerRank_ > MAX_JETTY_NUM) {
+        // 线程数按 maxChannelsPerRank_ 申请，超限判断同口径；超限时沿用基线行为，只打错误日志
         HCCL_ERROR(
-            " %s channelsPerRank_ %u is greater than MAX_JETTY_NUM %u", __func__, channelsPerRank_, MAX_JETTY_NUM);
+            " %s maxChannelsPerRank_ %u is greater than MAX_JETTY_NUM %u", __func__, maxChannelsPerRank_,
+            MAX_JETTY_NUM);
     } else {
         HCCL_DEBUG(" %s channelsPerRank_ is %u ", __func__, channelsPerRank_);
     }
@@ -143,7 +156,7 @@ HcclResult InsTempAllReduceNHR::CalcRes(
 
 HcclResult InsTempAllReduceNHR::GetRes(AlgResourceRequest& resourceRequest) const
 {
-    u32 threadNum = channelsPerRank_;
+    u32 threadNum = GetThreadNum();
     resourceRequest.slaveThreadNum = threadNum - 1;
     for (u32 index = 0; index < threadNum - 1; index++) {
         resourceRequest.notifyNumPerThread.push_back(1);
@@ -152,7 +165,22 @@ HcclResult InsTempAllReduceNHR::GetRes(AlgResourceRequest& resourceRequest) cons
     return HCCL_SUCCESS;
 }
 
-u64 InsTempAllReduceNHR::GetThreadNum() const { return channelsPerRank_; }
+// 线程按链路最多的对端申请；数据切分和通道循环按链路最少的对端算(见 SetchannelsPerRank)
+// 基类默认取最大值，这里重写成 min/max
+u64 InsTempAllReduceNHR::GetThreadNum() const { return maxChannelsPerRank_; }
+
+HcclResult InsTempAllReduceNHR::SetchannelsPerRank(const std::map<u32, std::vector<ChannelInfo>>& channels)
+{
+    CHK_PRT_RET(channels.empty(), HCCL_ERROR("[SetchannelsPerRank] channels is empty."), HCCL_E_INTERNAL);
+    channelsPerRank_ = CalcChannelsPerRankMin(channels);
+    maxChannelsPerRank_ = CalcChannelsPerRank(channels);
+    // 孤立分组布局下本地 min 高于全域一致下限时钳制(线程数仍按 maxChannelsPerRank_)
+    ClampChannelsPerRankByDomainMin("InsTempAllReduceNHR");
+    HCCL_INFO(
+        "[InsTempAllReduceNHR][SetchannelsPerRank] channelsPerRank_[%u], maxChannelsPerRank_[%u]", channelsPerRank_,
+        maxChannelsPerRank_);
+    return HCCL_SUCCESS;
+}
 
 void InsTempAllReduceNHR::GetNotifyIdxMainToSub(std::vector<u32>& notifyIdxMainToSub)
 {
@@ -274,8 +302,8 @@ HcclResult InsTempAllReduceNHR::KernelRun(
     CHK_PRT_RET(
         threadNum_ > templateResource.threads.size(),
         HCCL_ERROR(
-            "[InsTempAllReduceNHR][KernelRun] thread num[%u] more than threads size[%zu].", threadNum_,
-            templateResource.threads.size()),
+            "[InsTempAllReduceNHR][KernelRun] thread num[%u] more than threads size[%zu], rank[%u].", threadNum_,
+            templateResource.threads.size(), myRank_),
         HcclResult::HCCL_E_INTERNAL);
 
     // 预计算 ReduceScatter 和 AllGather 步骤信息，供后续复用

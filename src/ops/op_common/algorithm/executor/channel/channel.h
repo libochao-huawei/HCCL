@@ -45,6 +45,13 @@ HcclResult CalcChannelRequestMesh1DLevel1(
 HcclResult CalcChannelRequestNhr(
     HcclComm comm, const OpParam& param, const TopoInfoWithNetLayerDetails* topoInfo,
     const std::vector<std::vector<u32>>& subcommInfo, std::vector<HcclChannelDesc>& channels);
+// NHR 全域一致切分通道数下限：按 rank graph 对通信域内全部 ±2^k 连接集逐对复算建链数(与
+// CalcChannelRequestNhr 同口径，只计数不建 desc)，返回各 rank 本地视角一致可见的最小值；孤立分组
+// 布局(如 7+1)下各 rank 的本地最小链路数不同，调用方以此值钳制切分通道数。入参 domainChannelMin
+// 传入调用方的本地最小值：已是 1 时不扫描；查不到任何可见对，或链路、网层查询失败时返回错误。只在 960 上扫描
+HcclResult CalcNhrDomainChannelMin(
+    HcclComm comm, const OpParam& param, const TopoInfoWithNetLayerDetails* topoInfo,
+    const std::vector<std::vector<u32>>& subcommInfo, u32& domainChannelMin);
 HcclResult CalcChannelRequestNhrHighestHostRoce(
     HcclComm comm, const OpParam& param, const TopoInfoWithNetLayerDetails* topoInfo,
     const std::vector<std::vector<u32>>& subcommInfo, std::vector<HcclChannelDesc>& channels);

@@ -59,6 +59,7 @@ public:
     static std::vector<CostModelParam> CalcCostCoeff(CalcCostCoeffParam param);
 
     u64 CalcScratchMultiple(BufferType inBuffType, BufferType outBuffType) override;
+    HcclResult SetchannelsPerRank(const std::map<u32, std::vector<ChannelInfo>>& channels) override;
     HcclResult CalcRes(
         HcclComm comm, const OpParam& param, const TopoInfoWithNetLayerDetails* topoInfo,
         AlgResourceRequest& resourceRequest) override;
@@ -116,6 +117,7 @@ private:
     std::vector<u64> dataOffset_;
     std::vector<u64> dataSplitTail_;
     std::vector<u64> dataOffsetTail_;
+    u32 maxChannelsPerRank_ = 1;
     bool supportSymmetricMemAccess_{false};
 };
 

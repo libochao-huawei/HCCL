@@ -35,6 +35,7 @@
 
 #include "alg_attrs_registry.h"
 #include "auto_selector_base.h"
+#include <type_traits>
 #ifndef AICPU_COMPILE
 #include "hccl_aiv_utils.h"
 #endif
@@ -67,6 +68,15 @@ namespace {
     }
 } // namespace
 #endif
+
+namespace {
+    // 执行期是否下发全域一致切分下限(见 OrchestrateLoop)；资源阶段用同一判断决定模板是否做全域扫描
+    bool UseNhrDomainChannelMin(const OpParam& param, const TopoInfoWithNetLayerDetails& topoInfo)
+    {
+        return param.engine == CommEngine::COMM_ENGINE_AICPU_TS
+               && (topoInfo.isPod || std::string(param.algName) == "AicpuAllReduceSoleNHRMultiLink");
+    }
+} // namespace
 
 constexpr u32 MAX_RANK_NUM_FOR_CONCURRENT_ALGO = 4; // 与selector保持一致：并发算法的卡数上限
 constexpr u32 MAX_RANK_NUM_FOR_REDUCE_MS_ALGO = 8;  // 与selector保持一致：reduce MS 算法的卡数上限
@@ -155,6 +165,9 @@ HcclResult InsV2AllReduceSoleExecutor<AlgTopoMatch, InsAlgTemplate>::CalcRes(
     // 构建template
     std::shared_ptr<InsAlgTemplate> algTemplate
         = std::make_shared<InsAlgTemplate>(param, topoInfo->userRank, algHierarchyInfo.infos[0]);
+    if constexpr (std::is_base_of_v<CommonAlgTemplateBase, InsAlgTemplate>) {
+        algTemplate->SetCalcDomainChannelMin(UseNhrDomainChannelMin(param, *topoInfo));
+    }
     // 调用计算资源的函数
     CHK_RET(algTemplate->CalcRes(comm, param, topoInfo, resourceRequest));
     return HCCL_SUCCESS;
@@ -232,8 +245,11 @@ HcclResult InsV2AllReduceSoleExecutor<AlgTopoMatch, InsAlgTemplate>::Orchestrate
     // 构建template
     std::shared_ptr<InsAlgTemplate> algTemplate
         = std::make_shared<InsAlgTemplate>(param, resCtx.topoInfo.userRank, resCtx.algHierarchyInfo.infos[0]);
-    if (param.engine == CommEngine::COMM_ENGINE_AICPU_TS
-        && (resCtx.topoInfo.isPod || std::string(param.algName) == "AicpuAllReduceSoleNHRMultiLink")) {
+    if (UseNhrDomainChannelMin(param, resCtx.topoInfo)) {
+        // 下发全域一致切分下限；Mesh、CCU 模板不读取该值，AIV 模板没有该方法
+        if constexpr (std::is_base_of_v<CommonAlgTemplateBase, InsAlgTemplate>) {
+            algTemplate->SetDomainChannelMin(resCtx.nhrDomainChannelMin);
+        }
         CHK_RET(algTemplate->SetchannelsPerRank(templateAlgRes.channels));
     }
     u32 templateScratchMultiplier

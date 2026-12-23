@@ -98,6 +98,13 @@ HcclResult ReduceAicpuReduceNHR::CalcRes(
     resourceRequest.channels.push_back(level1Channels);
     // 多通道: 按 Min 口径取每对端通道数——数据切分与通道循环必须落在最少数
     channelsPerRank_ = CalcChannelsPerRankMin(level1Channels);
+    // 全域一致下限只随资源请求下发，由 KernelRun 钳制(线程数按未钳制的本地 min 申请，
+    // 见 ClampChannelsPerRankByDomainMin)；开关由 sole 执行器打开，关闭时不扫描
+    if (calcDomainChannelMin_) {
+        u32 domainChannelMin = channelsPerRank_;
+        CHK_RET(CalcNhrDomainChannelMin(comm, param, topoInfo, subCommRanks_, domainChannelMin));
+        resourceRequest.nhrDomainChannelMin = domainChannelMin;
+    }
     HCCL_INFO(
         "[ReduceAicpuReduceNHR][CalcRes] channelsPerRank[%u] level1Channels[%zu].", channelsPerRank_,
         level1Channels.size());
@@ -173,6 +180,8 @@ HcclResult ReduceAicpuReduceNHR::KernelRun(
     if (!templateResource.channels.empty()) {
         channelsPerRank_ = CalcChannelsPerRankMin(templateResource.channels);
     }
+    // 运行期 min 高于 sole 执行器下发的全域一致下限时钳制
+    ClampChannelsPerRankByDomainMin("ReduceAicpuReduceNHR");
     threadNum_ = GetThreadNum();
     CHK_PRT_RET(
         templateResource.threads.size() < threadNum_,

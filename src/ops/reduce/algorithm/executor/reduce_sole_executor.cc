@@ -17,6 +17,7 @@
 #include "../template/aicpu/reduce_aicpu_reduce_nhr.h"
 #include "topo_match_1d.h"
 #include "auto_selector_base.h"
+#include <type_traits>
 #ifndef AICPU_COMPILE
 #include "aiv_temp_reduce_mesh_1D.h"
 #if CANN_VERSION_NUM >= CANN_VERSION(9, 0, 0)
@@ -130,6 +131,11 @@ HcclResult ReduceSoleExecutor<AlgTopoMatch, AlgTemplate>::CalcRes(
     const auto& topo = algHierarchyInfo.infos;
     std::shared_ptr<AlgTemplate> algTemplate
         = std::make_shared<AlgTemplate>(param, topoInfo->userRank, algHierarchyInfo.infos[0]);
+    // 本执行器在执行期恒下发全域值(见 OrchestrateLoop)，资源阶段让模板做全域扫描。
+    // 开关只有 ReduceNHR/ReduceAicpuReduceNHR 读取，Mesh、CCU 模板置位后没有影响；AIV 模板没有该方法
+    if constexpr (std::is_base_of_v<CommonAlgTemplateBase, AlgTemplate>) {
+        algTemplate->SetCalcDomainChannelMin(true);
+    }
     // 调用计算资源的函数
     CHK_RET(algTemplate->CalcRes(comm, param, topoInfo, resourceRequest));
     return HCCL_SUCCESS;
@@ -203,6 +209,11 @@ HcclResult ReduceSoleExecutor<AlgTopoMatch, AlgTemplate>::OrchestrateLoop(
         = std::make_shared<AlgTemplate>(param, resCtx.topoInfo.userRank, resCtx.algHierarchyInfo.infos[0]);
     u32 templateScratchMultiplier
         = algTemplate->CalcScratchMultiple(tempAlgParams.buffInfo.inBuffType, tempAlgParams.buffInfo.outBuffType);
+    // 下发全域一致切分下限(两个 NHR 模板在 KernelRun 里钳制)，不随下方白名单门控。
+    // Mesh、CCU 模板不读取该值，AIV 模板没有该方法
+    if constexpr (std::is_base_of_v<CommonAlgTemplateBase, AlgTemplate>) {
+        algTemplate->SetDomainChannelMin(resCtx.nhrDomainChannelMin);
+    }
     // 多通道使能(仅AICPU_TS): 单通道拓扑刷新后仍为 1, 与不调用等价。仅白名单已适配算法(AicpuReduceSoleNHR/
     // AicpuReduceSoleNHRAicpuReduce)注入
     if (param.engine == COMM_ENGINE_AICPU_TS && !templateAlgRes.channels.empty()

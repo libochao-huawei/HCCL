@@ -89,6 +89,19 @@ HcclResult CalcChannelRequestNhr(
     return HCCL_E_PARA;
 }
 
+// 全域一致口径下限(InsTempReduceScatterNHR::CalcRes 引用, UT 不经 CalcRes 资源路径; 声明见 channel.h)
+HcclResult CalcNhrDomainChannelMin(
+    HcclComm comm, const OpParam& param, const TopoInfoWithNetLayerDetails* topoInfo,
+    const std::vector<std::vector<u32>>& subcommInfo, u32& domainChannelMin)
+{
+    (void)comm;
+    (void)param;
+    (void)topoInfo;
+    (void)subcommInfo;
+    (void)domainChannelMin;
+    return HCCL_SUCCESS;
+}
+
 HcclResult CalcChannelRequestNhrMultiJettyUbx(
     HcclComm comm, const OpParam& param, const TopoInfoWithNetLayerDetails* topoInfo,
     const std::vector<std::vector<u32>>& subcommInfo, std::vector<HcclChannelDesc>& channels, u64 isoThreshold)

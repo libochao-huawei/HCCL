@@ -43,6 +43,7 @@ public:
         AlgResourceRequest& resourceRequest) override;
     HcclResult GetRes(AlgResourceRequest& resourceRequest) const override;
     u64 CalcScratchMultiple(BufferType inBuffType, BufferType outBuffType) override;
+    HcclResult SetchannelsPerRank(const std::map<u32, std::vector<ChannelInfo>>& channels) override;
     u64 GetThreadNum() const override;
     void GetNotifyIdxMainToSub(std::vector<u32>& notifyIdxMainToSub) override;
     void GetNotifyIdxSubToMain(std::vector<u32>& notifyIdxSubToMain) override;
@@ -85,6 +86,7 @@ private:
     std::vector<u64> dataSplitTail_;
     std::vector<u64> dataOffsetTail_;
     std::vector<u64> dataSplit_;
+    u32 maxChannelsPerRank_ = 1;
 };
 
 } // namespace ops_hccl

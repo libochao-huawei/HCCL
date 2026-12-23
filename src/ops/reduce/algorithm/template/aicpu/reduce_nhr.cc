@@ -111,8 +111,9 @@ HcclResult ReduceNHR::CalcRes(
     AlgResourceRequest& resourceRequest)
 {
     std::vector<HcclChannelDesc> level1Channels;
+    const bool isUBX = topoInfo->level0Topo == Level0Shape::MESH_1D_CLOS && !topoInfo->level0PcieMix;
     // MESH_1D_CLOS 层0 CLOS/MESH 实例尺寸对称（GCD>1），Level1Nhr 不可达；本分支仅单级拓扑可达
-    if (topoInfo->level0Topo == Level0Shape::MESH_1D_CLOS && !topoInfo->level0PcieMix) {
+    if (isUBX) {
         std::vector<HcclChannelDesc> myChannelDescs;
         CHK_RET(CalcChannelRequestNhrMultiJetty(comm, param, topoInfo, subCommRanks_, myChannelDescs));
         for (const auto& channel : myChannelDescs) {
@@ -131,6 +132,13 @@ HcclResult ReduceNHR::CalcRes(
     // 多通道: 按 Min 口径取每对端通道数——数据切分与通道循环必须
     // 落在最少数对端之内, 避免异构链路数下 channelIdx 越过某对端实际通道数
     channelsPerRank_ = CalcChannelsPerRankMin(level1Channels);
+    // 全域一致下限只随资源请求下发，由 KernelRun 钳制(线程数按未钳制的本地 min 申请，
+    // 见 ClampChannelsPerRankByDomainMin)；开关由 sole 执行器打开；UBX 分支按端口逐条建链，不扫描
+    if (!isUBX && calcDomainChannelMin_) {
+        u32 domainChannelMin = channelsPerRank_;
+        CHK_RET(CalcNhrDomainChannelMin(comm, param, topoInfo, subCommRanks_, domainChannelMin));
+        resourceRequest.nhrDomainChannelMin = domainChannelMin;
+    }
     HCCL_INFO("[ReduceNHR][CalcRes] channelsPerRank[%u] level1Channels[%zu].", channelsPerRank_, level1Channels.size());
     CHK_RET(GetRes(resourceRequest));
     return HCCL_SUCCESS;
@@ -224,6 +232,8 @@ ReduceNHR::KernelRun(const OpParam& param, const TemplateDataParams& tempAlgPara
     if (!templateResource.channels.empty()) {
         channelsPerRank_ = CalcChannelsPerRankMin(templateResource.channels);
     }
+    // 运行期 min 高于 sole 执行器下发的全域一致下限时钳制
+    ClampChannelsPerRankByDomainMin("ReduceNHR");
     threadNum_ = GetThreadNum();
     CHK_PRT_RET(
         templateResource.threads.size() < threadNum_,

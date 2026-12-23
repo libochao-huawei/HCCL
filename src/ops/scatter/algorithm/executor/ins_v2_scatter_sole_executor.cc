@@ -16,6 +16,7 @@
 #include "alg_attrs_registry.h"
 #include "hccl_aiv_utils.h"
 #include "hccl_res.h"
+#include <type_traits>
 #ifndef AICPU_COMPILE
 #include "aiv_temp_scatter_mesh_1D.h"
 #if CANN_VERSION_NUM >= CANN_VERSION(9, 0, 0)
@@ -26,6 +27,19 @@
 #endif
 
 namespace ops_hccl {
+
+namespace {
+    // 执行期是否下发全域一致切分下限(见 OrchestrateLoop)；资源阶段用同一判断决定模板是否做全域扫描
+    // 不按 isPod 门控：server clos 等非 POD 机型的 71 布局选中的也是 AicpuScatterSoleNHR，
+    // 它执行期按多条链路切分，同样需要全域值
+    bool UseNhrDomainChannelMin(const OpParam& param, const TopoInfoWithNetLayerDetails& topoInfo)
+    {
+        return param.engine == CommEngine::COMM_ENGINE_AICPU_TS
+               && (std::string(param.algName) == "AicpuScatterSoleNHR"
+                   || std::string(param.algName) == "AicpuScatterSoleNHRMultiLink");
+    }
+} // namespace
+
 template <typename AlgTopoMatch, typename InsAlgTemplate>
 InsV2ScatterSoleExecutor<AlgTopoMatch, InsAlgTemplate>::InsV2ScatterSoleExecutor()
 {}
@@ -163,6 +177,9 @@ HcclResult InsV2ScatterSoleExecutor<AlgTopoMatch, InsAlgTemplate>::CalcRes(
     // 构建template
     std::shared_ptr<InsAlgTemplate> algTemplate
         = std::make_shared<InsAlgTemplate>(param, topoInfo->userRank, algHierarchyInfo.infos[0]);
+    if constexpr (std::is_base_of_v<CommonAlgTemplateBase, InsAlgTemplate>) {
+        algTemplate->SetCalcDomainChannelMin(UseNhrDomainChannelMin(param, *topoInfo));
+    }
     // 调用计算资源的函数
     CHK_RET(algTemplate->CalcRes(comm, param, topoInfo, resourceRequest));
     return HCCL_SUCCESS;
@@ -234,9 +251,12 @@ HcclResult InsV2ScatterSoleExecutor<AlgTopoMatch, InsAlgTemplate>::OrchestrateLo
     // 会导致 count 越过线程数，触发 HCCL_E_INTERNAL（MR !3261）。故该校准只认线程数与通道数联动的 NHR 模板
     // （GetThreadNum 按 maxChannelsPerRank_ 申请线程），即 AicpuScatterSoleNHR，Mesh1D 恒排除。
     // channels 为空（无远端通道，如单 rank）时跳过，避免命中 SetchannelsPerRank 的空 map 保护（HCCL_E_INTERNAL）。
-    if (param.engine == CommEngine::COMM_ENGINE_AICPU_TS && !templateAlgRes.channels.empty()
-        && (std::string(param.algName) == "AicpuScatterSoleNHR"
-            || std::string(param.algName) == "AicpuScatterSoleNHRMultiLink")) {
+    if (UseNhrDomainChannelMin(param, resCtx.topoInfo) && !templateAlgRes.channels.empty()) {
+        // ±2^k 孤立分组布局的全域一致切分下限(见 InsTempScatterNHR)。
+        // Mesh、CCU 模板不读取该值，AIV 模板没有该方法
+        if constexpr (std::is_base_of_v<CommonAlgTemplateBase, InsAlgTemplate>) {
+            algTemplate->SetDomainChannelMin(resCtx.nhrDomainChannelMin);
+        }
         CHK_RET(algTemplate->SetchannelsPerRank(templateAlgRes.channels));
     }
 

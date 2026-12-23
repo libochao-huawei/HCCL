@@ -75,8 +75,12 @@ HcclResult CheckSupportNda(const HcclComm comm, const TopoInfoWithNetLayerDetail
     return HCCL_SUCCESS;
 }
 
-// ============ 通道申请计算（4 个被测模板的 CalcRes 路径引用，UT 不执行；声明见 channel.h） ============
+// ============ 通道申请计算（前两个桩由 reduce 两个 NHR 模板的 CalcRes 用例执行；声明见 channel.h） ============
 
+// CalcNhrDomainChannelMin 桩的调用次数，供 reduce 两个 NHR 模板的 CalcRes 用例断言
+u32 g_utCalcDomainChannelMinCalls = 0;
+
+// 给 3 个对端各返回 2 条 UB 通道
 HcclResult CalcChannelRequestNhr(
     HcclComm comm, const OpParam& param, const TopoInfoWithNetLayerDetails* topoInfo,
     const std::vector<std::vector<u32>>& subcommInfo, std::vector<HcclChannelDesc>& channels)
@@ -85,8 +89,30 @@ HcclResult CalcChannelRequestNhr(
     (void)param;
     (void)topoInfo;
     (void)subcommInfo;
-    (void)channels;
-    return HCCL_E_PARA;
+    channels.clear();
+    for (u32 remoteRank = 1; remoteRank <= 3; ++remoteRank) {
+        for (u32 linkIdx = 0; linkIdx < 2; ++linkIdx) {
+            HcclChannelDesc desc{};
+            desc.remoteRank = remoteRank;
+            desc.channelProtocol = CommProtocol::COMM_PROTOCOL_UB_CTP;
+            channels.push_back(desc);
+        }
+    }
+    return HCCL_SUCCESS;
+}
+
+// 全域一致口径下限(声明见 channel.h)：UT 不展开扫描，桩写入可识别的值 1 并记录调用次数
+HcclResult CalcNhrDomainChannelMin(
+    HcclComm comm, const OpParam& param, const TopoInfoWithNetLayerDetails* topoInfo,
+    const std::vector<std::vector<u32>>& subcommInfo, u32& domainChannelMin)
+{
+    (void)comm;
+    (void)param;
+    (void)topoInfo;
+    (void)subcommInfo;
+    domainChannelMin = 1;
+    ++g_utCalcDomainChannelMinCalls;
+    return HCCL_SUCCESS;
 }
 
 HcclResult CalcChannelRequestMesh1D(

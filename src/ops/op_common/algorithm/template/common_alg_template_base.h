@@ -76,11 +76,35 @@ public:
         return HCCL_SUCCESS;
     }
 
+    // NHR 双口径模板(数据切分按 min、线程按 max)专用：执行期下发资源阶段算好的全域一致切分下限，模板取
+    // 本地 min 后(SetchannelsPerRank 或 reduce 模板的 KernelRun)调 ClampChannelsPerRankByDomainMin 钳制，
+    // 保证 ±2^k 连接集跨 rank 不对称的布局(孤立分组)下收发两端切分口径一致。未下发时不钳制
+    void SetDomainChannelMin(u32 domainChannelMin) { domainChannelMin_ = domainChannelMin; }
+
+    // 是否在 CalcRes 里计算全域一致切分下限。默认关闭，由执行期会下发该值的 sole 执行器
+    // (含 ReduceSoleExecutor)在资源阶段打开；执行期不下发的路径和复合执行器的 NHR 子模板不扫描
+    void SetCalcDomainChannelMin(bool enable) { calcDomainChannelMin_ = enable; }
+
+    // 本地最小链路数高于全域一致下限时采用全域值；线程数按未钳制的本地链路数申请，不少于钳制后的使用数
+    void ClampChannelsPerRankByDomainMin(const char* templateName)
+    {
+        if (domainChannelMin_ != INVALID_UINT && domainChannelMin_ < channelsPerRank_) {
+            HCCL_INFO(
+                "[%s] domainChannelMin[%u] < local min[%u], adopt domain value.", templateName, domainChannelMin_,
+                channelsPerRank_);
+            channelsPerRank_ = domainChannelMin_;
+        }
+    }
+
     // 强制设置每rank通道数，绕过按拓扑计算的结果（用于DETERMINISTIC_STRICT等确定性场景）
     void ForceSetChannelsPerRank(u32 channelsPerRank) { channelsPerRank_ = channelsPerRank; }
 
 protected:
     u32 channelsPerRank_ = 1;
+    // 全域一致切分通道数下限(执行期由 sole 执行器经 SetDomainChannelMin 下发)，INVALID_UINT 表示未下发
+    u32 domainChannelMin_ = INVALID_UINT;
+    // 是否在 CalcRes 里计算全域一致切分通道数下限(见 SetCalcDomainChannelMin)，默认关闭
+    bool calcDomainChannelMin_ = false;
 };
 
 } // namespace ops_hccl

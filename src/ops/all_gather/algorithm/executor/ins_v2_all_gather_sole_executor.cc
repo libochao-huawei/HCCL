@@ -30,6 +30,7 @@
 #include "hccl_aiv_utils.h"
 #include "auto_selector_base.h"
 #include "hccl_res.h"
+#include <type_traits>
 namespace ops_hccl {
 
 constexpr u32 MAX_RANK_NUM_FOR_CONCURRENT_ALGO = 4;
@@ -37,6 +38,15 @@ constexpr u32 AG_UBX_AIV_BIGDATA_RANK_UPPER = 8; // 与selector保持一致：UB
 constexpr u32 AG_UBX_AIV_BIGDATA_RANK_LOWER = 4; // 与selector保持一致：UBX大数据场景AIV算法rank下限
 constexpr u32 DEVICE_NUM_PER_MODULE_8 = 8;
 constexpr u64 AG_2P_DETOUR_DATA_SIZE = 4 * 1024 * 1024;
+
+namespace {
+    // 执行期是否下发全域一致切分下限(见 OrchestrateLoop)；资源阶段用同一判断决定模板是否做全域扫描
+    bool UseNhrDomainChannelMin(const OpParam& param, const TopoInfoWithNetLayerDetails& topoInfo)
+    {
+        return param.engine == CommEngine::COMM_ENGINE_AICPU_TS
+               && (topoInfo.isPod || std::string(param.algName) != "AicpuAllGatherSoleNHR");
+    }
+} // namespace
 
 template <typename AlgTopoMatch, typename InsAlgTemplate>
 InsV2AllGatherSoleExecutor<AlgTopoMatch, InsAlgTemplate>::InsV2AllGatherSoleExecutor()
@@ -127,6 +137,9 @@ HcclResult InsV2AllGatherSoleExecutor<AlgTopoMatch, InsAlgTemplate>::CalcRes(
     // 构建template
     std::shared_ptr<InsAlgTemplate> algTemplate
         = std::make_shared<InsAlgTemplate>(param, topoInfo->userRank, algHierarchyInfo.infos[0]);
+    if constexpr (std::is_base_of_v<CommonAlgTemplateBase, InsAlgTemplate>) {
+        algTemplate->SetCalcDomainChannelMin(UseNhrDomainChannelMin(param, *topoInfo));
+    }
     // 调用计算资源的函数 AicpuAllGatherSoleNHR 在计算资源时按照channels取最大，实际使用资源由SetchannelsPerRank使能
     CHK_RET(algTemplate->CalcRes(comm, param, topoInfo, resourceRequest));
     myRank_ = topoInfo->userRank;
@@ -228,8 +241,12 @@ HcclResult InsV2AllGatherSoleExecutor<AlgTopoMatch, InsAlgTemplate>::Orchestrate
         templateScratchMultiplier = static_cast<u32>(resCtx.algHierarchyInfo.infos[0][0].size());
     }
     maxTmpMemSize_ = tempAlgParams.buffInfo.hcclBuff.size;
-    if (param.engine == COMM_ENGINE_AICPU_TS
-        && (resCtx.topoInfo.isPod || std::string(param.algName) != "AicpuAllGatherSoleNHR")) {
+    if (UseNhrDomainChannelMin(param, resCtx.topoInfo)) {
+        // ±2^k 孤立分组布局的全域一致切分下限(见 InsTempAllGatherNHR)。
+        // Mesh、CCU 模板不读取该值，AIV 模板没有该方法
+        if constexpr (std::is_base_of_v<CommonAlgTemplateBase, InsAlgTemplate>) {
+            algTemplate.SetDomainChannelMin(resCtx.nhrDomainChannelMin);
+        }
         CHK_RET(algTemplate.SetchannelsPerRank(templateAlgRes.channels));
     }
     // 中转内存单次最多能够接受的output count，注意是count不是size

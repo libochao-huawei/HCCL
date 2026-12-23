@@ -15,6 +15,7 @@
 #define CHANNEL_PROCESS_LINK_HCOMM_STUB_H
 
 #include <map>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -29,6 +30,17 @@ struct MockRankGraph {
     std::vector<uint32_t> topoInsts = {0};
     // key为(netLayer, dstRank)，值为该层上myRank到dstRank的link列表；无条目即无link
     std::map<std::pair<uint32_t, uint32_t>, std::vector<CommLink>> links;
+    // key为(netLayer, srcRank, dstRank)，值为该对端对的link列表；配置后优先于links，
+    // 供需要按源rank区分链路数的用例使用（如全域最小链路数扫描）
+    std::map<std::tuple<uint32_t, uint32_t, uint32_t>, std::vector<CommLink>> pairLinks;
+    // 两个查询接口的返回值，默认成功；置为失败值可模拟rank graph查询异常
+    HcclResult getLayersRet = HCCL_SUCCESS;
+    HcclResult getLinksRet = HCCL_SUCCESS;
+    // 端点die号查询的返回值，默认成功；置为失败值可模拟die号不可查(扫描路径退化为不按源die去重)
+    HcclResult getEndpointInfoRet = HCCL_SUCCESS;
+    // 为true时端点die号取端点的devPhyId(由用例写入)，用来构造"同一源die上多条链路"的用例；
+    // 默认取该端点所在link在数组中的下标，同一对端的多条link落在不同die上
+    bool endpointDieByDevPhyId = false;
     // key为topoInstId；未配置时GetEndpointNum返回1，保持既有正常路径默认行为
     std::map<uint32_t, uint32_t> endpointNums;
     // key为topoInstId；未配置时GetEndpointDesc回写值等于请求值

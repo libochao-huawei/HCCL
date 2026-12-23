@@ -97,11 +97,24 @@ HcclResult InsTempBroadcastNHR::CalcRes(
         level0Channels.empty(), HCCL_ERROR("[InsTempBroadcastNHR::CalcRes] no UB_CTP channel after filter"),
         HcclResult::HCCL_E_INTERNAL);
     resourceRequest.channels.push_back(level0Channels);
-    channelsPerRank_ = CalcChannelsPerRank(level0Channels);
+    channelsPerRank_ = CalcChannelsPerRankMin(level0Channels);
+    maxChannelsPerRank_ = CalcChannelsPerRank(level0Channels);
     bool isUBX = topoInfo->level0Topo == Level0Shape::MESH_1D_CLOS && !topoInfo->level0PcieMix;
-    if (isUBX && channelsPerRank_ > MAX_JETTY_NUM) {
+    // 全域一致切分下限只随资源请求下发，执行期在 SetchannelsPerRank 里钳制(见 CalcNhrDomainChannelMin)；
+    // 开关由 sole 执行器按执行期是否下发打开，关闭时不扫描
+    if (!isUBX && calcDomainChannelMin_) {
+        u32 domainChannelMin = channelsPerRank_;
+        CHK_RET(CalcNhrDomainChannelMin(comm, param, topoInfo, subCommRanks_, domainChannelMin));
+        resourceRequest.nhrDomainChannelMin = domainChannelMin;
+    }
+    HCCL_INFO(
+        "[InsTempBroadcastNHR][CalcRes] channelsPerRank: [%u], maxChannelsPerRank: [%u].", channelsPerRank_,
+        maxChannelsPerRank_);
+    // 线程数按 maxChannelsPerRank_ 申请，超限判断同口径；超限时沿用基线行为，只打错误日志
+    if (isUBX && maxChannelsPerRank_ > MAX_JETTY_NUM) {
         HCCL_ERROR(
-            " %s channelsPerRank_ %u is greater than MAX_JETTY_NUM %u", __func__, channelsPerRank_, MAX_JETTY_NUM);
+            " %s maxChannelsPerRank_ %u is greater than MAX_JETTY_NUM %u", __func__, maxChannelsPerRank_,
+            MAX_JETTY_NUM);
     } else {
         HCCL_DEBUG(" %s channelsPerRank_ is %u ", __func__, channelsPerRank_);
     }
@@ -111,7 +124,7 @@ HcclResult InsTempBroadcastNHR::CalcRes(
 
 HcclResult InsTempBroadcastNHR::GetRes(AlgResourceRequest& resourceRequest) const
 {
-    u32 threadNum = channelsPerRank_;
+    u32 threadNum = GetThreadNum();
     resourceRequest.slaveThreadNum = threadNum - 1;
     for (u32 index = 0; index < threadNum - 1; index++) {
         resourceRequest.notifyNumPerThread.push_back(1);
@@ -131,7 +144,21 @@ u64 InsTempBroadcastNHR::CalcScratchMultiple(BufferType inBuffType, BufferType o
     return scratchMultiple;
 }
 
-u64 InsTempBroadcastNHR::GetThreadNum() const { return channelsPerRank_; }
+// 线程按链路最多的对端申请；数据切分和通道循环按链路最少的对端算(见 SetchannelsPerRank)
+u64 InsTempBroadcastNHR::GetThreadNum() const { return maxChannelsPerRank_; }
+
+HcclResult InsTempBroadcastNHR::SetchannelsPerRank(const std::map<u32, std::vector<ChannelInfo>>& channels)
+{
+    CHK_PRT_RET(channels.empty(), HCCL_ERROR("[SetchannelsPerRank] channels is empty."), HCCL_E_INTERNAL);
+    channelsPerRank_ = CalcChannelsPerRankMin(channels);
+    maxChannelsPerRank_ = CalcChannelsPerRank(channels);
+    // 孤立分组布局下本地 min 高于全域一致下限时钳制(线程数仍按 maxChannelsPerRank_)
+    ClampChannelsPerRankByDomainMin("InsTempBroadcastNHR");
+    HCCL_INFO(
+        "[InsTempBroadcastNHR][SetchannelsPerRank] channelsPerRank_[%u], maxChannelsPerRank_[%u]", channelsPerRank_,
+        maxChannelsPerRank_);
+    return HCCL_SUCCESS;
+}
 
 HcclResult
 InsTempBroadcastNHR::PostCopy(const TemplateDataParams& tempAlgParams, const std::vector<ThreadHandle>& threads) const
@@ -621,11 +648,12 @@ HcclResult InsTempBroadcastNHR::KernelRun(
     CHK_PRT_RET(
         threadNum_ > templateResource.threads.size(),
         HCCL_ERROR(
-            "[InsTempBroadcastNHR] Rank [%d], requiredQue [%u] more than templateQueNum [%zu].", myRank_, threadNum_,
-            templateResource.threads.size()),
+            "[InsTempBroadcastNHR][KernelRun] thread num[%u] more than threads size[%zu], rank[%u].", threadNum_,
+            templateResource.threads.size(), myRank_),
         HcclResult::HCCL_E_INTERNAL);
     HCCL_INFO(
-        "[InsTempBroadcastNHR Run]RankID:[%d], root:[%u], channelsPerRank_:[%u]", myRank_, root_, channelsPerRank_);
+        "[InsTempBroadcastNHR Run]RankID:[%u], root:[%u], channelsPerRank_:[%u], maxChannelsPerRank_:[%u]", myRank_,
+        root_, channelsPerRank_, maxChannelsPerRank_);
 
     CHK_RET(PreCopy(tempAlgParams, templateResource.threads));
     CHK_RET(PreSyncSubThreads(templateResource.threads));
