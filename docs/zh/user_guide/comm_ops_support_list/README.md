@@ -1,5 +1,8 @@
 # 通信算子支持度清单
 
+  <!-- npu="960" id6 -->
+- [Ascend 960DT系列产品](comm_ops_support_960.md)
+  <!-- end id6 -->
   <!-- npu="950" id5 -->
 - [Ascend 950PR&950DT系列产品](comm_ops_support_950.md)
   <!-- end id5 -->

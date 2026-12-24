@@ -7,6 +7,27 @@
 - 使用ACL Graph特性时，如果捕获的Graph实例中包含通信算子，则在执行阶段，通信域内所有Rank必须执行由同一次捕获生成的同一个Graph实例。不支持跨不同捕获会话生成的Graph实例配对执行通信操作，即使这些Graph实例的内部算子序列完全相同，也会导致通信算子执行异常。
 - 在单机多容器场景下，建议为所有容器配置相同的IP地址，以避免在性能对比测试中出现相较于裸机环境的性能劣化。
 
+<!-- npu="960" id6 -->
+## Ascend 960DT系列产品
+
+- 昇腾计算模组适配第三方x86服务器的场景，操作系统内核版本需要高于5.18。如不符合此要求，则需要手工安装haveged补熵工具并启动其服务。
+- 单卡多进程场景：
+    由于CCU不支持多进程使用，单卡多进程下，需要保证不同NPU上首个通信域的创建归属于同一组业务进程，以保证CCU被同一组进程的业务占用。<br>若通信算子的展开模式为AICPU_TS（默认值），单卡进程并发数量建议不超过6个。超过时：各进程通信操作相互独立（不依赖其他进程数据）的场景，后触发的操作会排队等待，表现为性能下降；多进程共同参与同一集合通信（如AllReduce，要求所有Rank同时执行）的场景，仍存在因AI CPU核被占满导致集合通信无法完成、任务死锁的风险。<br>若通信算子的展开模式为AIV，不建议单卡多进程并发执行，多个进程之间建议串行执行。<br>请参考以上建议配置。通信算子的展开模式可通过环境变量“HCCL_OP_EXPANSION_MODE”设置。
+- 图模式（Ascend IR）或者图捕获（aclgraph）场景，当通信算法采用默认的AI CPU模式时，若单卡上的并发图数量超过系统为集合通信预留的AI CPU上限（该上限默认为6，但实际可用量可能因其他业务占用而减少）：在AI CPU按序下发（[HCCL_AICPU_ORDER_LAUNCH_ENABLE](./hccl_env/HCCL_AICPU_ORDER_LAUNCH_ENABLE.md)默认开启）且控核查询接口可用、取值合法时，后触发的图会排队等待前序通信算子执行完成，表现为通信性能下降；关闭按序下发，或控核因接口不可用/取值异常而自动降级时，仍可能因AI CPU核被占满导致通信阻塞。此外，若AI CPU核被其他非HCCL业务（如Tiling算子）长期占用导致HCCL可获取的核数不足，同样可能出现通信长时间等待。若怀疑控核未生效，可通过日志关键字`core control symbols are nullptr`或`invalid cpu cnt`确认是否处于降级态。
+- CCU配置方式：HCCL集合通信默认使用AI CPU模式，如需开启CCU，提供如下两种配置方式：
+        1. 通过环境变量开启CCU，通信算子在设备资源允许的情况下优先申请CCU资源，无法获得满足需求的CCU资源时，HCCL会回退为AI CPU模式。配置方法及扩容约束详见[《HCCL_OP_EXPANSION_MODE》](./hccl_env/HCCL_OP_EXPANSION_MODE.md)。
+        2. 基于通信域粒度配置CCU使能，可将CCU通信域独立管理，按需规划使用CCU资源，配置方法详见[HcclCommInitClusterInfoConfig](https://gitcode.com/cann/hcomm/blob/master/docs/zh/api_ref/comm_mgr_c/HcclCommInitClusterInfoConfig.md)。
+    CCU硬件资源规格：
+
+    | CCU模式 | 资源分类 | 单位 | 硬件资源规格 |
+    | --- | --- | --- | --- |
+    | 调度模式 | Channel | 个 | 1024 |
+    | 调度模式 | Loop | 个 | 512 |
+    | 调度模式 | CCU Buffer | KB | 6144 |
+
+    多个通信域算子使用CCU时，按照算子下发顺序从硬件资源池中获取CCU资源，每个通信域独占CCU资源，当算子申请CCU资源发现剩余资源不足时，会回退为AI CPU模式。
+<!-- end id6 -->
+
 <!-- npu="950" id3 -->
 ## Ascend 950PR&950DT系列产品
 
