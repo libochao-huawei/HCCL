@@ -102,6 +102,17 @@ int main()
     });
     other.join();
     bridge.Expect(bridge.instance(), Abi::V920);
+
+    // A different thread cannot consume our pending Instance, even with the right token.
+    CHECK_DEVICE(bridge.init(true) == 0);
+    auto pending = bridge.instance();
+    std::thread foreign([&bridge, pending] {
+        bridge.Expect(pending, Abi::UNKNOWN);
+        CHECK_DEVICE(bridge.init(false) == 0); // Exit with an unconsumed 9.2 Init.
+    });
+    foreign.join();
+    bridge.Expect(pending, Abi::V920);
+
     auto repeat = [&bridge] {
         for (int i = 0; i < 1000; ++i) {
             bridge.Run(false, false);

@@ -49,6 +49,20 @@ bool CheckExports(void* handle)
             return false;
         }
     }
+#ifdef __GLIBC__
+    // Loading native HCCL must not register an extra TLS module for the bridge.
+    void* bridge = dlopen("libhccl_mc2_compat.so", RTLD_NOW | RTLD_NOLOAD);
+    if (!bridge) {
+        return false;
+    }
+    size_t module = 0;
+    const int status = dlinfo(bridge, RTLD_DI_TLS_MODID, &module);
+    dlclose(bridge);
+    if (status != 0 || module != 0) {
+        std::fprintf(stderr, "Unexpected MC2 bridge TLS module: status=%d id=%zu\n", status, module);
+        return false;
+    }
+#endif
     using Select = int (*)(void*, void*, void*, std::string&);
     auto select = reinterpret_cast<Select>(dlsym(handle, symbols[2]));
     std::string name;
@@ -110,6 +124,11 @@ bool CheckClient(bool is910)
             }
             auto exec = create(cmd, name);
             if (!exec || exec->Describe() != name || create(cmd, "invalid")) {
+                return false;
+            }
+            // A failed lookup must not disturb a live executor or the shared registry.
+            auto next = create(cmd, name);
+            if (!next || next == exec || next->Describe() != name || exec->Describe() != name) {
                 return false;
             }
         }

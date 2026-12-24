@@ -10,13 +10,23 @@
 
 #include "adapter.h"
 #ifdef HOST_COMPILE
+#include <atomic>
 #include <cstring>
 #include <dlfcn.h>
 #include "acl/acl_rt.h"
+#else
+#include <cstdint>
+#include <pthread.h>
 #endif
 
 namespace mc2_legacy {
 #ifdef HOST_COMPILE
+static std::atomic<const HostCallbacks*> hostCallbacks{nullptr};
+extern "C" __attribute__((visibility("default"))) void HcclMc2BindHost(const HostCallbacks* callbacks)
+{
+    hostCallbacks.store(callbacks);
+}
+
 Abi Detect(void* pc)
 {
     // Only the installed MC2 client is expected to use these private entries.
@@ -48,7 +58,37 @@ Abi Detect(void* pc)
 // 9.2 calls Init (even for false) immediately before Instance on this thread.
 // 9.1 starts at Instance. This protocol cannot identify unknown server builds.
 enum class DeviceCallState { IDLE, INIT_920, INSTANCE_910, INSTANCE_920 };
-static thread_local DeviceCallState callState = DeviceCallState::IDLE;
+// Store only the enum value, with nullptr denoting IDLE. No per-thread
+// allocation or destructor may outlive the AICPU bridge.
+class DeviceStateKey {
+public:
+    DeviceStateKey() : valid_(pthread_key_create(&key_, nullptr) == 0) {}
+    ~DeviceStateKey()
+    {
+        if (valid_) {
+            pthread_key_delete(key_);
+        }
+    }
+
+    DeviceCallState Get() const
+    {
+        if (!valid_) {
+            return DeviceCallState::IDLE;
+        }
+        return static_cast<DeviceCallState>(reinterpret_cast<uintptr_t>(pthread_getspecific(key_)));
+    }
+
+    bool Set(DeviceCallState state) const
+    {
+        return valid_ && pthread_setspecific(key_, reinterpret_cast<void*>(static_cast<uintptr_t>(state))) == 0;
+    }
+
+private:
+    pthread_key_t key_{};
+    bool valid_;
+};
+
+static DeviceStateKey callState;
 #endif
 
 #define MC2_INSTANCE "_ZN8ops_hccl21CollAlgExecRegistryV28InstanceEv"
@@ -86,15 +126,13 @@ MC2_ENTRY void* BridgeInstance()
 #ifdef HOST_COMPILE
     return Token(MC2_CALLER());
 #else
-    switch (callState) {
+    switch (callState.Get()) {
         case DeviceCallState::IDLE:
-            callState = DeviceCallState::INSTANCE_910;
-            return Token(Abi::V910);
+            return Token(callState.Set(DeviceCallState::INSTANCE_910) ? Abi::V910 : Abi::UNKNOWN);
         case DeviceCallState::INIT_920:
-            callState = DeviceCallState::INSTANCE_920;
-            return Token(Abi::V920);
+            return Token(callState.Set(DeviceCallState::INSTANCE_920) ? Abi::V920 : Abi::UNKNOWN);
         default:
-            callState = DeviceCallState::IDLE;
+            callState.Set(DeviceCallState::IDLE);
             return Token(Abi::UNKNOWN);
     }
 #endif
@@ -106,17 +144,24 @@ MC2_ENTRY std::unique_ptr<Executor> BridgeFactory(void* self, int cmd, const std
     if (self != &token910 && self != &token920) {
         return nullptr;
     }
+    const auto* callbacks = hostCallbacks.load();
+    if (callbacks == nullptr) {
+        return nullptr;
+    }
+    return std::unique_ptr<Executor>(callbacks->create(*static_cast<Abi*>(self), cmd, name));
 #else
     // Consume the pending Instance even when the token or route is invalid.
-    const auto state = callState;
-    callState = DeviceCallState::IDLE;
+    const auto state = callState.Get();
+    if (!callState.Set(DeviceCallState::IDLE)) {
+        return nullptr;
+    }
     const bool valid910 = state == DeviceCallState::INSTANCE_910 && self == &token910;
     const bool valid920 = state == DeviceCallState::INSTANCE_920 && self == &token920;
     if (!valid910 && !valid920) {
         return nullptr;
     }
-#endif
     return std::unique_ptr<Executor>(Mc2Create(*static_cast<Abi*>(self), cmd, name));
+#endif
 }
 #ifdef HOST_COMPILE
 // The released selectors have no state.
@@ -130,7 +175,8 @@ MC2_ENTRY Select BridgeRun asm(MC2_RUN);
 MC2_ENTRY int BridgeRun(void*, void* param, void* topo, std::string& name)
 {
     auto abi = MC2_CALLER();
-    return Mc2Select(abi, param, topo, name);
+    const auto* callbacks = hostCallbacks.load();
+    return callbacks == nullptr ? LEGACY_NOT_SUPPORTED : callbacks->select(abi, param, topo, name);
 }
 // 9.1 and 9.2 resolve this entry during capability discovery but allocate resources locally.
 // Never pass a legacy resource context into the native HCCL implementation.
@@ -146,13 +192,13 @@ MC2_ENTRY int BridgeResource(void*, void*, void*, void*, void*, void**, bool&, c
 MC2_ENTRY int BridgeInit(bool supported) asm(MC2_INIT);
 MC2_ENTRY int BridgeInit(bool supported)
 {
-    if (callState != DeviceCallState::IDLE) {
-        callState = DeviceCallState::IDLE;
+    if (callState.Get() != DeviceCallState::IDLE) {
+        callState.Set(DeviceCallState::IDLE);
         return -1;
     }
     const int ret = Mc2Init(supported);
-    if (ret == 0) {
-        callState = DeviceCallState::INIT_920;
+    if (ret == 0 && !callState.Set(DeviceCallState::INIT_920)) {
+        return -1;
     }
     return ret;
 }

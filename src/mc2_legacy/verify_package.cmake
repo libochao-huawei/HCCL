@@ -8,6 +8,20 @@
 # See LICENSE in the root of the software repository for the full text of the License.
 # -----------------------------------------------------------------------------------------------------------
 
+# The Host bridge must not add a TLS module. Device algorithms may inherit
+# TLS from native HCCL, so report the segment and continue checking exports.
+function(mc2_check_tls library severity)
+    execute_process(COMMAND "${CMAKE_READELF}" -lW "${library}"
+        RESULT_VARIABLE status OUTPUT_VARIABLE headers ERROR_VARIABLE error)
+    if(NOT "${status}" STREQUAL "0")
+        message(FATAL_ERROR "MC2 readelf failed: ${CMAKE_READELF} -lW ${library}\n"
+            "status=${status}\nstderr=${error}")
+    endif()
+    if(headers MATCHES "[\n\r][ \t]*(TLS[ \t]+[^\r\n]*)")
+        message(${severity} "MC2 bridge contains PT_TLS: ${library}\n${CMAKE_MATCH_1}")
+    endif()
+endfunction()
+
 # The 9.2 server treats Init as optional. Missing it would select the 9.1 vtable.
 if(TARGET scatter_aicpu_kernel)
     if(NOT CMAKE_READELF)
@@ -21,6 +35,7 @@ if(TARGET scatter_aicpu_kernel)
 endif()
 
 if(DEFINED MC2_DEVICE_SO)
+    mc2_check_tls("${MC2_DEVICE_SO}" STATUS)
     execute_process(COMMAND "${CMAKE_READELF}" --dyn-syms --wide "${MC2_DEVICE_SO}"
         RESULT_VARIABLE status OUTPUT_VARIABLE symbols)
     if(NOT status EQUAL 0)
@@ -67,6 +82,7 @@ foreach(lib IN ITEMS hccl hccl_mc2_compat)
     endif()
 endforeach()
 
+mc2_check_tls("${MC2_LIB_DIR}/libhccl_mc2_compat.so" FATAL_ERROR)
 execute_process(COMMAND "${CMAKE_READELF}" -d "${MC2_LIB_DIR}/libhccl.so"
     RESULT_VARIABLE status OUTPUT_VARIABLE dynamic)
 if(NOT status EQUAL 0 OR NOT dynamic MATCHES "[(]NEEDED[)][^\n]*\\[libhccl_mc2_compat[.]so\\]")

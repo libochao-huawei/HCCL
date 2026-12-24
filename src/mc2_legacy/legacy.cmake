@@ -23,17 +23,30 @@ if(NOT STATIC_MODE AND NOT HCCL_CANN_COMPAT_850 AND NOT "$ENV{HCCL_MC2_LEGACY}" 
         set(bridge_map "${CMAKE_CURRENT_LIST_DIR}/device.map")
     endif()
 
-    # Pull only referenced objects from the current source tree. Keep the
-    # executor registration units explicitly, as they rely on static constructors.
-    get_target_property(sources ${native} SOURCES)
-    list(FILTER sources INCLUDE REGEX "[.](cc|cpp)$")
-    set(registrations ${sources})
-    list(FILTER registrations INCLUDE REGEX "/ins_v2_all_(to_all_v_sole_executor|reduce_((sole|parallel|omnipipe)_executor|sequence_executor_aicpu(_3level)?))[.]cc$")
-    list(REMOVE_ITEM sources ${registrations})
     get_target_property(libs ${native} LINK_LIBRARIES)
-    add_library(mc2_algorithms STATIC ${sources})
-    add_library(mc2_adapter OBJECT ${CMAKE_CURRENT_LIST_DIR}/adapter.cc ${registrations})
-    foreach(target IN ITEMS mc2_algorithms mc2_adapter)
+    # Host adapters use the native registry. Only the AICPU bridge needs its own algorithms.
+    set(adapter_targets mc2_adapter)
+    if(PRODUCT_SIDE STREQUAL "host")
+        add_library(mc2_adapter OBJECT ${CMAKE_CURRENT_LIST_DIR}/adapter.cc)
+        target_sources(hccl PRIVATE $<TARGET_OBJECTS:mc2_adapter>)
+        add_library(hccl_mc2_compat SHARED ${CMAKE_CURRENT_LIST_DIR}/bridge.cc)
+        target_link_libraries(hccl_mc2_compat PRIVATE runtime_headers acl_rt)
+    else()
+        # Pull only referenced objects from the current source tree. Keep the
+        # executor registration units explicitly, as they rely on static constructors.
+        get_target_property(sources ${native} SOURCES)
+        list(FILTER sources INCLUDE REGEX "[.](cc|cpp)$")
+        # Keep retry TLS in the native kernel only.
+        list(REMOVE_ITEM sources "${CMAKE_CURRENT_SOURCE_DIR}/common/log.cc")
+        list(APPEND sources "${CMAKE_CURRENT_LIST_DIR}/log.cc")
+        set(registrations ${sources})
+        list(FILTER registrations INCLUDE REGEX "/ins_v2_all_(to_all_v_sole_executor|reduce_((sole|parallel|omnipipe)_executor|sequence_executor_aicpu(_3level)?))[.]cc$")
+        list(REMOVE_ITEM sources ${registrations})
+        add_library(mc2_algorithms STATIC ${sources})
+        add_library(mc2_adapter OBJECT ${CMAKE_CURRENT_LIST_DIR}/adapter.cc ${registrations})
+        list(APPEND adapter_targets mc2_algorithms)
+    endif()
+    foreach(target IN LISTS adapter_targets)
         foreach(prop IN ITEMS INCLUDE_DIRECTORIES COMPILE_OPTIONS COMPILE_DEFINITIONS)
             get_target_property(values ${native} ${prop})
             if(values)
@@ -47,21 +60,23 @@ if(NOT STATIC_MODE AND NOT HCCL_CANN_COMPAT_850 AND NOT "$ENV{HCCL_MC2_LEGACY}" 
             $<$<CXX_COMPILER_ID:GNU>:-fno-gnu-unique>)
     endforeach()
 
-    # Localize current C++ definitions before introducing the old entry points.
-    # No renaming or compiler flags on native HCCL targets.
-    set(group "${CMAKE_CURRENT_BINARY_DIR}/mc2_group.o")
-    set(isolated "${CMAKE_CURRENT_BINARY_DIR}/mc2_isolated.o")
-    add_custom_command(OUTPUT "${isolated}"
-        COMMAND ${CMAKE_CXX_COMPILER} -nostdlib -r -o "${group}"
-            $<TARGET_OBJECTS:mc2_adapter> $<TARGET_FILE:mc2_algorithms>
-        COMMAND ${CMAKE_OBJCOPY} -G Mc2Create -G Mc2Select -G Mc2Init "${group}" "${isolated}"
-        DEPENDS mc2_adapter $<TARGET_OBJECTS:mc2_adapter> mc2_algorithms
-        BYPRODUCTS "${group}" COMMAND_EXPAND_LISTS VERBATIM)
-    add_library(${bridge} SHARED ${CMAKE_CURRENT_LIST_DIR}/bridge.cc "${isolated}")
+    if(NOT PRODUCT_SIDE STREQUAL "host")
+        # Localize current C++ definitions before introducing the old entry points.
+        # No renaming or compiler flags on native HCCL targets.
+        set(group "${CMAKE_CURRENT_BINARY_DIR}/mc2_group.o")
+        set(isolated "${CMAKE_CURRENT_BINARY_DIR}/mc2_isolated.o")
+        add_custom_command(OUTPUT "${isolated}"
+            COMMAND ${CMAKE_CXX_COMPILER} -nostdlib -r -o "${group}"
+                $<TARGET_OBJECTS:mc2_adapter> $<TARGET_FILE:mc2_algorithms>
+            COMMAND ${CMAKE_OBJCOPY} -G Mc2Create -G Mc2Select -G Mc2Init "${group}" "${isolated}"
+            DEPENDS mc2_adapter $<TARGET_OBJECTS:mc2_adapter> mc2_algorithms
+            BYPRODUCTS "${group}" COMMAND_EXPAND_LISTS VERBATIM)
+        add_library(${bridge} SHARED ${CMAKE_CURRENT_LIST_DIR}/bridge.cc "${isolated}")
+        target_link_libraries(${bridge} PRIVATE ${libs})
+    endif()
     target_link_options(${bridge} PRIVATE -Wl,-Bsymbolic,--gc-sections,-z,now,-z,relro,-z,noexecstack
         "-Wl,--version-script=${bridge_map}" $<$<CONFIG:Release>:-s>)
     set_property(TARGET ${bridge} APPEND PROPERTY LINK_DEPENDS "${bridge_map}")
-    target_link_libraries(${bridge} PRIVATE ${libs})
     if(PRODUCT_SIDE STREQUAL "host")
         target_compile_definitions(hccl_mc2_compat PRIVATE HOST_COMPILE _GLIBCXX_USE_CXX11_ABI=0)
         target_link_libraries(hccl_mc2_compat PRIVATE ${CMAKE_DL_LIBS})

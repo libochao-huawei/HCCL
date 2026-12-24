@@ -21,6 +21,16 @@
 
 namespace mc2_legacy {
 namespace {
+#ifdef HOST_COMPILE
+    // The bridge is a dependency of libhccl, so bind only after both are loaded.
+    const HostCallbacks callbacks{Mc2Select, Mc2Create};
+    struct HostBinding {
+        HostBinding() { HcclMc2BindHost(&callbacks); }
+        ~HostBinding() { HcclMc2BindHost(nullptr); }
+    };
+    HostBinding hostBinding;
+#endif
+
     template <class P>
     void Convert(const P& src, OpParam& dst)
     {

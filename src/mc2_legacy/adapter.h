@@ -21,4 +21,13 @@ struct Executor {
 extern "C" Executor* Mc2Create(Abi abi, int cmd, const std::string& name);
 extern "C" int Mc2Select(Abi abi, const void* param, const void* topo, std::string& name);
 extern "C" int Mc2Init(bool supported);
+
+#ifdef HOST_COMPILE
+// Private contract between the two DSOs shipped in the same HCCL package.
+struct HostCallbacks {
+    decltype(&Mc2Select) select;
+    decltype(&Mc2Create) create;
+};
+extern "C" void HcclMc2BindHost(const HostCallbacks* callbacks);
+#endif
 } // namespace mc2_legacy

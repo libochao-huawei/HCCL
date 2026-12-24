@@ -10,6 +10,7 @@
 
 {
     global:
+        HcclMc2BindHost;
         _ZN8ops_hccl13HcclGetAlgResEPvRNS_7OpParamERSt10unique_ptrINS_14InsCollAlgBaseESt14default_deleteIS4_EEPNS_27TopoInfoWithNetLayerDetailsERS3_INS_26AlgResourceCtxSerializableES5_ISB_EEPS0_RbRKNS_16ResPackGraphModeE;
         _ZN8ops_hccl15ExecuteSelectorC1Ev;
         _ZN8ops_hccl15ExecuteSelectorC2Ev;
