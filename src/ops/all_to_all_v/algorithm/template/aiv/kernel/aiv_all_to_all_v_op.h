@@ -39,7 +39,7 @@ using namespace AscendC;
     }                                                                                                 \
     EXPORT_AIV_META_INFO(aiv_alltoallv_large_##type)
 
-// 混合传参（rankSize > 768）入口：公共标量按值 + 表单指针。表布局为 devBuf 槽内 4 段连续
+// 混合传参（rankSize 超过阈值时启用）入口：公共标量按值 + 表单指针。表布局为 devBuf 槽内 4 段连续
 // [sendCounts(rankSize×8)][sendDispls][recvCounts][recvDispls]（host/kernel 两侧约定，无编译期保障），
 // 宏体内按 tablesBase+rankSize×段序 算四段基址构造 ExtraArgsPtr 后复用共享模板（下标访问即 GM 直读）
 #define AIV_ALL_TO_ALL_V_LARGE_BY_PTR_KERNEL_BATCH_DEF(type)                                                     \
