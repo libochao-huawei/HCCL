@@ -385,6 +385,21 @@ inline bool IsDataTypeOrReduceTypeSpecial(const OpParam& opParam)
            || opParam.reduceType == HcclReduceOp::HCCL_REDUCE_PROD;
 }
 
+inline bool IsReduceSequenceNhrAicpuReduceNhrTopoSupported(const TopoInfoWithNetLayerDetails* topoInfo)
+{
+    if (topoInfo == nullptr) {
+        return false;
+    }
+    if (topoInfo->topoLevelNums == TOPO_LEVEL_NUM_2) {
+        return true;
+    }
+    if (topoInfo->topoLevelNums != TOPO_LEVEL_NUM_3) {
+        return false;
+    }
+    return !topoInfo->level0PcieMix && !topoInfo->Level1Nhr && !topoInfo->netLayerDetails.localNetInsSizeOfLayer.empty()
+           && topoInfo->netLayerDetails.localNetInsSizeOfLayer.at(0) > 1;
+}
+
 inline bool Is8BitDataType(const HcclDataType dataType) { return dataType == HcclDataType::HCCL_DATA_TYPE_INT8; }
 
 // AIV_ONLY 选路失败的对外报错前缀(契约文本, 日志采集/用例依赖逐字匹配, 勿改动)

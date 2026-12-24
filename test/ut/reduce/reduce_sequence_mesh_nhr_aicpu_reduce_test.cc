@@ -49,9 +49,12 @@ using ops_hccl::TopoInfoWithNetLayerDetails;
 
 using ops_hccl::LEVEL0_TOPO_MESH_1D_CLOS;
 using ops_hccl::TOPO_LEVEL_NUM_1;
+using ops_hccl::TOPO_LEVEL_NUM_2;
+using ops_hccl::TOPO_LEVEL_NUM_3;
 
 const std::string SEQUENCE_MESH_NHR_AICPU_REDUCE_ALG = "AicpuReduceSequenceMeshNHRAicpuReduce";
 const std::string SOLE_NHR_AICPU_REDUCE_ALG = "AicpuReduceSoleNHRAicpuReduce";
+const std::string SEQUENCE_NHR_AICPU_REDUCE_NHR_ALG = "AicpuReduceSequenceNHRAicpuReduceNHR";
 // 同执行器在产算法，作 costmodel 正控
 const std::string CONCUR_NHR_ALG = "AicpuReduceSequenceMeshConcurNHR";
 
@@ -421,8 +424,12 @@ TEST(ReduceInplaceAttrsContract, SequenceMeshConcurNHRKeeps4GBGateWithInplace)
 
 TEST(ReduceInplaceAttrsContract, SequenceNhrAicpuReduceNHRKeepsFallbackGateWithInplace)
 {
-    const AlgAttrs* attrs = AlgAttrsRegistry::Instance().Get("AicpuReduceSequenceNHRAicpuReduceNHR");
+    const AlgAttrs* attrs = AlgAttrsRegistry::Instance().Get(SEQUENCE_NHR_AICPU_REDUCE_NHR_ALG);
     ASSERT_NE(attrs, nullptr);
+    EXPECT_EQ(attrs->topo.minTopoLevelNum, TOPO_LEVEL_NUM_2);
+    EXPECT_EQ(attrs->topo.maxTopoLevelNum, TOPO_LEVEL_NUM_3);
+    EXPECT_TRUE(attrs->topo.isSupportLevel1Nhr);
+    EXPECT_FALSE(attrs->topo.isSupportLevel0PcieMix);
     EXPECT_TRUE(attrs->op.isSupportInplace);
     ASSERT_NE(attrs->op.opCustomCheck, nullptr);
     // opCustomCheck：仅 64bit / PROD 兜底域放行（保持既有门槛）
@@ -438,4 +445,90 @@ TEST(ReduceInplaceAttrsContract, SequenceNhrAicpuReduceNHRKeepsFallbackGateWithI
     EXPECT_TRUE(admit(HcclDataType::HCCL_DATA_TYPE_FP64, HcclReduceOp::HCCL_REDUCE_SUM));
     EXPECT_TRUE(admit(HcclDataType::HCCL_DATA_TYPE_FP32, HcclReduceOp::HCCL_REDUCE_PROD));
     EXPECT_FALSE(admit(HcclDataType::HCCL_DATA_TYPE_FP32, HcclReduceOp::HCCL_REDUCE_SUM)); // 域外
+
+    ASSERT_NE(attrs->topo.topoPrecondCheck, nullptr);
+    TopoInfoWithNetLayerDetails topo{};
+    topo.topoLevelNums = TOPO_LEVEL_NUM_3;
+    topo.level0Topo = Level0Shape::MESH_1D;
+    topo.netLayerDetails.localNetInsSizeOfLayer = {2, 2};
+    EXPECT_TRUE(attrs->topo.topoPrecondCheck(&topo));
+    topo.level0PcieMix = true;
+    EXPECT_FALSE(attrs->topo.topoPrecondCheck(&topo));
+    topo.level0PcieMix = false;
+    topo.Level1Nhr = true;
+    EXPECT_FALSE(attrs->topo.topoPrecondCheck(&topo));
+    topo.Level1Nhr = false;
+    topo.netLayerDetails.localNetInsSizeOfLayer = {1, 1};
+    EXPECT_FALSE(attrs->topo.topoPrecondCheck(&topo));
+    topo.topoLevelNums = TOPO_LEVEL_NUM_2;
+    EXPECT_TRUE(attrs->topo.topoPrecondCheck(&topo));
+    topo.topoLevelNums = TOPO_LEVEL_NUM_1;
+    EXPECT_FALSE(attrs->topo.topoPrecondCheck(&topo));
+    topo.topoLevelNums = 4;
+    EXPECT_FALSE(attrs->topo.topoPrecondCheck(&topo));
+}
+
+TEST(ReduceMeshNhrAicpuReduceSelector, ThreeLevelSpecialDtypeHonorsTopoMatchGuards)
+{
+    ReduceAutoSelector selector;
+    const std::map<HcclCMDType, std::vector<ops_hccl::HcclAlgoType>> emptyConfig;
+    auto select = [&selector, &emptyConfig](
+                      u32 topoLevelNums, bool level0PcieMix, bool level1Nhr, u32 level0InsSize, std::string& name) {
+        TopoInfoWithNetLayerDetails topo{};
+        topo.topoLevelNums = topoLevelNums;
+        topo.level0Topo = Level0Shape::CLOS;
+        topo.level0PcieMix = level0PcieMix;
+        topo.Level1Nhr = level1Nhr;
+        topo.netLayerDetails.localNetInsSizeOfLayer = {level0InsSize, level0InsSize};
+        ops_hccl::OpParam param{};
+        param.DataDes.dataType = HcclDataType::HCCL_DATA_TYPE_INT64;
+        param.DataDes.count = 1024;
+        param.reduceType = HcclReduceOp::HCCL_REDUCE_SUM;
+        return selector.SelectAicpuAlgo(&topo, param, emptyConfig, name);
+    };
+
+    std::string name;
+    ASSERT_EQ(select(TOPO_LEVEL_NUM_3, false, false, 2, name), SelectorStatus::MATCH);
+    EXPECT_EQ(name, SEQUENCE_NHR_AICPU_REDUCE_NHR_ALG);
+
+    ASSERT_EQ(select(TOPO_LEVEL_NUM_3, true, false, 2, name), SelectorStatus::MATCH);
+    EXPECT_EQ(name, SOLE_NHR_AICPU_REDUCE_ALG);
+
+    ASSERT_EQ(select(TOPO_LEVEL_NUM_3, false, false, 1, name), SelectorStatus::MATCH);
+    EXPECT_EQ(name, SOLE_NHR_AICPU_REDUCE_ALG);
+
+    ASSERT_EQ(select(TOPO_LEVEL_NUM_3, false, true, 2, name), SelectorStatus::MATCH);
+    EXPECT_EQ(name, SOLE_NHR_AICPU_REDUCE_ALG);
+
+    ASSERT_EQ(select(4, false, false, 2, name), SelectorStatus::MATCH);
+    EXPECT_EQ(name, SOLE_NHR_AICPU_REDUCE_ALG);
+}
+
+TEST(ReduceMeshNhrAicpuReduceCost, ThreeLevelFlattenedCostCalibrated)
+{
+    using ops_hccl::ut_helper::MakeLevel;
+    using ops_hccl::ut_helper::MakeTopoInfo;
+    using ops_hccl::ut_helper::Range;
+    using ops_hccl::ut_helper::RangeFrom;
+
+    auto topo = MakeTopoInfo(
+        0, 8,
+        {MakeLevel(RangeFrom(0, 2), ops_hccl::PhysicalLevelView::GLOBAL, {2, 2, 2, 2}, true, COMM_TOPO_1DMESH),
+         MakeLevel(Range(4), ops_hccl::PhysicalLevelView::GLOBAL, {4, 4}),
+         MakeLevel(Range(8), ops_hccl::PhysicalLevelView::GLOBAL, {8})});
+    topo.topoLevelNums = TOPO_LEVEL_NUM_3;
+    for (auto& level : topo.physicalLevels) {
+        level.portNums = {8};
+    }
+
+    std::unique_ptr<InsCollAlgBase> exec
+        = CollAlgExecRegistryV2::Instance().GetAlgExec(HcclCMDType::HCCL_CMD_REDUCE, SEQUENCE_NHR_AICPU_REDUCE_NHR_ALG);
+    ASSERT_NE(exec.get(), nullptr);
+    OpParam param{};
+    param.DataDes.dataType = HcclDataType::HCCL_DATA_TYPE_INT64;
+    param.DataDes.count = 1024;
+    param.reduceType = HcclReduceOp::HCCL_REDUCE_SUM;
+    auto cost = exec->CalcCostCoeff(nullptr, &topo, SEQUENCE_NHR_AICPU_REDUCE_NHR_ALG.c_str(), param);
+    EXPECT_FALSE(cost.empty());
+    EXPECT_EQ(cost.size(), 6u);
 }

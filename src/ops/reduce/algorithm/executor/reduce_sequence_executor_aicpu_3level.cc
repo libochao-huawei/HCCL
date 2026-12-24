@@ -1045,9 +1045,11 @@ REGISTER_EXEC_V2_MULTI(
     InsTempReduceScatterAicpuReduceNHRPcie, InsTempAllGatherNHR, InsTempAllGatherNHR, InsTempAllGatherMesh1D);
 REGISTER_ALG_ATTRS(
     AicpuReduceSequenceNHRAicpuReduceNHR, topo.minTopoLevelNum = TOPO_LEVEL_NUM_2;
-    topo.maxTopoLevelNum = TOPO_LEVEL_NUM_2;
+    topo.maxTopoLevelNum = TOPO_LEVEL_NUM_3;
     topo.supportLevel0Topos = LEVEL0_TOPO_MESH_1D | LEVEL0_TOPO_CLOS | LEVEL0_TOPO_MESH_1D_CLOS;
     topo.isSupportLevel1Nhr = true; topo.isSupportLevel0PcieMix = false; op.isSupportInplace = true;
+    // isSupportLevel1Nhr=true 保持 2 级 L1 NHR 放行；3 级压平要求 L0 对称(非 Level1Nhr)/非 pcieMix/L0>1
+    topo.topoPrecondCheck = IsReduceSequenceNhrAicpuReduceNhrTopoSupported;
     op.opCustomCheck = [](const OpParam& opParam, const TopoInfoWithNetLayerDetails* topo) -> bool {
         return Is64BitDataType(opParam.DataDes.dataType) || opParam.reduceType == HcclReduceOp::HCCL_REDUCE_PROD;
     });

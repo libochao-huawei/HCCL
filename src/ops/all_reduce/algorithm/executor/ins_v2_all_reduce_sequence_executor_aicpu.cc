@@ -1018,7 +1018,7 @@ REGISTER_EXECUTOR_BY_FOUR_TEMPS(
     InsTempAllGatherMesh1D);
 REGISTER_ALG_ATTRS(
     AicpuAllReduceSequenceMeshNHRAicpuReduce, topo.supportLevel0Topos = LEVEL0_TOPO_MESH_1D | LEVEL0_TOPO_MESH_1D_CLOS;
-    topo.maxTopoLevelNum = 2; topo.isSupportLevel0PcieMix = true;
+    topo.maxTopoLevelNum = TOPO_LEVEL_NUM_3; topo.isSupportLevel0PcieMix = true;
     topo.isSupportLevel1Nhr = true; // 框间即 NHR 模板，L1 报 NHR 形态的拓扑（如分轨组网）不应被拦
     topo.topoPrecondCheck = [](const TopoInfoWithNetLayerDetails* topo) -> bool {
         if (topo->level0PcieMix) {

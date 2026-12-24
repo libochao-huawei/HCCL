@@ -9,6 +9,7 @@
  */
 
 #include "reduce_testcase_common.h"
+#include "selected_algo_log_stub.h"
 
 // 两级64bit/PROD场景新算法(AicpuReduceSequenceNHRAicpuReduceNHR)的HCCL_ALGO指定token
 constexpr char REDUCE_SPEC_ALGO_TOKEN[] = "reduce:sequence{nhraicpureduce,nhr}";
@@ -18,6 +19,7 @@ protected:
     void SetUp() override
     {
         unsetenv("HCCL_ALGO"); // auto子模式兜底: 每条用例从干净算法环境开始
+        ResetSelectedAlgoLog();
         ResetAlgEnvConfigInitState();
     }
     void TearDown() override
@@ -183,12 +185,42 @@ TEST_F(ST_REDUCE_AICPU_TEST, st_reduce_aicpu_2level_16rank_int64_sum_root8_nonro
     RunReduceTest(topoMeta, 1024, HcclDataType::HCCL_DATA_TYPE_INT64, HcclReduceOp::HCCL_REDUCE_SUM, 8);
 }
 
-// ST_RD_2L_012: 三级32rank维持原路由选Sole(新算法attrs两级门禁被拒)
+// ST_RD_2L_012: 三级32rank非pcieMix特殊dtype执行正确性(自动选路按cost竞争，选路命中由下方 spec 用例覆盖)
 TEST_F(ST_REDUCE_AICPU_TEST, st_reduce_aicpu_3level_32rank_int64_sum_auto_test)
 {
     TopoMeta topoMeta;
     GenTopoMeta(topoMeta, 2, 2, 8); // 2pod×2srv×8rank=32卡, topoLevelNums=3
     RunReduceTest(topoMeta, 1024, HcclDataType::HCCL_DATA_TYPE_INT64, HcclReduceOp::HCCL_REDUCE_SUM, 0);
+}
+
+// ST_RD_2L_012 spec: 三级32rank非pcieMix + INT64 + SUM 指定新算法，校验实际命中
+TEST_F(ST_REDUCE_AICPU_TEST, st_reduce_aicpu_3level_32rank_int64_sum_spec_test)
+{
+    setenv("HCCL_ALGO", REDUCE_SPEC_ALGO_TOKEN, 1);
+    TopoMeta topoMeta;
+    GenTopoMeta(topoMeta, 2, 2, 8);
+    RunReduceTest(topoMeta, 1024, HcclDataType::HCCL_DATA_TYPE_INT64, HcclReduceOp::HCCL_REDUCE_SUM, 0);
+    ExpectAlgoHitExact("AicpuReduceSequenceNHRAicpuReduceNHR");
+}
+
+// ST_RD_2L_012 spec: 三级32rank非pcieMix + FP64 + SUM 指定新算法，校验实际命中
+TEST_F(ST_REDUCE_AICPU_TEST, st_reduce_aicpu_3level_32rank_fp64_sum_spec_test)
+{
+    setenv("HCCL_ALGO", REDUCE_SPEC_ALGO_TOKEN, 1);
+    TopoMeta topoMeta;
+    GenTopoMeta(topoMeta, 2, 2, 8);
+    RunReduceTest(topoMeta, 1024, HcclDataType::HCCL_DATA_TYPE_FP64, HcclReduceOp::HCCL_REDUCE_SUM, 0);
+    ExpectAlgoHitExact("AicpuReduceSequenceNHRAicpuReduceNHR");
+}
+
+// ST_RD_2L_012 spec: 三级32rank非pcieMix + FP32 + PROD 指定新算法，校验实际命中
+TEST_F(ST_REDUCE_AICPU_TEST, st_reduce_aicpu_3level_32rank_fp32_prod_spec_test)
+{
+    setenv("HCCL_ALGO", REDUCE_SPEC_ALGO_TOKEN, 1);
+    TopoMeta topoMeta;
+    GenTopoMeta(topoMeta, 2, 2, 8);
+    RunReduceTest(topoMeta, 1024, HcclDataType::HCCL_DATA_TYPE_FP32, HcclReduceOp::HCCL_REDUCE_PROD, 0);
+    ExpectAlgoHitExact("AicpuReduceSequenceNHRAicpuReduceNHR");
 }
 
 // ST_RD_2L_013: 单机8rank选路维持单机算法(8KB<8MB阈值选SoleMesh)

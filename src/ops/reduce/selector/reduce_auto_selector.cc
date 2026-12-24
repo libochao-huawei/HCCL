@@ -336,7 +336,9 @@ SelectorStatus ReduceAutoSelector::SelectAicpuAlgo(
     (void)configAlgMap;
     if (topoInfo->topoLevelNums > 1) {
         if (IsDataTypeOrReduceTypeSpecial(opParam)) {
-            if (topoInfo->topoLevelNums == TOPO_LEVEL_NUM_2) {
+            if (topoInfo->topoLevelNums == TOPO_LEVEL_NUM_2
+                || (topoInfo->topoLevelNums == TOPO_LEVEL_3
+                    && IsReduceSequenceNhrAicpuReduceNhrTopoSupported(topoInfo))) {
                 selectAlgName = "AicpuReduceSequenceNHRAicpuReduceNHR";
             } else {
                 selectAlgName = "AicpuReduceSoleNHRAicpuReduce";
