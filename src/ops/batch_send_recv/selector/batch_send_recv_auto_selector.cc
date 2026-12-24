@@ -59,6 +59,14 @@ SelectorStatus BatchSendRecvAutoSelector::SelectAivAlgo(
     HCCL_DEBUG("[BatchSendRecvAutoSelector][%s] start, topoInfo levelNum[%u]", __func__, topoInfo->topoLevelNums);
     (void)configAlgMap;
 
+    if (!topoInfo->level0PcieMix) {
+        HCCL_AIV_NOT_MATCH_LOG(
+            opParam, HCCL_DEBUG,
+            "[BatchSendRecvAutoSelector][%s] aiv is only supported in pcie mix scene, level0PcieMix[%d].", __func__,
+            static_cast<int>(topoInfo->level0PcieMix));
+        return SelectorStatus::NOT_MATCH;
+    }
+
     if (topoInfo->userRankSize > MAX_RANK_SIZE_V) {
         HCCL_AIV_NOT_MATCH_LOG(
             opParam, HCCL_DEBUG, "[BatchSendRecvAutoSelector][%s] rankSize[%u] larger than [%u]", __func__,

@@ -445,7 +445,7 @@ REGISTER_ALG_ATTRS(
     AivBatchSendRecvSoleMesh, topo.maxSupportRankSize = MAX_RANK_SIZE_V; topo.supportLevel0Topos = LEVEL0_TOPO_ANY;
     topo.maxTopoLevelNum = TOPO_LEVEL_NUM_2; topo.isSupportLevel0PcieMix = true;
     topo.topoPrecondCheck = [](const TopoInfoWithNetLayerDetails* topo) -> bool {
-        return !topo->level2UbRtp && !topo->topLevelUboe;
+        return topo->level0PcieMix && !topo->level2UbRtp && !topo->topLevelUboe;
     };);
 
 } // namespace ops_hccl

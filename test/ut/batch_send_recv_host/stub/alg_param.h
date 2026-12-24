@@ -81,8 +81,8 @@ struct TopoInfoWithNetLayerDetails {
     u32 userRank = 0;
     u32 userRankSize = 1;
     Level0Shape level0Topo = Level0Shape::MESH_1D;
+    // 下面三项被 AivBatchSendRecvSoleMesh 注册的 topoPrecondCheck 读取
     bool level0PcieMix = false;
-    // 下面两项只被 AivBatchSendRecvSoleMesh 注册的 topoPrecondCheck 读取
     bool level2UbRtp = false;
     bool topLevelUboe = false;
 };

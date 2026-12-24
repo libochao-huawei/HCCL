@@ -897,7 +897,8 @@ TEST_F(BsrHostTest, RegisteredAttrsGateAivPath)
 
     ASSERT_TRUE(static_cast<bool>(attrs->topo.topoPrecondCheck));
     TopoInfoWithNetLayerDetails topoInfo;
-    // 纯 UB 组网且 level2 不是 UB RTP：AIV 可用
+    EXPECT_FALSE(attrs->topo.topoPrecondCheck(&topoInfo));
+    topoInfo.level0PcieMix = true;
     EXPECT_TRUE(attrs->topo.topoPrecondCheck(&topoInfo));
     // 带 UB RTP 的 level2 或顶层 UBoE：AIV 路径不可用
     topoInfo.level2UbRtp = true;
