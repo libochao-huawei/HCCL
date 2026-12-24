@@ -10,9 +10,11 @@
 
 #include <algorithm>
 #include <array>
+#include <string>
 #include <vector>
 #include <gtest/gtest.h>
 #include "template_utils.h"
+#include "template_utils_log_stub.h"
 
 using namespace ops_hccl;
 
@@ -840,7 +842,8 @@ TEST(CalcDataSplitTest, SplitTableOffsetIsBytesNotElements)
     std::vector<u64> sizeOut;
     std::vector<u64> elemOffset;
     ASSERT_EQ(
-        CalcDataSplitByPortGroupCommon(2, 4, channels, elemCountOut, sizeOut, elemOffset, channels.size()),
+        CalcDataSplitByPortGroupCommon(
+            2, 4, channels, elemCountOut, sizeOut, elemOffset, channels.size(), "ut/SplitTableOffsetIsBytes"),
         HcclResult::HCCL_SUCCESS);
     ASSERT_EQ(elemCountOut.size(), static_cast<size_t>(2));
     EXPECT_EQ(elemCountOut[0], 1u); // 2*6/8 = 1（地板除）
@@ -860,7 +863,8 @@ TEST(CalcDataSplitTest, SplitTableOffsetIsBytesNotElements)
     even1.portGroupSize = 1;
     const std::vector<ChannelInfo> evenChannels = {even0, even1};
     ASSERT_EQ(
-        CalcDataSplitByPortGroupCommon(8, 4, evenChannels, elemCountOut, sizeOut, elemOffset, evenChannels.size()),
+        CalcDataSplitByPortGroupCommon(
+            8, 4, evenChannels, elemCountOut, sizeOut, elemOffset, evenChannels.size(), "ut/SplitTableOffsetIsBytes"),
         HcclResult::HCCL_SUCCESS);
     EXPECT_EQ(elemCountOut[0], 4u);
     EXPECT_EQ(elemCountOut[1], 4u);
@@ -953,3 +957,134 @@ TEST(RhdScratchIsolationFormulaTest, BudgetBasePairingInvariant)
         }
     }
 }
+
+// ==================== 摘要去重状态机 ====================
+
+namespace {
+constexpr u64 DEDUP_DATA_TYPE_SIZE = 4;
+constexpr u32 DEDUP_CHANNEL_NUM = 2;
+
+// 以指定 callSite 走一次生产切分入口；INFO 打开时内部必然经过去重状态机。
+void RunSplitWithCallSite(const char* callSite, u64 totalDataCount)
+{
+    ChannelInfo ch{};
+    ch.portGroupSize = 1;
+    const std::vector<ChannelInfo> channels = {ch, ch};
+    std::vector<u64> elemCountOut;
+    std::vector<u64> sizeOut;
+    std::vector<u64> elemOffset;
+    ASSERT_EQ(
+        CalcDataSplitByPortGroupCommon(
+            totalDataCount, DEDUP_DATA_TYPE_SIZE, channels, elemCountOut, sizeOut, elemOffset, DEDUP_CHANNEL_NUM,
+            callSite),
+        HcclResult::HCCL_SUCCESS);
+    // 去重只影响日志，切分结果必须保持不变。
+    ASSERT_EQ(elemCountOut.size(), static_cast<size_t>(DEDUP_CHANNEL_NUM));
+    EXPECT_EQ(sizeOut[0] + sizeOut[1], totalDataCount * DEDUP_DATA_TYPE_SIZE);
+    EXPECT_EQ(elemOffset[1], sizeOut[0]);
+}
+
+// 用例内控制 INFO 捕获，析构时恢复关闭：断言提前返回（gtest 宏 return）也不会把开关状态
+// 或未清理的日志计数泄漏给后续用例。
+class ScopedInfoLogCapture {
+public:
+    explicit ScopedInfoLogCapture(bool startEnabled = true)
+    {
+        template_utils_log_ut::ResetInfoLogs();
+        template_utils_log_ut::SetInfoLogEnabled(startEnabled);
+    }
+    ~ScopedInfoLogCapture()
+    {
+        template_utils_log_ut::SetInfoLogEnabled(false);
+        template_utils_log_ut::ResetInfoLogs();
+    }
+    ScopedInfoLogCapture(const ScopedInfoLogCapture&) = delete;
+    ScopedInfoLogCapture& operator=(const ScopedInfoLogCapture&) = delete;
+};
+
+// 同一 callSite 重复正文只打印一次；正文变化重新打印；A→B→A 仍被抑制（多正文窗口）。
+// 正文窗口容量为 8：积累到第 9 种正文时最旧一条被 pop_front 淘汰，重新调用第 1 种会再次打印。
+TEST(CalcSplitSummaryDedupTest, RepeatedPayloadLoggedOnce)
+{
+    ScopedInfoLogCapture capture;
+    const char* site = "ut/dedup/repeated";
+    RunSplitWithCallSite(site, 8);
+    EXPECT_EQ(template_utils_log_ut::CountInfoLogs(site), 1u);
+    RunSplitWithCallSite(site, 8);
+    EXPECT_EQ(template_utils_log_ut::CountInfoLogs(site), 1u);
+    RunSplitWithCallSite(site, 16);
+    EXPECT_EQ(template_utils_log_ut::CountInfoLogs(site), 2u);
+    RunSplitWithCallSite(site, 8);
+    EXPECT_EQ(template_utils_log_ut::CountInfoLogs(site), 2u);
+
+    // 扩到 9 种正文（totalDataCount 8、16、…、72）：每种各打印一条，窗口保留最近 8 种。
+    u32 printedPayloads = 2;
+    for (u64 totalDataCount = 24; totalDataCount <= 72; totalDataCount += 8) {
+        RunSplitWithCallSite(site, totalDataCount);
+        ++printedPayloads;
+        EXPECT_EQ(template_utils_log_ut::CountInfoLogs(site), printedPayloads);
+    }
+    EXPECT_EQ(template_utils_log_ut::CountInfoLogs(site), 9u);
+
+    // 第 1 种正文已在第 9 种入窗时被淘汰，重新调用应再打印一条（共 10 条）。
+    RunSplitWithCallSite(site, 8);
+    EXPECT_EQ(template_utils_log_ut::CountInfoLogs(site), 10u);
+}
+
+// INFO 关闭时跳过去重状态机：此前未记录过的正文在打开后仍应打印。
+// 两段各自用守卫包住：任一断言失败提前返回，析构仍会恢复开关，不污染后续用例。
+TEST(CalcSplitSummaryDedupTest, InfoDisabledSkipsDedupState)
+{
+    const char* site = "ut/dedup/info-off";
+    {
+        ScopedInfoLogCapture capture(false);
+        RunSplitWithCallSite(site, 8);
+        EXPECT_EQ(template_utils_log_ut::CountInfoLogs(site), 0u);
+    }
+    {
+        ScopedInfoLogCapture capture;
+        RunSplitWithCallSite(site, 8);
+        EXPECT_EQ(template_utils_log_ut::CountInfoLogs(site), 1u);
+    }
+}
+
+// 容量越限：新增 callSite 使槽位数达到 CAP 时触发 clear（修复前此处为悬垂引用 UAF）。
+// 去重表为进程级 thread_local、用例间不复位：全量执行时前序用例已占 ut/dedup/repeated、
+// ut/dedup/info-off 两槽，clear 实际发生在插入第 63 个新 callSite 之前；单独执行本用例则
+// 发生在第 65 个插入之前。断言只验证 clear 前后的日志与去重语义，不绑定具体触发位置。
+// 清空后状态仍正确：clear 后重新插入的 callSite 保持去重，被 clear 淘汰的 callSite 重新打印。
+TEST(CalcSplitSummaryDedupTest, CallSiteCapacityOverflowClearsState)
+{
+    ScopedInfoLogCapture capture;
+    const std::string prefix = "ut/dedup/cap65/";
+    for (int i = 0; i < 65; ++i) {
+        const std::string site = prefix + std::to_string(i);
+        RunSplitWithCallSite(site.c_str(), 8);
+    }
+    EXPECT_EQ(template_utils_log_ut::CountInfoLogs(prefix), 65u);
+
+    RunSplitWithCallSite((prefix + "64").c_str(), 8);
+    EXPECT_EQ(template_utils_log_ut::CountInfoLogs(prefix), 65u);
+    RunSplitWithCallSite((prefix + "0").c_str(), 8);
+    EXPECT_EQ(template_utils_log_ut::CountInfoLogs(prefix), 66u);
+}
+
+// 100 个不同 callSite：容量边界多次滚过后不崩溃，状态与最近/淘汰语义一致。
+TEST(CalcSplitSummaryDedupTest, CallSiteCapacityBoundaryAt100)
+{
+    ScopedInfoLogCapture capture;
+    const std::string prefix = "ut/dedup/cap100/";
+    for (int i = 0; i < 100; ++i) {
+        const std::string site = prefix + std::to_string(i);
+        RunSplitWithCallSite(site.c_str(), 8);
+    }
+    EXPECT_EQ(template_utils_log_ut::CountInfoLogs(prefix), 100u);
+
+    // 边界滚过后的语义：最近若干 callSite 仍被去重，更早的已被淘汰；末尾 99 仍应去重，0 应重新打印。
+    // 精确幸存集合受套件内前序用例残留状态影响（去重表为进程级 thread_local，用例间不复位），此处不绑定具体集合。
+    RunSplitWithCallSite((prefix + "99").c_str(), 8);
+    EXPECT_EQ(template_utils_log_ut::CountInfoLogs(prefix), 100u);
+    RunSplitWithCallSite((prefix + "0").c_str(), 8);
+    EXPECT_EQ(template_utils_log_ut::CountInfoLogs(prefix), 101u);
+}
+} // namespace

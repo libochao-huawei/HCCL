@@ -16,9 +16,11 @@
 #include <map>
 #include <set>
 #include <string>
+#include <tuple>
 #include <vector>
 #include <memory>
 #include <mutex>
+#include <unordered_map>
 #include <cstdlib> // 包含getenv函数
 #include <cstring> // 包含strcmp函数
 #include <cstddef>
@@ -3007,9 +3009,71 @@ HcclResult HcclGetChannel(
     return HCCL_SUCCESS;
 }
 
+namespace {
+
+    // 同一通信域内通道建链结果在稳定配置下跨算子重复，打印摘要在重复时收敛为一行。
+    // 键为 (comm, channelHandle, tag, opType)：前两者标识通信域与通道，tag/opType 标识实际通信
+    // 操作——数据量、拓扑、算法和通道变化都可能改变分配结果，不能只按建链字段去重。
+    struct ChannelAllocSummary {
+        u64 remoteCclBufferAddr;
+        u64 remoteCclBufferSize;
+        u32 remoteRank;
+        u32 protocol;
+        u32 portGroupSize;
+        u32 dieId;
+    };
+
+    // thread_local：仓内《编码与安全》对纯线程本地缓存有豁免（scatter.cc 的 g_notifiesMap 先例），
+    // 且 BuildChannelInfo 只在本调用线程执行，无需跨线程同步。
+    // 键包含 tag/opType：多算子共用同一通道时各自保留一条记录，交替执行时仍能命中各自的摘要，
+    // 不会因为互相覆盖而反复打印完整摘要；tag 是定长 char 数组，比较开销可忽略。
+    using ChannelSummaryKey = std::tuple<HcclComm, ChannelHandle, std::string, u32>;
+    thread_local std::map<ChannelSummaryKey, ChannelAllocSummary> g_channelSummaryCache;
+    // 有界记录：comm 反复创建销毁/地址复用时避免条目无界增长，越限整体清空（日志去重状态无需精确）。
+    constexpr size_t CHANNEL_SUMMARY_CACHE_CAP = 4096;
+
+    // 建链上下文：把日志键字段（tag/opType）与建链身份字段（userRank/remoteMemAccessEnabled）打包传递，
+    // 控制住 BuildChannelInfo 的参数个数（仓内规范：参数超过 6 个须封装结构体）。
+    struct ChannelBuildContext {
+        u32 userRank;
+        bool remoteMemAccessEnabled;
+        const char* tag;
+        u32 opType;
+    };
+
+    void ReportChannelAllocSummary(
+        HcclComm comm, ChannelHandle channelHandle, const char* tag, u32 opType, const ChannelAllocSummary& summary)
+    {
+        // INFO 关闭（生产默认）时不构造 key、不维护缓存，避免每次建链白付字符串拷贝与 map 查找开销，
+        // 与切分摘要的门控写法保持一致；同时保证关闭期间不写缓存，运行期打开 INFO 后首条摘要立即可见。
+        if (!UNLIKELY(HcclCheckLogLevel(HCCL_LOG_INFO))) {
+            return;
+        }
+        const ChannelSummaryKey key{comm, channelHandle, tag, opType};
+        auto it = g_channelSummaryCache.find(key);
+        if (it != g_channelSummaryCache.end() && it->second.remoteCclBufferAddr == summary.remoteCclBufferAddr
+            && it->second.remoteCclBufferSize == summary.remoteCclBufferSize
+            && it->second.remoteRank == summary.remoteRank && it->second.protocol == summary.protocol
+            && it->second.portGroupSize == summary.portGroupSize && it->second.dieId == summary.dieId) {
+            // 稳定配置下同一通道的分配结果未变化，直接静默返回，避免逐算子重复展开。
+            return;
+        }
+        if (g_channelSummaryCache.size() >= CHANNEL_SUMMARY_CACHE_CAP) {
+            g_channelSummaryCache.clear();
+        }
+        g_channelSummaryCache[key] = summary;
+        HCCL_INFO(
+            "[BuildChannelInfo]tag[%s] opType[%u] remoteRank[%u] protocol[%u] portGroupSize[%u] dieId[%u] "
+            "remoteCclBufferAddr[0x%llx] remoteCclBufferSize[%llu]",
+            tag, opType, summary.remoteRank, summary.protocol, summary.portGroupSize, summary.dieId,
+            summary.remoteCclBufferAddr, summary.remoteCclBufferSize);
+    }
+
+} // namespace
+
 static HcclResult BuildChannelInfo(
-    HcclComm comm, const HcclChannelDesc& channelDesc, ChannelHandle channelHandle, u32 userRank,
-    bool remoteMemAccessEnabled, MemRegInfo& memRegInfo, ChannelInfo& channel)
+    HcclComm comm, const HcclChannelDesc& channelDesc, ChannelHandle channelHandle, const ChannelBuildContext& buildCtx,
+    MemRegInfo& memRegInfo, ChannelInfo& channel)
 {
     // 对于真实建链的链路进行填充
     channel.isValid = true;
@@ -3024,35 +3088,37 @@ static HcclResult BuildChannelInfo(
     const uint32_t portSizeTypeSize = sizeof(portSizeType);
     portSizeType portSize = 0;
     CHK_RET(HcclRankGraphGetEndpointInfo(
-        comm, userRank, &localEndpoint, ENDPOINT_ATTR_BW_COEFF, portSizeTypeSize, static_cast<void*>(&portSize)));
+        comm, buildCtx.userRank, &localEndpoint, ENDPOINT_ATTR_BW_COEFF, portSizeTypeSize,
+        static_cast<void*>(&portSize)));
     channel.portGroupSize = portSize;
     CHK_PRT_RET(
-        portSize == 0, HCCL_ERROR("[HcclGetChannelImpl] userRank [%d], portSize [%u] is 0.", userRank, portSize),
+        portSize == 0,
+        HCCL_ERROR("[HcclGetChannelImpl] userRank [%d], portSize [%u] is 0.", buildCtx.userRank, portSize),
         HcclResult::HCCL_E_INTERNAL);
     EndpointAttrDieId dieId = INVALID_VALUE_RANKID;
     const uint32_t dieIdSize = sizeof(EndpointAttrDieId);
     HcclResult dieIdRet = HcclRankGraphGetEndpointInfo(
-        comm, userRank, &localEndpoint, ENDPOINT_ATTR_DIE_ID, dieIdSize, static_cast<void*>(&dieId));
+        comm, buildCtx.userRank, &localEndpoint, ENDPOINT_ATTR_DIE_ID, dieIdSize, static_cast<void*>(&dieId));
     if (dieIdRet == HCCL_SUCCESS) {
         channel.dieId = dieId;
     } else {
         HCCL_WARNING(
             "[HcclGetChannelImpl] failed to get dieId for userRank[%u], remoteRank[%u], "
             "ret[0x%016llx]. POD convergence adjustment will not be used for this channel.",
-            userRank, channel.remoteRank, HCCL_ERROR_CODE(dieIdRet));
+            buildCtx.userRank, channel.remoteRank, HCCL_ERROR_CODE(dieIdRet));
     }
 #endif
     void* remoteCclBufferAddr = nullptr;
     uint64_t remoteCclBufferSize = 0;
     CHK_RET(HcclChannelGetHcclBuffer(comm, channelHandle, &remoteCclBufferAddr, &remoteCclBufferSize));
     channel.remoteCclMem = HcclMem{HCCL_MEM_TYPE_DEVICE, remoteCclBufferAddr, remoteCclBufferSize};
-    HCCL_INFO(
-        "[%s]remoteRank[%u] protocol[%u] portGroupSize[%u] dieId[%u] "
-        "remoteCclBufferAddr[0x%llx] remoteCclBufferSize[%u]",
-        __func__, channelDesc.remoteRank, channelDesc.channelProtocol, channel.portGroupSize, channel.dieId,
-        remoteCclBufferAddr, remoteCclBufferSize);
+    ReportChannelAllocSummary(
+        comm, channelHandle, buildCtx.tag, buildCtx.opType,
+        ChannelAllocSummary{
+            reinterpret_cast<u64>(remoteCclBufferAddr), remoteCclBufferSize, channelDesc.remoteRank,
+            static_cast<u32>(channelDesc.channelProtocol), channel.portGroupSize, channel.dieId});
 
-    if (remoteMemAccessEnabled) {
+    if (buildCtx.remoteMemAccessEnabled) {
         CHK_RET(GetGraphModeBuffers(comm, channelHandle, memRegInfo.inputBuffTag, memRegInfo.outputBuffTag, channel));
     }
     return HCCL_SUCCESS;
@@ -3083,11 +3149,11 @@ HcclResult HcclGetChannelImpl(
         CHK_RET(HcclChannelAcquire(comm, commEngine, channelRequest.data(), channelNum, levelNChannels.data()));
     }
 
+    const ChannelBuildContext buildCtx{
+        resCtxHost->topoInfo.userRank, remoteMemAccessEnabled, param.tag, static_cast<u32>(param.opType)};
     for (u32 idx = 0; idx < channelNum; idx++) {
         ChannelInfo channel;
-        CHK_RET(BuildChannelInfo(
-            comm, channelRequest[idx], levelNChannels[idx], resCtxHost->topoInfo.userRank, remoteMemAccessEnabled,
-            memRegInfo, channel));
+        CHK_RET(BuildChannelInfo(comm, channelRequest[idx], levelNChannels[idx], buildCtx, memRegInfo, channel));
         resCtxHost->channels[level].push_back(channel);
     }
     return HCCL_SUCCESS;

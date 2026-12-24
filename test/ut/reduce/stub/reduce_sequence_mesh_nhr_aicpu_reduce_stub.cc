@@ -370,8 +370,10 @@ HcclResult PostSyncInterThreads(
 // ---------- 模板公共工具桩 ----------
 HcclResult CalcDataSplitByPortGroupCommon(
     const u64 totalDataCount, const u64 dataTypeSize, const std::vector<ChannelInfo>& channels,
-    std::vector<u64>& elemCountOut, std::vector<u64>& sizeOut, std::vector<u64>& elemOffset, const u32 channelsPerRank)
+    std::vector<u64>& elemCountOut, std::vector<u64>& sizeOut, std::vector<u64>& elemOffset, const u32 channelsPerRank,
+    const char* callSite)
 {
+    (void)callSite;
     // 与生产同形的分片公式：空实现会使模板索引空向量，保留加权分片（末通道吃余量）
     elemCountOut.clear();
     sizeOut.clear();

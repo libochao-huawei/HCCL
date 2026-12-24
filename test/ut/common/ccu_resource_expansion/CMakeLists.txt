@@ -59,8 +59,10 @@ add_executable(ccu_resource_expansion_test
     hostdpu_graph_mode_mem_reg_test.cc
     check_hostdpu_only_test.cc
     ccu_kernel_negotiation_test.cc
+    channel_alloc_summary_test.cc
     stub/hcomm_stub.cc
     stub/op_common_stub.cc
+    stub/channel_summary_log_stub.cc
     stub/hostdpu_feature_negotiation_stub.cc
     ${PROJECT_SOURCE_DIR}/src/ops/all_reduce/all_reduce.cc
     ${PROJECT_SOURCE_DIR}/src/ops/op_common/op_common.cc

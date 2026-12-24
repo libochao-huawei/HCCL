@@ -452,7 +452,8 @@ HcclResult InsTempScatterRHD::RunRHD(
         std::vector<u64> sizeOut;
         std::vector<u64> elemOffset;
         CHK_RET(CalcDataSplitByPortGroupCommon(
-            seg.len / dataTypeSize, dataTypeSize, peerIt->second, elemCountOut, sizeOut, elemOffset, channelNum));
+            seg.len / dataTypeSize, dataTypeSize, peerIt->second, elemCountOut, sizeOut, elemOffset, channelNum,
+            "ScatterRHD/Send"));
         HCCL_INFO(
             "[RHD-Scatter] step=%u phase=%u peer=%u seg=[%u,%u) bytes=[%llu,%llu) channels=%u", step.step,
             static_cast<u32>(step.phase), step.peerAlgRank, step.segStartUnit, step.segEndUnit, seg.offset, seg.len,

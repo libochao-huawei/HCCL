@@ -11,14 +11,64 @@
 #include "template_utils.h"
 #include "utils.h"
 
+#include <deque>
 #include <limits>
+#include <map>
 #include <numeric>
+#include <string>
 constexpr u32 DIE_NUM_1 = 1;
 constexpr u32 DIE_NUM_2 = 2;
 namespace ops_hccl {
 constexpr double POD_PORT_GROUP_DIVISOR = 2.0; // Pod场景下端口组对半分
 constexpr u32 MIN_PORT_NUM_LAYERS = 2;
 constexpr double FIXED_PARALLEL_SPLIT_RATIO = 0.5;
+
+namespace {
+    // 端口/通道分配摘要在稳定配置下逐算子重复。摘要内容完全一致时抑制重复打印；
+    // 数据量、数据类型、通道分组、分层比例任一变化都会改变摘要正文，从而重新完整打印。
+    // thread_local：切分函数只在本调用线程执行，无需加锁；按调用点分槽，避免不同模板
+    // 交替调用时互相覆盖、导致每次都判为"变化"而失去去重效果。
+    // 每个槽位保留最近若干个不同正文而不是只保留最后一条：同一调用点按 remoteRank/level
+    // 交替产生 A/B 两种正文时，A→B→A→B 也不会每次都重新打印。
+    thread_local std::map<std::string, std::deque<std::string>> g_recentSplitSummaries;
+    constexpr size_t SPLIT_SUMMARY_CALLSITE_CAP = 64;
+    constexpr size_t SPLIT_SUMMARY_VARIANTS_PER_SITE = 8;
+
+    void ReportSplitSummaryIfChanged(const char* callSite, const std::string& payload)
+    {
+        std::string summary = std::string("[") + callSite + "] " + payload;
+        auto slot = g_recentSplitSummaries.find(callSite);
+        if (slot != g_recentSplitSummaries.end()) {
+            for (const auto& item : slot->second) {
+                if (item == summary) {
+                    return;
+                }
+            }
+        }
+        // 容量判断必须在绑定槽位引用之前：clear() 会析构全部节点，此前取得的引用随即悬垂（UAF）。
+        if (slot == g_recentSplitSummaries.end() && g_recentSplitSummaries.size() >= SPLIT_SUMMARY_CALLSITE_CAP) {
+            g_recentSplitSummaries.clear();
+        }
+        auto& recent = g_recentSplitSummaries[callSite];
+        if (recent.size() >= SPLIT_SUMMARY_VARIANTS_PER_SITE) {
+            recent.pop_front();
+        }
+        recent.push_back(summary);
+        HCCL_INFO("%s", summary.c_str());
+    }
+
+    std::string FormatPortGroupList(const std::vector<u32>& portGroups)
+    {
+        std::string ports;
+        for (size_t i = 0; i < portGroups.size(); ++i) {
+            if (i != 0) {
+                ports += ',';
+            }
+            ports += std::to_string(portGroups[i]);
+        }
+        return ports;
+    }
+} // namespace
 
 HcclResult GetAlgRank(const u32 virtRank, const std::vector<u32>& rankIds, u32& algRank)
 {
@@ -398,7 +448,8 @@ HcclResult RhdBuildUnitSizes(u32 rankSize, const std::vector<u64>& allRankSliceS
 
 HcclResult CalcDataSplitByPortGroupCommon(
     const u64 totalDataCount, const u64 dataTypeSize, const std::vector<ChannelInfo>& channels,
-    std::vector<u64>& elemCountOut, std::vector<u64>& sizeOut, std::vector<u64>& elemOffset, const u32 channelsPerRank)
+    std::vector<u64>& elemCountOut, std::vector<u64>& sizeOut, std::vector<u64>& elemOffset, const u32 channelsPerRank,
+    const char* callSite)
 {
     elemCountOut.clear();
     sizeOut.clear();
@@ -412,9 +463,17 @@ HcclResult CalcDataSplitByPortGroupCommon(
         const auto& ch = channels[i];
         portGroups.push_back(ch.portGroupSize);
         totalPorts += ch.portGroupSize;
-        HCCL_INFO(
-            "[CalcDataSplitByPortGroup] ch.portGroupSize[%u], totalPorts[%u], channelsPerRank[%u]", ch.portGroupSize,
-            totalPorts, channelsPerRank);
+    }
+    // 逐通道打印收敛为一条生效分配摘要：使用者需要的是完整生效结果，
+    // 而不是任务循环里不断累加的中间量；内容不变的后续调用不再重复打印。
+    // INFO 关闭时不构造 payload，也不进入去重状态机（省去多次 to_string/拼接/比较）。
+    if (UNLIKELY(HcclCheckLogLevel(HCCL_LOG_INFO))) {
+        ReportSplitSummaryIfChanged(
+            callSite, "totalDataCount[" + std::to_string(totalDataCount) + "] dataTypeSize["
+                          + std::to_string(dataTypeSize) + "] channelsPerRank[" + std::to_string(channelsPerRank)
+                          + "] totalPorts[" + std::to_string(totalPorts) + "] channelNum["
+                          + std::to_string(portGroups.size()) + "] portGroupSize[" + FormatPortGroupList(portGroups)
+                          + "]");
     }
 
     u32 channelsize = portGroups.size();
@@ -468,13 +527,15 @@ HcclResult CalcDataSplitByPortGroupZAxisDetour(
     std::vector<ChannelInfo> level0Chs(channels.begin(), channels.begin() + level0ChannelNumPerRank);
     std::vector<u64> l0ElemCount, l0Size, l0Offset;
     CHK_RET(CalcDataSplitByPortGroupCommon(
-        level0DataCount, dataTypeSize, level0Chs, l0ElemCount, l0Size, l0Offset, level0ChannelNumPerRank));
+        level0DataCount, dataTypeSize, level0Chs, l0ElemCount, l0Size, l0Offset, level0ChannelNumPerRank,
+        "CalcDataSplitByPortGroupZAxisDetour/level0"));
 
     std::vector<ChannelInfo> level1Chs(channels.begin() + level0ChannelNumPerRank, channels.end());
     std::vector<u64> l1ElemCount, l1Size, l1Offset;
 
     CHK_RET(CalcDataSplitByPortGroupCommon(
-        level1DataCount, dataTypeSize, level1Chs, l1ElemCount, l1Size, l1Offset, level1ChannelNumPerRank));
+        level1DataCount, dataTypeSize, level1Chs, l1ElemCount, l1Size, l1Offset, level1ChannelNumPerRank,
+        "CalcDataSplitByPortGroupZAxisDetour/level1"));
     u64 level0TotalSize = 0;
     for (auto sz : l0Size) {
         level0TotalSize += sz;
@@ -490,12 +551,17 @@ HcclResult CalcDataSplitByPortGroupZAxisDetour(
     elemOffset = l0Offset;
     elemOffset.insert(elemOffset.end(), l1Offset.begin(), l1Offset.end());
 
-    HCCL_INFO(
-        "[CalcDataSplitByPortGroupZAxisDetour] totalDataCount[%llu], level0DataCount[%llu], "
-        "level1DataCount[%llu], level0ChannelNumPerRank[%u], level1ChannelNumPerRank[%u], "
-        "level0DataRatio[%f], elemCountOut.size[%zu]",
-        totalDataCount, level0DataCount, level1DataCount, level0ChannelNumPerRank, level1ChannelNumPerRank,
-        level0DataRatio, elemCountOut.size());
+    // 同样的稳定配置逐算子重复，摘要一致时不再重复打印。
+    // INFO 关闭时不构造 payload，也不进入去重状态机。
+    if (UNLIKELY(HcclCheckLogLevel(HCCL_LOG_INFO))) {
+        ReportSplitSummaryIfChanged(
+            "CalcDataSplitByPortGroupZAxisDetour",
+            "totalDataCount[" + std::to_string(totalDataCount) + "] level0DataCount[" + std::to_string(level0DataCount)
+                + "] level1DataCount[" + std::to_string(level1DataCount) + "] level0ChannelNumPerRank["
+                + std::to_string(level0ChannelNumPerRank) + "] level1ChannelNumPerRank["
+                + std::to_string(level1ChannelNumPerRank) + "] level0DataRatio[" + std::to_string(level0DataRatio)
+                + "] elemCountOut.size[" + std::to_string(elemCountOut.size()) + "]");
+    }
 
     return HcclResult::HCCL_SUCCESS;
 }

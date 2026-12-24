@@ -10,12 +10,15 @@
 
 // 日志和对称窗口桩满足链接依赖，建链和通信原语桩用于验证资源及同步顺序。
 #include <algorithm>
+#include <cstdarg>
+#include <cstdio>
 #include "log.h"
 #include "hccl_sym_win_dl.h"
 #include "channel.h"
 #include "alg_data_trans_wrapper.h"
 #include "dpu_alg_data_trans_wrapper.h"
 #include "barrier_rhd_sync_stub.h"
+#include "template_utils_log_stub.h"
 
 namespace barrier_rhd_sync_ut {
 std::vector<std::string> calls;
@@ -80,14 +83,58 @@ int32_t HcommWaitResponse(uint64_t, void*, size_t, uint32_t* msgId)
 
 // ============ log 门控 ============
 
+namespace template_utils_log_ut {
+namespace {
+    bool g_infoLogEnabled = false;
+    std::vector<std::string> g_infoLogs;
+} // namespace
+
+void SetInfoLogEnabled(bool enabled) { g_infoLogEnabled = enabled; }
+
+bool IsInfoLogEnabled() { return g_infoLogEnabled; }
+
+void ResetInfoLogs() { g_infoLogs.clear(); }
+
+std::size_t CountInfoLogs(const std::string& keyword)
+{
+    std::size_t count = 0;
+    for (const auto& log : g_infoLogs) {
+        if (log.find(keyword) != std::string::npos) {
+            count++;
+        }
+    }
+    return count;
+}
+
+void AppendInfoLog(const std::string& log) { g_infoLogs.push_back(log); }
+} // namespace template_utils_log_ut
+
 bool HcclCheckLogLevel(int logType, int moduleId)
 {
-    (void)logType;
     (void)moduleId;
-    return false;
+    // 仅 INFO 级可由用例打开；其余级别保持生产 UT 原有的恒关语义。
+    return logType == HCCL_LOG_INFO && template_utils_log_ut::IsInfoLogEnabled();
 }
 
 bool IsErrorToWarn() { return false; }
+
+// dlog_def.h 中为弱声明，此处强定义捕获（格式化后文本），用于断言摘要去重行为。
+extern "C" void DlogRecord(int32_t moduleId, int32_t level, const char* fmt, ...)
+{
+    (void)moduleId;
+    if (level != DLOG_INFO || fmt == nullptr) {
+        return;
+    }
+    char buffer[4096];
+    va_list args;
+    va_start(args, fmt);
+    const int written = vsnprintf(buffer, sizeof(buffer), fmt, args);
+    va_end(args);
+    if (written < 0) {
+        return;
+    }
+    template_utils_log_ut::AppendInfoLog(buffer);
+}
 
 // ============ HCOMM 对称窗口（本 UT 不触达该路径） ============
 

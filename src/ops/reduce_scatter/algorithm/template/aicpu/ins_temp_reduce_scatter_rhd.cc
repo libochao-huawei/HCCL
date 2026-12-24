@@ -214,7 +214,8 @@ HcclResult InsTempReduceScatterRHD::KernelRun(
     std::vector<u64> elemCountOut;
     const u64 totalDataCount = tempAlgParams_.sliceSize / dataTypeSize_;
     CHK_RET(CalcDataSplitByPortGroupCommon(
-        totalDataCount, dataTypeSize_, *localSplitChannels, elemCountOut, sizeOut_, elemOffset_, localChannelNum));
+        totalDataCount, dataTypeSize_, *localSplitChannels, elemCountOut, sizeOut_, elemOffset_, localChannelNum,
+        "ReduceScatterRHD/LocalSplit"));
     CHK_PRT_RET(
         threadNum_ > templateResource.threads.size(),
         HCCL_ERROR(
@@ -384,7 +385,7 @@ HcclResult InsTempReduceScatterRHD::BuildSegSplit(
     split.segLen = seg.len;
     CHK_RET(CalcDataSplitByPortGroupCommon(
         seg.len / dataTypeSize_, dataTypeSize_, peerChannels, split.elemCountOut, split.sizeOut, split.elemOffset,
-        static_cast<u32>(peerChannels.size())));
+        static_cast<u32>(peerChannels.size()), "ReduceScatterRHD/SegSplit"));
     return HcclResult::HCCL_SUCCESS;
 }
 

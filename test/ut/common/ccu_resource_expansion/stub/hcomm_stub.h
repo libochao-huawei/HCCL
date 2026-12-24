@@ -99,6 +99,9 @@ struct MockResources {
     bool localResourcesAvailable = false;
     HcclResult negotiationResult = HCCL_SUCCESS;
     std::array<uint8_t, 16> cclBuffer{};
+    // 端点属性注入（建链摘要去重用例用）：端口组大小与 dieId，默认与既有桩行为一致
+    uint32_t endpointPortGroupSize = 1;
+    uint32_t endpointDieId = 0;
 };
 
 extern MockResources g_resources;

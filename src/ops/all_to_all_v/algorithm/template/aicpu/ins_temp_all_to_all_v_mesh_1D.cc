@@ -328,11 +328,11 @@ HcclResult InsTempAlltoAllVMesh1D::RunSendRecvByLoop(
         // send数据按照channel分片
         CHK_RET(CalcDataSplitByPortGroupCommon(
             tempAlgParams.sendCounts[remoteRank], dataTypeSize_, curChannels, sendCountsSplit_, sendSizeSplit_,
-            sendOffsetSplit_, curValidChannelsSize));
+            sendOffsetSplit_, curValidChannelsSize, "AlltoAllVMesh1D/Send"));
         // recv数据按照channel分片
         CHK_RET(CalcDataSplitByPortGroupCommon(
             tempAlgParams.recvCounts[remoteRank], dataTypeSize_, curChannels, recvCountsSplit_, recvSizeSplit_,
-            recvOffsetSplit_, curValidChannelsSize));
+            recvOffsetSplit_, curValidChannelsSize, "AlltoAllVMesh1D/Recv"));
         CHK_RET(RunSendRecvByChannel(
             tempAlgParams, roundIdx, curValidChannelsSize, curChannels, remoteRank, threads, commLoops));
     }
@@ -573,7 +573,7 @@ HcclResult InsTempAlltoAllVMesh1D::PreCopyByLoop(
         // send数据按照channel分片
         CHK_RET(CalcDataSplitByPortGroupCommon(
             tempAlgParams.sendCounts[remoteRank], dataTypeSize_, curChannels, sendCountsSplit_, sendSizeSplit_,
-            sendOffsetSplit_, curValidChannelsSize));
+            sendOffsetSplit_, curValidChannelsSize, "AlltoAllVMesh1D/PreCopySend"));
         for (u32 channelId = 0; channelId < curValidChannelsSize; channelId++) {
             if (sendSizeSplit_[channelId] > 0) {
                 CHK_RET(static_cast<HcclResult>(PreCopy(

@@ -152,7 +152,8 @@ HcclResult AivAlgTemplateBase::CalcDataSplitByPortGroup(
     std::vector<u64>& elemCountOut, std::vector<u64>& sizeOut, std::vector<u64>& elemOffset)
 {
     CalcDataSplitByPortGroupCommon(
-        totalDataCount, dataTypeSize, channels, elemCountOut, sizeOut, elemOffset, channelsPerRank_);
+        totalDataCount, dataTypeSize, channels, elemCountOut, sizeOut, elemOffset, channelsPerRank_,
+        "AivAlgTemplateBase/CalcDataSplitByPortGroup");
 
     return HcclResult::HCCL_SUCCESS;
 }

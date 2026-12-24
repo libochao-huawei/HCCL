@@ -355,10 +355,10 @@ HcclResult InsTempAllToAllVPairwise::RunRingStep(
     // 按 portGroup 带宽自适应切分 send/recv（validChNum=1 时退化为单片）
     CHK_RET(CalcDataSplitByPortGroupCommon(
         tempAlgParams.sendCounts[targetRank], dataTypeSize_, effChList, sendCountsSplit_, sendSizeSplit_,
-        sendOffsetSplit_, validChNum));
+        sendOffsetSplit_, validChNum, "AlltoAllVPairwise/Send"));
     CHK_RET(CalcDataSplitByPortGroupCommon(
         tempAlgParams.recvCounts[targetRank], dataTypeSize_, effChList, recvCountsSplit_, recvSizeSplit_,
-        recvOffsetSplit_, validChNum));
+        recvOffsetSplit_, validChNum, "AlltoAllVPairwise/Recv"));
 
     // 对称内存直达：TX 直写对端 output，跳过 cclBuff 槽与 PostCopy 中转。
     const bool isSymDirect = tempAlgParams.enableRemoteMemAccess;

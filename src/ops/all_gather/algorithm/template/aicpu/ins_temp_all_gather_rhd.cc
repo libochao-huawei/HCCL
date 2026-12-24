@@ -128,12 +128,13 @@ HcclResult InsTempAllGatherRHD::PrepareDataSplitForMultiChannel(const TemplateRe
     const u32 localChannelNum = std::min(threadNum_, static_cast<u32>(localSplitChannels->size()));
     std::vector<u64> elemCountOut;
     CHK_RET(CalcDataSplitByPortGroupCommon(
-        totalDataCount, dataTypeSize, *localSplitChannels, elemCountOut, dataSplit_, dataOffset_, localChannelNum));
+        totalDataCount, dataTypeSize, *localSplitChannels, elemCountOut, dataSplit_, dataOffset_, localChannelNum,
+        "AllGatherRHD/LocalSplit"));
     if (tempAlgParams_.tailSize > 0) {
         u64 totalDataCountTail = tempAlgParams_.tailSize / dataTypeSize;
         CHK_RET(CalcDataSplitByPortGroupCommon(
             totalDataCountTail, dataTypeSize, *localSplitChannels, elemCountOut, dataSplitTail_, dataOffsetTail_,
-            localChannelNum));
+            localChannelNum, "AllGatherRHD/LocalSplitTail"));
     }
 
     return HcclResult::HCCL_SUCCESS;
@@ -445,7 +446,8 @@ HcclResult InsTempAllGatherRHD::AppendStepSlices(
         std::vector<u64> dataSplit;
         std::vector<u64> dataOffset;
         CHK_RET(CalcDataSplitByPortGroupCommon(
-            runCount, dataTypeSize, peerChannels, elemCountOut, dataSplit, dataOffset, channelNum));
+            runCount, dataTypeSize, peerChannels, elemCountOut, dataSplit, dataOffset, channelNum,
+            "AllGatherRHD/StepSlice"));
         if (channelIdx >= dataSplit.size() || dataSplit[channelIdx] == 0) {
             return HCCL_SUCCESS; // 本 channel 空子段：跳过数据边（发送/拉取方各自独立切分）
         }

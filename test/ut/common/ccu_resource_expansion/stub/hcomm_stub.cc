@@ -348,17 +348,17 @@ HcclResult HcclChannelGetHcclBuffer(HcclComm, ChannelHandle, void** addr, uint64
     return HCCL_SUCCESS;
 }
 
-// 端点属性查询：端口组大小回填非零值（BuildChannelInfo 校验其非零），dieId 回填 0，其余属性按不支持处理
+// 端点属性查询：端口组大小/dieId 可由 g_resources 注入（BuildChannelInfo 校验端口组非零），其余属性按不支持处理
 HcclResult HcclRankGraphGetEndpointInfo(
     HcclComm, uint32_t, const EndpointDesc*, EndpointAttr endpointAttr, uint32_t infoLen, void* info)
 {
     if (info != nullptr && infoLen == sizeof(uint32_t)) {
         if (endpointAttr == ENDPOINT_ATTR_BW_COEFF) {
-            *static_cast<uint32_t*>(info) = 1;
+            *static_cast<uint32_t*>(info) = g_resources.endpointPortGroupSize;
             return HCCL_SUCCESS;
         }
         if (endpointAttr == ENDPOINT_ATTR_DIE_ID) {
-            *static_cast<uint32_t*>(info) = 0;
+            *static_cast<uint32_t*>(info) = g_resources.endpointDieId;
             return HCCL_SUCCESS;
         }
     }
