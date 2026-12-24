@@ -17,7 +17,7 @@ class AivReduceMesh1DTwoShot : public AivCommBase {
 public:
     __aicore__ inline AivReduceMesh1DTwoShot() {}
 
-    __aicore__ inline void Process(int32_t sliceId)
+    __aicore__ inline void Process(int32_t sliceId, bool isWrite)
     {
         maxCoreNum_ = static_cast<uint32_t>(numBlocks_);
         // 小数据量小通信规模多核场景，减少使用核数
@@ -31,7 +31,7 @@ public:
         }
 
         if (maxCoreNum_ >= rankSize_ + 1) {
-            ProcessMultiCore(sliceId);
+            ProcessMultiCore(sliceId, isWrite);
         } else if (maxCoreNum_ >= 1) {
             ProcessMultiRank(sliceId);
         } else {
@@ -41,10 +41,14 @@ public:
     }
 
 private:
-    __aicore__ inline void ProcessMultiCore(int32_t sliceId)
+    __aicore__ inline void ProcessMultiCore(int32_t sliceId, bool isWrite)
     {
         InitCoreInfo(sliceId);
-        ReduceScatter();
+        if (isWrite) {
+            ReduceScatterWrite();
+        } else {
+            ReduceScatter();
+        }
         GatherToRoot();
     }
 
@@ -151,6 +155,43 @@ private:
                         = reinterpret_cast<uint64_t>(myGmIn_) + (innerId * innerChunkStride) * sizeof(T);
                     CpGM2GM((__gm__ T*)outputOffset, (__gm__ T*)inputOffset, innerChunkSize, reduceOp_);
                     pipe_barrier(PIPE_ALL);
+                }
+            }
+            Record(rank_, ipcReduceFlagOffset + innerId, curTag);
+        }
+    }
+
+    __aicore__ inline void ReduceScatterWrite()
+    {
+        if (blockIdx_ < coreNumFirstStage) {
+            Record(targetRank, coreNumTotal + rank_, curTag);
+            WaitFlag(rank_, coreNumTotal + targetRank, curTag);
+            if (innerChunkSize > 0) {
+                uint64_t inputOffset = input_ + (targetRank * rankChunkStride + innerId * innerChunkStride) * sizeof(T);
+                uint64_t outputOffset = reinterpret_cast<uint64_t>(GetGmIn(targetRank))
+                                        + (rank_ * rankChunkSize + innerId * innerChunkStride) * sizeof(T);
+                CpGM2GM((__gm__ T*)outputOffset, (__gm__ T*)inputOffset, innerChunkSize);
+                pipe_barrier(PIPE_ALL);
+            }
+            Record(targetRank, rank_ * coreNumPerRank + innerId, curTag);
+        } else if (blockIdx_ < coreNumTotal) {
+            if (innerChunkSize > 0) {
+                for (uint32_t i = 0; i < rankSize_; i++) {
+                    WaitFlag(rank_, i * coreNumPerRank + innerId, curTag);
+                    if (i == 0) {
+                        continue;
+                    }
+                    uint64_t inputOffset = reinterpret_cast<uint64_t>(myGmIn_)
+                                           + (i * rankChunkSize + innerId * innerChunkStride) * sizeof(T);
+                    uint64_t outputOffset
+                        = reinterpret_cast<uint64_t>(myGmIn_) + (innerId * innerChunkStride) * sizeof(T);
+                    CpGM2GM((__gm__ T*)outputOffset, (__gm__ T*)inputOffset, innerChunkSize, reduceOp_);
+                    pipe_barrier(PIPE_ALL);
+                }
+            } else {
+                // 没有数据要处理，也需要接收同步信号保证时序，防止后续Gather数据异常
+                for (uint32_t i = 0; i < rankSize_; i++) {
+                    WaitFlag(rank_, i * coreNumPerRank + innerId, curTag);
                 }
             }
             Record(rank_, ipcReduceFlagOffset + innerId, curTag);
@@ -418,7 +459,7 @@ __aicore__ inline void AivReduceV2Mesh1D(KERNEL_ARGS_DEF)
     if (op.IsFirstOP(sliceId)) {
         op.BarrierForFirstOP();
     }
-    op.Process(sliceId);
+    op.Process(sliceId, isWrite);
     SyncAll<true>();
     op.BarrierAll();
     op.TailCounter();

@@ -203,6 +203,13 @@ HcclResult ReduceSoleExecutor<AlgTopoMatch, AlgTemplate>::OrchestrateLoop(
         tempAlgParams, BufferType::INPUT, BufferType::OUTPUT, param.inputPtr, param.outputPtr, resCtx.cclMem);
     tempAlgParams.buffInfo.inputSize = param.inputSize;
     tempAlgParams.buffInfo.outputSize = param.outputSize;
+    tempAlgParams.isWrite = param.engine == CommEngine::COMM_ENGINE_AIV
+                            && resCtx.topoInfo.level0Topo == Level0Shape::MESH_1D_CLOS
+                            && !resCtx.topoInfo.level0PcieMix;
+    HCCL_INFO(
+        "[ReduceSoleExecutor] level0Topo[%d] level0PcieMix[%u] -> isWrite[%u]",
+        static_cast<int>(resCtx.topoInfo.level0Topo), static_cast<u32>(resCtx.topoInfo.level0PcieMix),
+        static_cast<u32>(tempAlgParams.isWrite));
 
     // 构建template
     std::shared_ptr<AlgTemplate> algTemplate

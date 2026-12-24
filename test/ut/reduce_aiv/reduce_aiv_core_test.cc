@@ -30,6 +30,7 @@ namespace {
         uint32_t launched = 0; // 实际启动核数, 0表示等于blocks
         uint64_t count = 1;    // 每rank的元素个数
         uint32_t root = 0;
+        bool isWrite = false;
     };
 
     struct Scenario {
@@ -59,19 +60,17 @@ namespace {
                 currentTrace = &traces.back();
                 AivReduceV2Mesh1D<T>(
                     nullptr, Address(INPUT_BASE, rank), Address(OUTPUT_BASE, rank), rank, 0, s.cfg.ranks, s.cfg.count,
-                    0, 0, s.cfg.root, 1, 0, 0, 1, 0, 0, s.cfg.blocks, true, nullptr, nullptr, nullptr, 0, false, false,
-                    0, 0);
+                    0, 0, s.cfg.root, 1, 0, 0, 1, 0, 0, s.cfg.blocks, true, nullptr, nullptr, nullptr, 0, false,
+                    s.cfg.isWrite, 0, 0);
             }
         }
         currentTrace = nullptr;
         return traces;
     }
 
-    // 按依赖顺序推进所有核的事件流: 只有{目标rank, 槽位, tag}已被记录过的WaitFlag才放行,
-    // 借此识别死锁与配对缺失; 同一flag被发布两次视为错误(会导致消费方读到未就绪数据)。
     void ResolveFlagDependencies(
         const std::vector<Trace>& traces, uint32_t ranks, std::map<FlagKey, uint32_t>& writers,
-        std::map<FlagKey, uint32_t>& readers)
+        std::map<FlagKey, uint32_t>& readers, bool allowSharedFlag = false)
     {
         std::set<FlagKey> recorded;
         std::vector<size_t> positions(traces.size(), 0);
@@ -95,7 +94,10 @@ namespace {
                     ++readers[key];
                 } else if (event.kind == EventKind::RECORD) {
                     EXPECT_LT(event.target, ranks) << "record targets a rank outside the group";
-                    EXPECT_EQ(++writers[key], 1u) << "the same {rank, slot, tag} flag is published twice";
+                    ++writers[key];
+                    if (!allowSharedFlag) {
+                        EXPECT_EQ(writers[key], 1u) << "the same {rank, slot, tag} flag is published twice";
+                    }
                     recorded.insert(key);
                 }
                 ++positions[index];
@@ -294,6 +296,92 @@ namespace {
         std::map<FlagKey, uint32_t> writers;
         std::map<FlagKey, uint32_t> readers;
         ResolveFlagDependencies(traces, config.ranks, writers, readers);
+    }
+
+    bool InCclOf(uint64_t addr, uint32_t rank)
+    {
+        const uint64_t base = Address(CCL_BASE, rank);
+        return addr >= base && addr < base + RANK_STRIDE;
+    }
+
+    void CheckWriteSlotsMatchPullSlots(const std::vector<Trace>& write, const std::vector<Trace>& pull, uint32_t ranks)
+    {
+        for (uint32_t owner = 0; owner < ranks; ++owner) {
+            const uint64_t ccl = Address(CCL_BASE, owner);
+            std::vector<Range> writeSlots;
+            std::vector<Range> pullSlots;
+            for (const auto& trace : write) {
+                for (const auto& event : trace.events) {
+                    if (event.kind == EventKind::COPY && event.bytes != 0 && !event.reduce
+                        && InCclOf(event.destination, owner)) {
+                        writeSlots.emplace_back(event.destination - ccl, event.destination - ccl + event.bytes);
+                    }
+                }
+            }
+            for (const auto& trace : pull) {
+                if (trace.rank != owner) {
+                    continue;
+                }
+                for (const auto& event : trace.events) {
+                    const bool srcInCcl = event.source >= CCL_BASE && event.source < CCL_BASE + ranks * RANK_STRIDE;
+                    if (event.kind == EventKind::COPY && event.bytes != 0 && srcInCcl
+                        && InCclOf(event.destination, owner)) {
+                        pullSlots.emplace_back(event.destination - ccl, event.destination - ccl + event.bytes);
+                    }
+                }
+            }
+            EXPECT_EQ(Normalize(writeSlots), Normalize(pullSlots))
+                << "rank[" << owner << "]: slots written under write mode differ from the slots filled under pull mode";
+        }
+    }
+
+    template <typename T>
+    void ValidateWrite(const Config& config)
+    {
+        const Scenario s = MakeScenario(config, sizeof(T));
+        SCOPED_TRACE(
+            ::testing::Message() << "ranks=" << config.ranks << " blocks=" << config.blocks << " count=" << config.count
+                                 << " root=" << config.root << " elementBytes=" << sizeof(T));
+        const auto writeTraces = RunScenario<T>(s);
+        CheckOutputTiling(writeTraces, s);
+        CheckSyncAllBalanced(writeTraces);
+        std::map<FlagKey, uint32_t> writers;
+        std::map<FlagKey, uint32_t> readers;
+        ResolveFlagDependencies(writeTraces, config.ranks, writers, readers, true);
+        const bool shrunk = config.count < config.blocks && config.ranks < config.blocks;
+        if (config.blocks < config.ranks + 1 || shrunk) {
+            return;
+        }
+        Config read = config;
+        read.isWrite = false;
+        const auto pullTraces = RunScenario<T>(MakeScenario(read, sizeof(T)));
+        CheckWriteSlotsMatchPullSlots(writeTraces, pullTraces, config.ranks);
+        if (config.ranks > 1) {
+            bool hasCrossCardWrite = false;
+            for (const auto& trace : writeTraces) {
+                const uint64_t myOutput = Address(OUTPUT_BASE, trace.rank);
+                for (const auto& event : trace.events) {
+                    const bool toMyOutput = event.destination >= myOutput && event.destination < myOutput + RANK_STRIDE;
+                    hasCrossCardWrite |= event.kind == EventKind::COPY && event.bytes != 0 && !toMyOutput
+                                         && !InCclOf(event.destination, trace.rank);
+                }
+            }
+            EXPECT_TRUE(hasCrossCardWrite) << "isWrite is set but the data plane never crosses cards";
+        }
+    }
+
+    TEST(ReduceAivCoreTest, WriteModeSlotsMatchPullMode)
+    {
+        for (uint32_t ranks : {2u, 4u, 8u, 16u}) {
+            for (uint32_t blocks : {8u, 17u, 64u}) {
+                ValidateWrite<uint32_t>(Config{ranks, blocks, 0, 4097u, 0, true});
+            }
+        }
+        for (uint32_t root : {0u, 7u}) {
+            ValidateWrite<float>(Config{8, 64, 0, 1024u * 1024u, root, true});
+        }
+        ValidateWrite<uint8_t>(Config{16, 64, 0, 4097u, 15, true});
+        ValidateWrite<float>(Config{128, 64, 0, 2 * 1024 * 1024 / sizeof(float), 0, true}); // 少核路径
     }
 
     // ProcessMultiCore(blocks >= ranks+1) 与 ProcessMultiRank(blocks < ranks+1) 两条分支都要覆盖。

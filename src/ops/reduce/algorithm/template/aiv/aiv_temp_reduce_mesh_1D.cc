@@ -150,6 +150,7 @@ HcclResult AivTempReduceMesh1D::KernelRun(
     aivReduceArgs.stream = param.stream;
     aivReduceArgs.hcclComm = static_cast<HcclComm>(param.hcclComm);
     aivReduceArgs.isOpBase = (param.opMode == OpMode::OPBASE);
+    aivReduceArgs.isWrite = tempAlgParams.isWrite;
 
     u64 dataSize = tempAlgParams.sliceSize;
     CHK_RET(CalNumBlocks(aivReduceArgs.numBlocks, dataSize, param.numBlocksLimit));
