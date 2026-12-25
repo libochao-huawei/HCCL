@@ -330,6 +330,13 @@ protected:
         return algos;
     }
 
+    // 大规模跨机通信优先使用 Sequence，256 卡起不再随数据量切换到 OmniPipe。
+    static bool CanUseNdaPipeline(const TopoInfoWithNetLayerDetails* topoInfo)
+    {
+        constexpr u32 NDA_SEQUENCE_RANK_THRESHOLD = 256;
+        return !topoInfo->level0PcieMix && topoInfo->userRankSize < NDA_SEQUENCE_RANK_THRESHOLD;
+    }
+
     static bool IsPairwiseCapable(const TopoInfoWithNetLayerDetails* topoInfo)
     {
         constexpr u32 PAIRWISE_RANK_NUM_PER_BOARD = 8;                           // 模板硬约束：每板 8 卡

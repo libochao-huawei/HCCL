@@ -15,6 +15,8 @@
 namespace ops_hccl {
 
 constexpr u64 BR_NDA_PIPELINE_MIN_DATA_SIZE = 64 * 1024 * 1024;
+constexpr u32 BR_NDA_BASE_RANK_SIZE = 32;
+constexpr u32 BR_NDA_SEQUENCE_MIN_RANK_SIZE = 256;
 constexpr u64 BROADCAST_MESH_CCU_MAX_DATA_SIZE = 16 * 1024;
 constexpr u64 BROADCAST_NHR_LESS_64P_CCU_MAX_DATA_SIZE = 4 * 1024 * 1024;
 constexpr u64 BROADCAST_NHR_CCU_MAX_DATA_SIZE = 1 * 1024 * 1024;
@@ -361,8 +363,12 @@ SelectorStatus BroadcastAutoSelector::SelectNdaAlgo(
         || topoInfo->level0Topo == Level0Shape::CLOS) {
         selectAlgName = "DpuBroadcastSequenceMeshNHRNDA";
     } else if (topoInfo->level0Topo == Level0Shape::MESH_1D_CLOS) {
+        // OmniPipe 按 rank 切分广播消息。32 卡及以下保留 64 MiB，33～255 卡按每份 2 MiB 放大门槛。
+        const u64 threshold = topoInfo->userRankSize <= BR_NDA_BASE_RANK_SIZE ?
+                                  BR_NDA_PIPELINE_MIN_DATA_SIZE :
+                                  BR_NDA_PIPELINE_MIN_DATA_SIZE / BR_NDA_BASE_RANK_SIZE * topoInfo->userRankSize;
         if (!topoInfo->topoInstDetailsOfLayer.empty() && !topoInfo->level0PcieMix
-            && dataSize > BR_NDA_PIPELINE_MIN_DATA_SIZE) {
+            && topoInfo->userRankSize < BR_NDA_SEQUENCE_MIN_RANK_SIZE && dataSize > threshold) {
             selectAlgName = "DpuBroadcastPipeLineMeshNHRNHRNDA";
         } else {
             selectAlgName = "DpuBroadcastSequenceMeshNHRNDA";
@@ -370,7 +376,9 @@ SelectorStatus BroadcastAutoSelector::SelectNdaAlgo(
     } else {
         return SelectorStatus::NOT_MATCH;
     }
-    HCCL_INFO("[BroadcastAutoSelector][%s] Using algo[%s], dataSize[%llu]", __func__, selectAlgName.c_str(), dataSize);
+    HCCL_INFO(
+        "[BroadcastAutoSelector][%s] Using algo[%s], dataSize[%llu], userRankSize[%u]", __func__, selectAlgName.c_str(),
+        dataSize, topoInfo->userRankSize);
     return SelectorStatus::MATCH;
 }
 

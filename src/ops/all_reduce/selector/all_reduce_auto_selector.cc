@@ -810,7 +810,7 @@ SelectorStatus AllReduceAutoSelector::SelectNdaAlgo(
                       "branch[1dev-or-singleInst-or-mesh1d]");
             return SelectorStatus::MATCH;
         } else if (topoInfo->level0Topo == Level0Shape::MESH_1D_CLOS) {
-            if (!topoInfo->level0PcieMix && scaledDataSize > AR_NDA_PIPELINE_MIN_DATA_SIZE
+            if (CanUseNdaPipeline(topoInfo) && scaledDataSize > AR_NDA_PIPELINE_MIN_DATA_SIZE
                 && !IsDataTypeOrReduceTypeSpecial(opParam)) {
                 selectAlgName = "DpuAllReducePipeLineMeshNHRNHRNDA";
                 HCCL_INFO(
@@ -819,9 +819,8 @@ SelectorStatus AllReduceAutoSelector::SelectNdaAlgo(
             } else {
                 selectAlgName = "DpuAllReduceSequenceMeshNHRNDA";
                 HCCL_INFO(
-                    "[AllReduceAutoSelector] Using algo DpuAllReduceSequenceMeshNHRNDA, branch[clos-pciemix-or-"
-                    "lte-%llu]",
-                    AR_NDA_PIPELINE_MIN_DATA_SIZE);
+                    "[AllReduceAutoSelector] Using algo %s, branch[clos-sequence], userRankSize[%u]",
+                    selectAlgName.c_str(), topoInfo->userRankSize);
                 return SelectorStatus::MATCH;
             }
         } else if (topoInfo->level0Topo == Level0Shape::CLOS) {

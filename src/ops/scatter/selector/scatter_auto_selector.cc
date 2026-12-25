@@ -14,6 +14,8 @@
 
 namespace ops_hccl {
 constexpr u64 SC_NDA_PIPELINE_MIN_DATA_SIZE = 128 * 1024 * 1024;
+constexpr u32 SC_NDA_BASE_RANK_SIZE = 32;
+constexpr u32 SC_NDA_SEQUENCE_MIN_RANK_SIZE = 256;
 constexpr u64 UBX_SC_CONCURRENT_DATA_SIZE = 8 * 1024 * 1024;
 // CLOS 单层组网下 Mesh/NHR 选路阈值，小数据量场景 Mesh 性能优于 NHR
 constexpr u64 SC_CCU_CLOS_MESH_SMALL_DATA_SIZE = 2 * 1024 * 1024;
@@ -297,8 +299,9 @@ SelectorStatus ScatterAutoSelector::SelectNdaAlgo(
     const std::map<HcclCMDType, std::vector<HcclAlgoType>>& configAlgMap, std::string& selectAlgName) const
 {
     (void)configAlgMap;
-    u64 userRankSize = topoInfo->userRankSize;
-    const u64 dataSize = opParam.DataDes.count * DATATYPE_SIZE_TABLE[opParam.DataDes.dataType] * userRankSize;
+    const u32 userRankSize = topoInfo->userRankSize;
+    const u64 recvSize = opParam.DataDes.count * DATATYPE_SIZE_TABLE[opParam.DataDes.dataType];
+    const u64 dataSize = recvSize * userRankSize;
     if (topoInfo->topoLevelNums <= 1 || topoInfo->netLayerDetails.localNetInsSizeOfLayer.empty()) {
         return SelectorStatus::NOT_MATCH;
     }
@@ -314,8 +317,12 @@ SelectorStatus ScatterAutoSelector::SelectNdaAlgo(
         || topoInfo->level0Topo == Level0Shape::CLOS) {
         selectAlgName = "DpuScatterSequenceMeshNHRNDA";
     } else if (topoInfo->level0Topo == Level0Shape::MESH_1D_CLOS) {
+        // 32 卡及以下按总输入量判断，33～255 卡按 32 卡对应的每卡接收量 4 MiB 判断。
+        const bool largeData = userRankSize <= SC_NDA_BASE_RANK_SIZE ?
+                                   dataSize > SC_NDA_PIPELINE_MIN_DATA_SIZE :
+                                   recvSize > SC_NDA_PIPELINE_MIN_DATA_SIZE / SC_NDA_BASE_RANK_SIZE;
         if (!topoInfo->topoInstDetailsOfLayer.empty() && !topoInfo->level0PcieMix
-            && dataSize > SC_NDA_PIPELINE_MIN_DATA_SIZE) {
+            && userRankSize < SC_NDA_SEQUENCE_MIN_RANK_SIZE && largeData) {
             selectAlgName = "DpuScatterPipeLineMeshNHRNHRNDA";
         } else {
             selectAlgName = "DpuScatterSequenceMeshNHRNDA";
@@ -323,7 +330,9 @@ SelectorStatus ScatterAutoSelector::SelectNdaAlgo(
     } else {
         return SelectorStatus::NOT_MATCH;
     }
-    HCCL_INFO("[ScatterAutoSelector][%s] Using algo[%s], dataSize[%llu]", __func__, selectAlgName.c_str(), dataSize);
+    HCCL_INFO(
+        "[ScatterAutoSelector][%s] Using algo[%s], dataSize[%llu], userRankSize[%u], recvSize[%llu]", __func__,
+        selectAlgName.c_str(), dataSize, userRankSize, recvSize);
     return SelectorStatus::MATCH;
 }
 

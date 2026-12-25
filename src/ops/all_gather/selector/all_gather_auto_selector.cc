@@ -566,7 +566,7 @@ SelectorStatus AllGatherAutoSelector::SelectNdaAlgo(
                 selectAlgName.c_str());
             return SelectorStatus::MATCH;
         } else if (topoInfo->level0Topo == Level0Shape::MESH_1D_CLOS) {
-            if (!topoInfo->level0PcieMix && dataSize > AG_NDA_PIPELINE_MIN_DATA_SIZE) {
+            if (CanUseNdaPipeline(topoInfo) && dataSize > AG_NDA_PIPELINE_MIN_DATA_SIZE) {
                 selectAlgName = "DpuAllGatherPipeLineMeshNHRNHRNDA";
                 HCCL_INFO(
                     "[AllGatherAutoSelector][%s] Algo match [%s], branch[clos-pipeline]", __func__,
@@ -575,8 +575,8 @@ SelectorStatus AllGatherAutoSelector::SelectNdaAlgo(
             } else {
                 selectAlgName = "DpuAllGatherSequenceNHRNHRNDA";
                 HCCL_INFO(
-                    "[AllGatherAutoSelector][%s] Algo match [%s], branch[clos-pciemix-or-lte-%llu]", __func__,
-                    selectAlgName.c_str(), AG_NDA_PIPELINE_MIN_DATA_SIZE);
+                    "[AllGatherAutoSelector][%s] Algo match [%s], branch[clos-sequence], userRankSize[%u]", __func__,
+                    selectAlgName.c_str(), topoInfo->userRankSize);
                 return SelectorStatus::MATCH;
             }
         } else if (topoInfo->level0Topo == Level0Shape::CLOS) {

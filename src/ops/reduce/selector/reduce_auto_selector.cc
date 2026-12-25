@@ -600,7 +600,7 @@ SelectorStatus ReduceAutoSelector::SelectNdaAlgo(
             HCCL_INFO("[ReduceNda] selectAlgName is DpuReduceSequenceMeshNHRNDA");
             return SelectorStatus::MATCH;
         } else if (topoInfo->level0Topo == Level0Shape::MESH_1D_CLOS) {
-            if (!topoInfo->level0PcieMix && scaledDataSize > REDUCE_NDA_PIPELINE_MIN_DATA_SIZE
+            if (CanUseNdaPipeline(topoInfo) && scaledDataSize > REDUCE_NDA_PIPELINE_MIN_DATA_SIZE
                 && !IsDataTypeOrReduceTypeSpecial(opParam)) {
                 selectAlgName = "DpuReducePipeLineMeshNHRNHRNDA";
                 HCCL_INFO(
