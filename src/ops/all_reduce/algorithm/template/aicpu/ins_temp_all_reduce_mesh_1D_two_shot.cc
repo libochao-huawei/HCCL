@@ -45,11 +45,15 @@ std::vector<CostModelParam> InsTempAllReduceMesh1DTwoShot::CalcCostCoeff(CalcCos
     }
     CostModelManager::Global()->CalcLocalReduceParams(param.dataRatio, EngineType::AICPU, B2);
     B = B1 + (param.rankSize - 1) * B2;
+    // 规约工作量: ReduceData 主线程对其余 (rankSize-1) 片逐个 LocalReduce(每片 dataRatio×dataSize 字节),
+    // 64bit/PROD 走 host 标量路径由框架 per-call 按 count×1.2ns 折算进 B; B2 项按 900G DMA 建模承接
+    // 非 64bit dtype 的规约(64bit 时 host 项为主, B2 约为 host 项的 1%, 双计可忽略)
+    const float reduceCopies = static_cast<float>(param.rankSize - 1) * param.dataRatio;
     CostModelManager::Global()->CalcLatencyParams(kernelNum, EngineType::AICPU, C);
     CostModelManager::Global()->CalcLaunchParams(taskNum, EngineType::AICPU, D);
 
     std::vector<CostModelParam> params;
-    params.push_back({A, B, C, D});
+    params.push_back({A, B, C, D, reduceCopies});
     HCCL_DEBUG("[%s] CalcCostCoeff A=%f B=%f C=%f D=%f.", __func__, A, B, C, D);
     return params;
 }

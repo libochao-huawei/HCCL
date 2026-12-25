@@ -519,7 +519,9 @@ REGISTER_ALG_ATTRS(
             return false;
         }
         u64 perRankSize = opParam.DataDes.count * DATATYPE_SIZE_TABLE[opParam.DataDes.dataType];
-        return (opParam.opExecuteConfig == OpExecuteConfig::AIV_ONLY || perRankSize < AIV_MAX_PER_RANK_DATA_SIZE)
+        return (opParam.opExecuteConfig == OpExecuteConfig::AIV_ONLY
+                || opParam.DataDes.dataType == HcclDataType::HCCL_DATA_TYPE_INT64
+                || perRankSize < AIV_MAX_PER_RANK_DATA_SIZE)
                && totalSize <= bufSize * ops_hccl::AIV_MAX_CCL_LOOP_NUM;
     });
 
