@@ -184,7 +184,19 @@ bash build.sh --pkg
 bash build.sh --pkg --full
 ```
 
-During build, the dependency packages listed in [Open-Source Third-Party Software Dependencies](#open-source-third-party-software-dependencies) are automatically downloaded. If the build environment cannot access the network, you need to download the preceding dependency packages in an environment with network connection, manually upload them to the build environment, and specify the storage path of the dependency packages using `--cann_3rd_lib_path`.
+During build, the dependency packages listed in [Open-Source Third-Party Software Dependencies](#open-source-third-party-software-dependencies) are automatically downloaded. If the build environment cannot access the network, you can run the following script in a networked environment to obtain the open source component packages. The script automatically downloads them to the specified directory:
+
+```shell
+bash scripts/download_3rd_party.sh
+# Specify the download directory
+bash scripts/download_3rd_party.sh --3rd_party third_party
+```
+
+If no parameter is specified, the packages are downloaded to the `third_party` directory in the repository root (or to the directory specified by the `CANN_3RD_LIB_PATH` environment variable if it is set). The packages are saved directly to the download directory, and all patches are saved in its `patch` subdirectory. If a download directory is specified, set `--cann_3rd_lib_path` to the same path during compilation.
+
+The script uses SHA256 to verify the integrity of downloaded files. When the script is invoked again, cached files that pass the verification are automatically skipped without being downloaded again, while caches that fail the verification are downloaded again. If a download or verification fails, the script returns a non-zero exit code.
+
+After the download is complete, use the following command to compile:
 
 ```shell
 # Specify the software package path. Default: ./third_party
@@ -319,10 +331,26 @@ You can use HCCL Test to test collective communication functionality and perform
 
 ### Open-Source Third-Party Software Dependencies
 
-The following table lists the open-source third-party software on which this project depends during build:
+When compiling this project, the following third-party open source software dependencies are required (grouped by build scenario, sorted alphabetically by software name within each group):
 
-| Open Source Software | Version | Download URL |
-| ------------- | ---------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| makeself      | 2.5.0                  | [makeself-release-2.5.0-patch1.tar.gz](https://gitcode.com/cann-src-third-party/makeself/releases/download/release-2.5.0-patch1.0/makeself-release-2.5.0-patch1.tar.gz)                                     |
-| googletest    | 1.14.0                 | [googletest-1.14.0.tar.gz](https://gitcode.com/cann-src-third-party/googletest/releases/download/v1.14.0/googletest-1.14.0.tar.gz)|
-| cann-cmake     | master-066            | [cmake-master-066.tar.gz](https://cann-3rd.obs.cn-north-4.myhuaweicloud.com/cmake/cmake-master-066.tar.gz) |
+**Required for package build (--pkg / --full)**
+
+| Open Source Software | Version    | Download URL |
+| -------------------- | ---------- | ------------ |
+| cann-cmake           | master-066 | [cmake-master-066.tar.gz](https://cann-3rd.obs.cn-north-4.myhuaweicloud.com/cmake/cmake-master-066.tar.gz) |
+| json                 | 3.12.0     | [json-3.12.0.tar.gz](https://cann-3rd.obs.cn-north-4.myhuaweicloud.com/json/json-3.12.0.tar.gz) |
+| makeself             | 2.5.0      | [makeself-release-2.5.0.tar.gz](https://cann-3rd.obs.cn-north-4.myhuaweicloud.com/makeself/makeself-release-2.5.0.tar.gz) |
+| makeself-patch       | 2.5.0      | [makeself-2.5.0.patch](https://cann-3rd.obs.cn-north-4.myhuaweicloud.com/makeself/fix/makeself-2.5.0.patch) |
+
+**Additional for UT/ST testing (--ut / --st)**
+
+| Open Source Software | Version    | Download URL |
+| -------------------- | ---------- | ------------ |
+| boost                | 1.87.0     | [boost_1_87_0.tar.gz](https://cann-3rd.obs.cn-north-4.myhuaweicloud.com/boost/boost_1_87_0.tar.gz) |
+| googletest           | 1.14.0     | [googletest-1.14.0.tar.gz](https://cann-3rd.obs.cn-north-4.myhuaweicloud.com/googletest/googletest-1.14.0.tar.gz) |
+| mockcpp              | 2.7        | [mockcpp-2.7.tar.gz](https://cann-3rd.obs.cn-north-4.myhuaweicloud.com/mockcpp/mockcpp-2.7.tar.gz) |
+| mockcpp-patch        | 2.7-h5     | [mockcpp-2.7-h5.patch](https://gitcode.com/cann-src-third-party/mockcpp/releases/download/v2.7-h5/mockcpp-2.7-h5.patch) |
+
+> [!NOTE]Note
+> The download list and patch layout match [cann/cmake master-066](https://gitcode.com/cann/cmake/tree/master-066/third_party). The download URLs and SHA256 checksums are fixed in `scripts/download_3rd_party.sh`.
+> If you download the packages from other addresses, ensure that the version numbers and SHA256 checksums are consistent.

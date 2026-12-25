@@ -24,8 +24,14 @@ The public network addresses contained in the code of this project are as follow
 
 | Type | Open-Source Code Address | File Name | Public IP Address or Public URL or Domain Name or Email or Archive File Address | Description |
 | :--: | :----------: | :------------------------------------- | :------------------------------------------------------------------------------------------------------------------------------ | :-------------------------------------------- |
-| Dependency | N/A | cmake/third_party/makeself-fetch.cmake | https://gitcode.com/cann-src-third-party/makeself/releases/download/release-2.5.0-patch1.0/makeself-release-2.5.0-patch1.tar.gz | Download the makeself source code from GitCode as a compilation dependency |
-| Dependency | N/A | cmake/third_party/gtest.cmake | https://gitcode.com/cann-src-third-party/googletest/releases/download/v1.14.0/googletest-1.14.0.tar.gz | Download the Google Test source code from GitCode as a compilation dependency |
+| Dependency | N/A | makeself-release-2.5.0.tar.gz | https://cann-3rd.obs.cn-north-4.myhuaweicloud.com/makeself/makeself-release-2.5.0.tar.gz | Download the makeself source code from the obs mirror as a build dependency |
+| Dependency | N/A | makeself-2.5.0.patch | https://cann-3rd.obs.cn-north-4.myhuaweicloud.com/makeself/fix/makeself-2.5.0.patch | Download the makeself patch from the obs mirror as a build dependency |
+| Dependency | N/A | json-3.12.0.tar.gz | https://cann-3rd.obs.cn-north-4.myhuaweicloud.com/json/json-3.12.0.tar.gz | Download the json source code from the obs mirror as a build dependency |
+| Dependency | N/A | googletest-1.14.0.tar.gz | https://cann-3rd.obs.cn-north-4.myhuaweicloud.com/googletest/googletest-1.14.0.tar.gz | Download the googletest source code from the obs mirror as a build dependency |
+| Dependency | N/A | boost_1_87_0.tar.gz | https://cann-3rd.obs.cn-north-4.myhuaweicloud.com/boost/boost_1_87_0.tar.gz | Download the boost source code from the obs mirror as a build dependency |
+| Dependency | N/A | mockcpp-2.7.tar.gz | https://cann-3rd.obs.cn-north-4.myhuaweicloud.com/mockcpp/mockcpp-2.7.tar.gz | Download the mockcpp source code from the obs mirror as a build dependency |
+| Dependency | N/A | mockcpp-2.7-h5.patch | https://gitcode.com/cann-src-third-party/mockcpp/releases/download/v2.7-h5/mockcpp-2.7-h5.patch | Download the mockcpp patch from gitcode as a build dependency |
+| Dependency | N/A | cmake-master-066.tar.gz | https://cann-3rd.obs.cn-north-4.myhuaweicloud.com/cmake/cmake-master-066.tar.gz | Download the cann-cmake build configuration from the obs mirror as a build dependency |
 
 ---
 

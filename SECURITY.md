@@ -24,8 +24,14 @@
 
 | 类型 | 开源代码地址 | 文件名                                 | 公网 IP 地址/公网 URL 地址/域名/邮箱地址/压缩文件地址                                                                           | 用途说明                                      |
 | :--: | :----------: | :------------------------------------- | :------------------------------------------------------------------------------------------------------------------------------ | :-------------------------------------------- |
-| 依赖 |    不涉及    | cmake/third_party/makeself-fetch.cmake | https://gitcode.com/cann-src-third-party/makeself/releases/download/release-2.5.0-patch1.0/makeself-release-2.5.0-patch1.tar.gz | 从 GitCode 下载 makeself 源码，作为编译依赖   |
-| 依赖 |    不涉及    | cmake/third_party/gtest.cmake          | https://gitcode.com/cann-src-third-party/googletest/releases/download/v1.14.0/googletest-1.14.0.tar.gz                          | 从 GitCode 下载 Google Test 源码，作为编译依赖 |
+| 依赖 |    不涉及    | makeself-release-2.5.0.tar.gz | https://cann-3rd.obs.cn-north-4.myhuaweicloud.com/makeself/makeself-release-2.5.0.tar.gz | 从 obs 镜像下载 makeself 源码，作为编译依赖   |
+| 依赖 |    不涉及    | makeself-2.5.0.patch | https://cann-3rd.obs.cn-north-4.myhuaweicloud.com/makeself/fix/makeself-2.5.0.patch | 从 obs 镜像下载 makeself 补丁，作为编译依赖 |
+| 依赖 |    不涉及    | json-3.12.0.tar.gz | https://cann-3rd.obs.cn-north-4.myhuaweicloud.com/json/json-3.12.0.tar.gz | 从 obs 镜像下载 json 源码，作为编译依赖       |
+| 依赖 |    不涉及    | googletest-1.14.0.tar.gz | https://cann-3rd.obs.cn-north-4.myhuaweicloud.com/googletest/googletest-1.14.0.tar.gz | 从 obs 镜像下载 googletest 源码，作为编译依赖 |
+| 依赖 |    不涉及    | boost_1_87_0.tar.gz | https://cann-3rd.obs.cn-north-4.myhuaweicloud.com/boost/boost_1_87_0.tar.gz | 从 obs 镜像下载 boost 源码，作为编译依赖 |
+| 依赖 |    不涉及    | mockcpp-2.7.tar.gz | https://cann-3rd.obs.cn-north-4.myhuaweicloud.com/mockcpp/mockcpp-2.7.tar.gz | 从 obs 镜像下载 mockcpp 源码，作为编译依赖 |
+| 依赖 |    不涉及    | mockcpp-2.7-h5.patch | https://gitcode.com/cann-src-third-party/mockcpp/releases/download/v2.7-h5/mockcpp-2.7-h5.patch | 从 gitcode 下载 mockcpp 补丁，作为编译依赖 |
+| 依赖 |    不涉及    | cmake-master-066.tar.gz | https://cann-3rd.obs.cn-north-4.myhuaweicloud.com/cmake/cmake-master-066.tar.gz | 从 obs 镜像下载 cann-cmake 构建配置，作为编译依赖 |
 
 ---
 
