@@ -72,4 +72,15 @@ static inline void ExpectAlgoHitExact(const char* expectedAlgo)
                      << (recorded.empty() ? "(none)" : recorded) << "]";
 }
 
+// 期望子串未出现在任何已记录的 algName 中——用于验证某算法被 64bit/PROD 等属性拦截后未被选中。
+// 先断言记录非空（与 ExpectAlgoHit 保持一致），防止选路未发生或记录链路断裂时空串假绿。
+static inline void ExpectAlgoNotHit(const char* excludedSubstr)
+{
+    const char* recordedAlgoNames = GetSelectedAlgoLog();
+    ASSERT_NE(recordedAlgoNames[0], '\0')
+        << "no selected algo recorded, cannot verify [" << excludedSubstr << "] excluded";
+    EXPECT_TRUE(strstr(recordedAlgoNames, excludedSubstr) == nullptr)
+        << "unexpected algo hit [" << excludedSubstr << "], actual recorded algName(s): [" << recordedAlgoNames << "]";
+}
+
 #endif // SELECTED_ALGO_LOG_STUB_H

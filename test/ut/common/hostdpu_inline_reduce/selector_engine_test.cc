@@ -307,6 +307,20 @@ namespace {
         EXPECT_TRUE(fallback->op.unsupportedDataTypes.empty());
     }
 
+    // CLOS NHR 系列算法（NHRMesh/NHRNHR/NHRNHRNDA）均不支持 64bit 数据类型与 PROD reduce op。
+    // 防止 isSupportProd/unsupportedDataTypes 被误删后纯 CLOS 无 inline-reduce 场景的 64bit/PROD
+    // 回选 NHRMesh（PR#5070 评审意见）。
+    TEST_F(SelectorEngineTest, ClosNhrAlgsBlock64BitAndProd)
+    {
+        for (const char* name :
+             {"DpuAllReduceSequenceNHRMesh", "DpuAllReduceSequenceNHRNHR", "DpuAllReduceSequenceNHRNHRNDA"}) {
+            const auto* attrs = AlgAttrsRegistry::Instance().Get(name);
+            ASSERT_NE(attrs, nullptr) << name;
+            EXPECT_FALSE(attrs->op.isSupportProd) << name;
+            EXPECT_EQ(attrs->op.unsupportedDataTypes, UNSUPPORTED_64BIT) << name;
+        }
+    }
+
     // RSV MeshChunk 的 opCustomCheck：任一 rank 的 sendCounts 含 0 时该算法不参与选路。
     // 用例内自构造带 opCustomCheck 的 AlgAttrs，避免依赖 reduce_scatter_v executor 的注册链接。
     TEST_F(SelectorEngineTest, RsvMeshChunkFiltersZeroCount)

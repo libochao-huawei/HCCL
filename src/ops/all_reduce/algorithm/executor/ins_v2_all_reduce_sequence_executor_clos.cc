@@ -605,6 +605,7 @@ REGISTER_ALG_ATTRS(
     topo.topoCustomCheck = [](const TopoInfoWithNetLayerDetails* topo) -> bool {
         return true;
     };
+    op.isSupportProd = false; op.unsupportedDataTypes = UNSUPPORTED_64BIT;
     op.opCustomCheck = [](const OpParam& opParam, const TopoInfoWithNetLayerDetails* topo) -> bool {
         return !CanUseDpuInlineReduce(opParam, topo);
     };);

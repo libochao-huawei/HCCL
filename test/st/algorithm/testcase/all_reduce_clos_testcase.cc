@@ -225,3 +225,29 @@ TEST_F(ST_ALL_REDUCE_CLOS_TEST, st_all_reduce_clos_4x1x4_fp32_sum_8m_nhrnhr)
     RunCollective(HcclCMDType::HCCL_CMD_ALLREDUCE, test);
     ExpectAlgoHit("NHRNHR");
 }
+
+// ========== 64bit/PROD 拦截回归测试 (PR#5070 评审) ==========
+// NHRMesh/NHRNHR/NHRNHRNDA 对 64bit 数据类型(INT64/UINT64/FP64)与 PROD 均不支持，
+// costmodel 过滤 NHRMesh 后回退 DpuAllReduceSequenceMeshMesh（支持 CLOS/3 层、isHostDpuOnly=true、
+// 不限制 64bit/PROD）。若 isSupportProd/unsupportedDataTypes 被误删，NHRMesh 会被重新选中，
+// 以下用例因 NHRMesh 被命中而断言失败。
+
+// INT64 + SUM: unsupportedDataTypes 拦截 NHRMesh，回退 MeshMesh
+TEST_F(ST_ALL_REDUCE_CLOS_TEST, st_all_reduce_clos_2x2x4_int64_sum_8m_nhrmesh_blocked)
+{
+    TopoMeta topoMeta{{{0, 1, 2, 3}, {0, 1, 2, 3}}, {{0, 1, 2, 3}, {0, 1, 2, 3}}};
+    RunAllReduceClosCase(
+        topoMeta, CLOS_NHR_DATA_COUNT, HcclDataType::HCCL_DATA_TYPE_INT64, HcclReduceOp::HCCL_REDUCE_SUM);
+    ExpectAlgoHitExact("DpuAllReduceSequenceMeshMesh");
+    ExpectAlgoNotHit("NHRMesh");
+}
+
+// FP32 + PROD: isSupportProd 拦截 NHRMesh，回退 MeshMesh
+TEST_F(ST_ALL_REDUCE_CLOS_TEST, st_all_reduce_clos_2x2x4_fp32_prod_8m_nhrmesh_blocked)
+{
+    TopoMeta topoMeta{{{0, 1, 2, 3}, {0, 1, 2, 3}}, {{0, 1, 2, 3}, {0, 1, 2, 3}}};
+    RunAllReduceClosCase(
+        topoMeta, CLOS_NHR_DATA_COUNT, HcclDataType::HCCL_DATA_TYPE_FP32, HcclReduceOp::HCCL_REDUCE_PROD);
+    ExpectAlgoHitExact("DpuAllReduceSequenceMeshMesh");
+    ExpectAlgoNotHit("NHRMesh");
+}
