@@ -36,14 +36,8 @@ namespace {
 
     constexpr u64 HDD_K_SCRATCH_MULTIPLE_WITH_STAGE = 2;
 
-    bool IsPowerOfTwo(u32 value) { return value != 0 && (value & (value - 1)) == 0; }
-
-    bool BuffersOverlap(const void* lhs, u64 lhsOffset, const void* rhs, u64 rhsOffset, u64 size)
-    {
-        const auto lhsAddr = reinterpret_cast<uintptr_t>(lhs) + lhsOffset;
-        const auto rhsAddr = reinterpret_cast<uintptr_t>(rhs) + rhsOffset;
-        return lhsAddr < rhsAddr ? rhsAddr - lhsAddr < size : lhsAddr - rhsAddr < size;
-    }
+    // Keep this check local so the data-plane template stays independent of control-plane topology matching.
+    constexpr bool IsPow2Rank(u32 rankSize) { return rankSize != 0U && (rankSize & (rankSize - 1U)) == 0U; }
 
     u32 Log2Exact(u32 value)
     {
@@ -206,7 +200,7 @@ InsTempAllReduceHDDK::InsTempAllReduceHDDK(
     const OpParam& param, const u32 rankId, const std::vector<std::vector<u32>>& subCommRanks)
     : InsAlgTemplateBase(param, rankId, subCommRanks)
 {
-    if (IsPowerOfTwo(templateRankSize_)) {
+    if (IsPow2Rank(templateRankSize_)) {
         nFactor_ = Log2Exact(templateRankSize_);
         kFactor_ = SelectKFactor(nFactor_, param.inputSize);
         HCCL_DEBUG(
@@ -232,7 +226,7 @@ std::vector<CostModelParam> InsTempAllReduceHDDK::CalcCostCoeff(CalcCostCoeffPar
 {
     // Estimate communication costs.
     std::vector<CostModelParam> params;
-    if (!IsPowerOfTwo(param.rankSize) || param.portNum.empty()) {
+    if (!IsPow2Rank(param.rankSize) || param.portNum.empty()) {
         return params;
     }
     u32 n = Log2Exact(param.rankSize);
@@ -275,7 +269,7 @@ std::vector<CostModelParam> InsTempAllReduceHDDK::CalcCostCoeff(CalcCostCoeffPar
 HcclResult InsTempAllReduceHDDK::CheckRankSize() const
 {
     CHK_PRT_RET(
-        !IsPowerOfTwo(templateRankSize_),
+        !IsPow2Rank(templateRankSize_),
         HCCL_ERROR(
             "[InsTempAllReduceHDDK] rankSize[%u] is not a power of two, HDD(k) requires 2^n ranks.", templateRankSize_),
         HcclResult::HCCL_E_PARA);
@@ -650,15 +644,14 @@ HcclResult InsTempAllReduceHDDK::KernelRun(
     tailSize_ = processSize_ - sliceSize_ * (templateRankSize_ - 1);
 
     const auto& buffInfo = tempAlgParams.buffInfo;
+    const DataSlice cclSlice(buffInfo.hcclBuff.addr, buffInfo.hcclBuffBaseOff, processSize_, count_);
     // Stage overlapping input through CCL.
-    skipStep0TxPreCopy_ = kFactor_ > 0
-                          && !BuffersOverlap(
-                              buffInfo.inputPtr, buffInfo.inBuffBaseOff, buffInfo.hcclBuff.addr,
-                              buffInfo.hcclBuffBaseOff, processSize_);
-    readLastStepToOutput_ = kFactor_ > 0 && buffInfo.outBuffType == BufferType::OUTPUT
-                            && !BuffersOverlap(
-                                buffInfo.outputPtr, buffInfo.outBuffBaseOff, buffInfo.hcclBuff.addr,
-                                buffInfo.hcclBuffBaseOff, processSize_);
+    skipStep0TxPreCopy_
+        = kFactor_ > 0
+          && !detail::BuffersOverlap({buffInfo.inputPtr, buffInfo.inBuffBaseOff, processSize_, count_}, cclSlice);
+    readLastStepToOutput_
+        = kFactor_ > 0 && buffInfo.outBuffType == BufferType::OUTPUT
+          && !detail::BuffersOverlap({buffInfo.outputPtr, buffInfo.outBuffBaseOff, processSize_, count_}, cclSlice);
 
     if (kFactor_ < nFactor_) {
         u64 neededSize = tempAlgParams.buffInfo.hcclBuffBaseOff + HDD_K_SCRATCH_MULTIPLE_WITH_STAGE * processSize_;

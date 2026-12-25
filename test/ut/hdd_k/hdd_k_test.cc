@@ -15,8 +15,10 @@
 #include <memory>
 #include <set>
 #include <stdexcept>
+#include <vector>
 #include "ins_temp_all_reduce_hdd_k.h"
 #include "ins_v2_all_reduce_hdd_k_executor.h"
+#include "topo_match_base_v2.h"
 #ifdef HDD_K_USE_GTEST
 #include "gtest/gtest.h"
 #endif
@@ -627,6 +629,8 @@ void TestCostsAndErrors()
     Check(
         coefficients.size() == 1 && std::fabs(coefficients[0].B * 1.4e12f - 1.0f) < 1e-6f,
         "incorrect copy coefficient");
+    cost.rankSize = 0;
+    Check(InsTempAllReduceHDDK::CalcCostCoeff(cost).empty(), "accepted zero ranks");
     cost.rankSize = 3;
     Check(InsTempAllReduceHDDK::CalcCostCoeff(cost).empty(), "accepted non-power-of-two ranks");
     cost.rankSize = 4;
@@ -675,11 +679,21 @@ void TestExecutorGuards()
     caseName = "executor guards";
     std::unique_ptr<InsCollAlgBase> executor(CreateAicpuAllReduceSoleHDDK());
     OpParam param;
+    param.opExecuteConfig = OpExecuteConfig::AICPU_TS;
     TopoInfoWithNetLayerDetails topo;
+    // HddKRegistration checks the registered attributes. Exercise the callbacks here without CANN.
+    const AlgAttrs attrs = GetAicpuAllReduceSoleHDDKAttrs();
+    Check(attrs.op.opPriorityCheck != nullptr, "missing priority check");
+    Check(attrs.topo.topoCustomCheck != nullptr, "missing topology guard");
+    for (u32 ranks : {0U, 1U, 3U, 4U}) {
+        topo.userRankSize = ranks;
+        Check(attrs.topo.topoCustomCheck(&topo) == (ranks == 1 || ranks == 4), "incorrect topology rank check");
+    }
     topo.userRankSize = 4;
     const char* name = "AicpuAllReduceSoleHDDK";
     for (const auto* setting : {"", "false", "TRUE", "1"}) {
         SetEnv("HCCL_EXPERIMENTAL_HDD_K", setting);
+        Check(!attrs.op.opPriorityCheck(param, &topo), "prioritized disabled HDD(k)");
         Check(executor->CalcCostCoeff(nullptr, &topo, name, param).empty(), "accepted disabled feature");
     }
     SetEnv("HCCL_EXPERIMENTAL_HDD_K", "true");
@@ -690,12 +704,31 @@ void TestExecutorGuards()
     }
     DlHcommFunction::GetInstance().deterministicLevel = 0;
     const bool enabled = ops_hccl_experimental::IsHddKEnabled();
+    Check(attrs.op.opPriorityCheck(param, &topo) == enabled, "incorrect HDD(k) priority");
     Check(executor->CalcCostCoeff(nullptr, &topo, name, param).empty() == !enabled, "incorrect enabled selection");
     topo.userRankSize = 3;
     Check(executor->CalcCostCoeff(nullptr, &topo, name, param).empty(), "accepted invalid rank count");
     topo.userRankSize = 4;
-    param.opExecuteConfig = OpExecuteConfig::HOST_TS;
+    param.opExecuteConfig = OpExecuteConfig::DEFAULT;
+    Check(executor->CalcCostCoeff(nullptr, &topo, name, param).empty(), "accepted default execution engine");
+    param.opExecuteConfig = OpExecuteConfig::HOSTCPU_TS;
     Check(executor->CalcCostCoeff(nullptr, &topo, name, param).empty(), "accepted non-AICPU configuration");
+}
+
+void TestBufferOverlap()
+{
+    using ops_hccl_experimental::detail::BuffersOverlap;
+    caseName = "HDD(k) buffer overlap";
+    std::vector<u8> bytes(16);
+    const DataSlice range(bytes.data(), 4, 8, 8);
+    const DataSlice tail(bytes.data() + 2, 9, 2, 2);
+    const DataSlice adjacent(bytes.data() + 2, 10, 2, 2);
+    const DataSlice empty(bytes.data(), 6, 0, 0);
+
+    Check(BuffersOverlap(range, range), "missed identical slices");
+    Check(BuffersOverlap(range, tail) && BuffersOverlap(tail, range), "missed one-byte overlap");
+    Check(!BuffersOverlap(range, adjacent) && !BuffersOverlap(adjacent, range), "adjacent slices overlap");
+    Check(!BuffersOverlap(range, empty) && !BuffersOverlap(empty, range), "empty slice overlaps");
 }
 
 void CheckExecutorBufferLayout(u64 inputOffset, u64 outputOffset, u64 count, HcclResult expected)
@@ -761,6 +794,7 @@ void TestPcieGuards()
     DlHcommFunction::GetInstance().deterministicLevel = 0;
     std::unique_ptr<InsCollAlgBase> executor(CreateAicpuAllReduceSoleHDDK());
     OpParam param;
+    param.opExecuteConfig = OpExecuteConfig::AICPU_TS;
     TopoInfoWithNetLayerDetails topo;
     topo.userRankSize = 8;
     topo.level0PcieMix = true;
@@ -806,6 +840,9 @@ void TestPcieGuards()
 } // namespace
 
 namespace ops_hccl {
+// Standalone stub. The registration tests link the implementation in topo_match_base_v2.cc.
+bool IsPowerOfTwo(u32 value) { return value != 0 && (value & (value - 1)) == 0; }
+
 DlHcommFunction& DlHcommFunction::GetInstance()
 {
     static DlHcommFunction instance;
@@ -865,6 +902,7 @@ TEST(HddK, ExecutorLoops) { TestExecutorLoops(); }
 TEST(HddK, ExecutorZeroCapacity) { TestExecutorZeroCapacity(); }
 TEST(HddK, CostsAndErrors) { TestCostsAndErrors(); }
 TEST(HddK, ExecutorGuards) { TestExecutorGuards(); }
+TEST(HddK, BufferOverlap) { TestBufferOverlap(); }
 TEST(HddK, ExecutorBufferGuards) { TestExecutorBufferGuards(); }
 TEST(HddK, PcieGuards) { TestPcieGuards(); }
 #else
@@ -879,6 +917,7 @@ int main()
         TestExecutorZeroCapacity();
         TestCostsAndErrors();
         TestExecutorGuards();
+        TestBufferOverlap();
         TestExecutorBufferGuards();
         TestPcieGuards();
         return EXIT_SUCCESS;

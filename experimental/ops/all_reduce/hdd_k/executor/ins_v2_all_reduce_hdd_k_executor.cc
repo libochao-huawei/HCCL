@@ -10,7 +10,6 @@
 
 #include "ins_v2_all_reduce_hdd_k_executor.h"
 
-#include "alg_attrs_registry.h"
 #include "topo_match_one_level.h"
 #include "ins_temp_all_reduce_hdd_k.h"
 
@@ -20,30 +19,14 @@
 #include <cstdlib>
 #include <string>
 
+#include "alg_attrs_registry.h"
 #include "order_preserved_common.h"
+#include "topo_match_base_v2.h"
 #endif
 
 namespace ops_hccl_experimental {
 
-namespace {
-    bool IsBufferOverlappingCcl(const void* buffer, u64 size, const HcclMem& cclMem)
-    {
-        if (size == 0 || cclMem.size == 0) {
-            return false;
-        }
-        const auto bufferAddr = reinterpret_cast<uintptr_t>(buffer);
-        const auto cclAddr = reinterpret_cast<uintptr_t>(cclMem.addr);
-        // Compare distances to avoid overflowing range-end addresses.
-        return bufferAddr < cclAddr ? cclAddr - bufferAddr < size : bufferAddr - cclAddr < cclMem.size;
-    }
-} // namespace
-
 #ifndef AICPU_COMPILE
-// Host-only selection helpers.
-namespace {
-    bool IsPowerOfTwo(u32 value) { return value != 0 && (value & (value - 1)) == 0; }
-} // namespace
-
 bool IsHddKEnabled()
 {
     constexpr bool hddKEnabled = true;
@@ -86,7 +69,7 @@ std::vector<CostModelParam> InsV2AllReduceHDDKExecutor<AlgTopoMatch, InsAlgTempl
     }
 
     // HCCL_ALGO can bypass topoCustomCheck.
-    if (!IsPowerOfTwo(topoInfo->userRankSize)) {
+    if (!ops_hccl::IsPowerOfTwo(topoInfo->userRankSize)) {
         HCCL_INFO(
             "[InsV2AllReduceHDDKExecutor][CalcCostCoeff] algName=%s skipped, rankSize[%u] is not a power of two.",
             algName, topoInfo->userRankSize);
@@ -176,11 +159,12 @@ HcclResult InsV2AllReduceHDDKExecutor<AlgTopoMatch, InsAlgTemplate>::Orchestrate
     dataSize_ = dataCount_ * dataTypeSize_;
 
     // Validate the full operation before queuing any loop, including use of the doubling staging region.
+    const DataSlice workspace(resCtx.cclMem.addr, 0, resCtx.cclMem.size, 0);
     CHK_PRT_RET(
-        IsBufferOverlappingCcl(param.inputPtr, dataSize_, resCtx.cclMem),
+        detail::BuffersOverlap({param.inputPtr, 0, dataSize_, dataCount_}, workspace),
         HCCL_ERROR("[InsV2AllReduceHDDKExecutor][Orchestrate] input payload overlaps the CCL workspace."), HCCL_E_PARA);
     CHK_PRT_RET(
-        IsBufferOverlappingCcl(param.outputPtr, dataSize_, resCtx.cclMem),
+        detail::BuffersOverlap({param.outputPtr, 0, dataSize_, dataCount_}, workspace),
         HCCL_ERROR("[InsV2AllReduceHDDKExecutor][Orchestrate] output payload overlaps the CCL workspace."),
         HCCL_E_PARA);
 
@@ -276,7 +260,7 @@ REGISTER_ALG_ATTRS(AicpuAllReduceSoleHDDK, {
     topo.isSupportLevel1Nhr = true;
     topo.isSupportLevel0PcieMix = false;
     topo.topoCustomCheck = [](const TopoInfoWithNetLayerDetails* topo) -> bool {
-        return ops_hccl_experimental::IsPowerOfTwo(topo->userRankSize);
+        return ops_hccl::IsPowerOfTwo(topo->userRankSize);
     };
     op.isSupportProd = false;
     op.unsupportedDataTypes = UNSUPPORTED_64BIT;

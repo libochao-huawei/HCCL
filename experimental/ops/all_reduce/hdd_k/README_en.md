@@ -232,7 +232,8 @@ while a valid override logs `HCCL_HDD_K_OVERRIDE=... applied`.
 
 ### Run CPU unit tests
 
-The unit tests compile the production template with CPU transfer stubs and can run without CANN or NPU hardware:
+The standalone tests build the HDD(k) executor and template with CPU stubs. They run without CANN or NPU hardware.
+Run these commands from the repository root with CMake, a C++17 compiler, and `nm`. GoogleTest is optional.
 
 ```bash
 cmake -S test/ut/hdd_k -B /tmp/hccl-hdd-k-ut
@@ -240,16 +241,25 @@ cmake --build /tmp/hccl-hdd-k-ut
 ctest --test-dir /tmp/hccl-hdd-k-ut -V
 ```
 
-Run these commands from the repository root, using a fresh build directory if you previously built the tests from
-their old location. CMake, a C++17 compiler, and `nm` are required; GoogleTest is optional. A successful run reports
-three passing CTest entries, and the data test prints `Passed 721 AllReduce cases` and
-`Passed 192 execution-mode cases`.
+Use a fresh build directory if you previously built the tests from their old location.
+A successful standalone run reports four passing CTest entries.
 
-They check INT32 AllReduce results and local-copy payload for all factors on 1, 2, 4, 8, and 16 ranks, including uneven
+| CTest entry | Component | Checks |
+|---|---|---|
+| `hdd_k_host_symbols` | Host executor | `IsHddKEnabled`, `CalcCostCoeff`, and an external reference to `IsPowerOfTwo` |
+| `hdd_k_device_symbols` | AICPU executor | Absence of `IsPowerOfTwo` |
+| `hdd_k_device_template_symbols` | AICPU template | Defines `KernelRun` and has no external reference to `IsPowerOfTwo` |
+| `hdd_k_test` | CPU runner | AllReduce results, data transfers, cost estimates, and executor selection |
+
+The three symbol checks use `nm`. Both executor objects must contain `Orchestrate` and the factory
+`CreateAicpuAllReduceSoleHDDK`. Both AICPU objects must be free of `DlHcommFunction`, `IsHddKEnabled`, and
+`AlgAttrsRegistry` symbols.
+
+`hdd_k_test` prints `Passed 721 AllReduce cases` and `Passed 192 execution-mode cases`.
+It checks INT32 AllReduce results and local-copy payload for all factors on 1, 2, 4, 8, and 16 ranks, including uneven
 chunks, in-place buffers, CCL aliases, differing peer output layouts, nonzero offsets, multiple loops, SUM/MIN/MAX,
 and copy-cost selection. A 64-rank case covers three halving, three doubling, and three gather steps. Additional
-tests check invalid settings, resource limits, executor selection guards, and host/device object symbols. Symbol
-checks require the executor factory in both builds, the feature gate on host, and no host selection symbols on AICPU.
+tests check invalid settings, resource limits, and executor selection guards.
 Executor buffer tests check rejection of workspace aliases before any work is queued, adjacency, empty payloads,
 and full-operation validation across multiple loops. The transfer stub rejects partially overlapping local copies.
 CCL-alias result cases call the template directly and do not describe supported executor inputs.
@@ -269,10 +279,13 @@ capacities, exact and short final loops, in-place buffers, all factors, and auto
 capacity must fail before queuing work. The runner prints separate model, resource-request, and executor counts.
 Automatic selection also covers a mixed factor chosen from the full input and reused across smaller CCL loops.
 
-The same tests run with `bash build.sh -u --experimental` in the Linux/CANN environment. They use GoogleTest when
-available and a standalone runner otherwise. The production template and executor use SDK/framework stubs;
-these tests do not validate CANN API compatibility, the real HCOMM transport, or hardware performance. The mode
-cases set flags during CPU expansion; they do not exercise graph capture/replay or real symmetric-memory windows.
+The standalone tests use SDK and framework stubs. They do not validate CANN API compatibility, HCOMM transport,
+or hardware performance. The mode cases set flags during CPU expansion without capturing or replaying graphs
+or accessing real symmetric-memory windows.
+
+On Linux with CANN, run `bash build.sh -u --experimental`. When CMake creates the `executor_guards_test` target,
+it also includes the `HddKRegistration` tests. These use the production registries to check executor lookup,
+algorithm attributes, and rank filtering. They run separately from the four standalone CTest entries.
 
 ## Status
 

@@ -227,7 +227,8 @@ export HCCL_HDD_K_OVERRIDE=2
 
 ### 运行CPU单元测试
 
-单元测试通过CPU传输桩编译实际模板，无需CANN或NPU硬件即可运行：
+独立测试使用CPU桩编译HDD(k)执行器和模板，无需CANN或NPU硬件即可运行。
+请准备CMake、C++17编译器和`nm`，然后在仓库根目录执行以下命令。GoogleTest为可选依赖。
 
 ```bash
 cmake -S test/ut/hdd_k -B /tmp/hccl-hdd-k-ut
@@ -235,15 +236,25 @@ cmake --build /tmp/hccl-hdd-k-ut
 ctest --test-dir /tmp/hccl-hdd-k-ut -V
 ```
 
-从仓库根目录执行上述命令。如果之前从测试的旧路径构建过，请使用新的构建目录。
-需要CMake、C++17编译器和`nm`，GoogleTest为可选依赖。
-成功运行时，三个CTest条目均通过，数据测试输出`Passed 721 AllReduce cases`和`Passed 192 execution-mode cases`。
+如果之前从测试的旧路径构建过，请使用新的构建目录。
+独立测试成功运行时，四个CTest条目均通过。
 
-测试检查1、2、4、8和16个rank上全部因子的INT32 AllReduce结果及本地拷贝数据量，
+| CTest条目 | 检查对象 | 检查内容 |
+|---|---|---|
+| `hdd_k_host_symbols` | 主机侧执行器 | 包含`IsHddKEnabled`和`CalcCostCoeff`，并引用外部函数`IsPowerOfTwo`。 |
+| `hdd_k_device_symbols` | AICPU侧执行器 | 不包含`IsPowerOfTwo`符号。 |
+| `hdd_k_device_template_symbols` | AICPU侧模板 | 定义`KernelRun`，且不引用外部函数`IsPowerOfTwo`。 |
+| `hdd_k_test` | CPU测试运行器 | 检查AllReduce结果、数据传输、成本估算和执行器选择。 |
+
+三项符号检查均使用`nm`。主机侧和AICPU侧的执行器目标文件都必须包含`Orchestrate`和工厂函数
+`CreateAicpuAllReduceSoleHDDK`。AICPU侧的执行器和模板目标文件均不得包含`DlHcommFunction`、
+`IsHddKEnabled`或`AlgAttrsRegistry`符号。
+
+`hdd_k_test`输出`Passed 721 AllReduce cases`和`Passed 192 execution-mode cases`。
+该测试检查1、2、4、8和16个rank上全部因子的INT32 AllReduce结果及本地拷贝数据量，
 覆盖非均匀分片、原地缓冲区、CCL别名、不同对端输出布局、非零偏移、多轮处理、SUM/MIN/MAX以及拷贝成本选择。
 一个64-rank用例覆盖三步折半、三步倍增和三步收集。
-其他测试检查无效配置、资源限制、执行器选择约束，以及主机侧和设备侧目标文件符号。
-符号检查要求两种构建都包含执行器工厂函数，主机侧包含功能开关，AICPU侧不包含主机侧选择符号。
+其他测试检查无效配置、资源限制和执行器选择约束。
 执行器缓冲区测试检查工作区别名在下发任何任务前被拒绝，并覆盖相邻但不重叠的缓冲区、空数据，
 以及跨多轮处理的完整操作范围校验。传输桩会拒绝源和目标范围部分重叠的本地拷贝。
 CCL别名结果用例直接调用模板，不代表执行器支持这些输入。
@@ -262,10 +273,12 @@ POD维度、格式错误及越界的环境变量值，以及覆盖值的优先�
 对齐后容量为零时，必须在下发任务前失败。运行器分别输出模型、资源请求和执行器用例数。
 自动选参还覆盖根据完整输入选择混合因子，并在较小的CCL数据轮次中复用该因子的情况。
 
-在Linux/CANN环境中，可通过`bash build.sh -u --experimental`运行同一组测试。
-存在GoogleTest时使用GoogleTest，否则使用独立运行器。实际模板和执行器通过SDK及框架桩编译；
-这些测试不验证CANN API兼容性、真实HCOMM传输或硬件性能。
+独立测试使用SDK及框架桩，不验证CANN API兼容性、真实HCOMM传输或硬件性能。
 执行模式用例在CPU展开时设置标志，不执行图捕获、图重放或真实对称内存窗口操作。
+
+在已安装CANN的Linux环境中，执行`bash build.sh -u --experimental`。
+如果CMake创建了`executor_guards_test`目标，该目标还会包含`HddKRegistration`测试。
+这些用例通过实际注册表检查执行器查找、算法属性和rank数过滤，独立于上述四个CTest条目运行。
 
 ## 当前状态
 

@@ -13,7 +13,9 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <functional>
 #include <map>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -34,7 +36,16 @@
     } while (false)
 #define REGISTER_EXEC_V2(type, name, executor, topo, temp) \
     InsCollAlgBase* Create##name() { return new executor<topo, temp>(); }
-#define REGISTER_ALG_ATTRS(...)
+// Compile the host registration body and expose its callbacks without a global registry.
+#define REGISTER_ALG_ATTRS(name, ...) \
+    AlgAttrs Get##name##Attrs()       \
+    {                                 \
+        AlgAttrs a{};                 \
+        auto& topo = a.topo;          \
+        auto& op = a.op;              \
+        __VA_ARGS__;                  \
+        return a;                     \
+    }
 
 namespace ops_hccl {
 using u8 = uint8_t;
@@ -45,14 +56,14 @@ using HcclComm = void*;
 constexpr u32 INVALID_VALUE_RANKID = UINT32_MAX;
 constexpr u64 HCCL_MIN_SLICE_ALIGN = 32;
 enum HcclResult { HCCL_SUCCESS, HCCL_E_PARA, HCCL_E_INTERNAL, HCCL_E_NOT_SUPPORT };
-enum HcclDataType { HCCL_DATA_TYPE_INT32 };
+enum HcclDataType { HCCL_DATA_TYPE_INT32, HCCL_DATA_TYPE_INT64, HCCL_DATA_TYPE_UINT64, HCCL_DATA_TYPE_FP64 };
 enum HcclReduceOp { HCCL_REDUCE_SUM, HCCL_REDUCE_MIN, HCCL_REDUCE_MAX };
-constexpr u32 DATATYPE_SIZE_TABLE[] = {sizeof(int32_t)};
+constexpr u32 DATATYPE_SIZE_TABLE[] = {sizeof(int32_t), sizeof(int64_t), sizeof(uint64_t), sizeof(double)};
 enum class BufferType { INPUT, OUTPUT, HCCL_BUFFER, DEFAULT };
 enum class CommTopo { COMM_TOPO_1DMESH, COMM_TOPO_CLOS };
 enum class CommProtocol { COMM_PROTOCOL_RESERVED, COMM_PROTOCOL_UB_CTP, COMM_PROTOCOL_PCIE };
 enum class EngineType { AICPU };
-enum class OpExecuteConfig { AICPU_TS, HOST_TS };
+enum class OpExecuteConfig { DEFAULT, HOSTCPU_TS, AICPU_TS };
 enum class OpMode { OFFLOAD, OPBASE };
 enum class CostAggMode { SUM };
 enum class DeterministicEnableLevel { DETERMINISTIC_DISABLE, DETERMINISTIC_ENABLE, DETERMINISTIC_STRICT };
@@ -68,7 +79,6 @@ struct ChannelInfo {
 struct HcclChannelDesc {
     u32 remoteRank = INVALID_VALUE_RANKID;
 };
-struct AlgAttrs {};
 struct TopoInfoWithNetLayerDetails {
     u32 userRank = 0;
     u32 userRankSize = 1;
@@ -81,13 +91,34 @@ struct OpParam {
     u64 inputSize = 0;
     u64 outputSize = 0;
     HcclReduceOp reduceType = HCCL_REDUCE_SUM;
-    OpExecuteConfig opExecuteConfig = OpExecuteConfig::AICPU_TS;
+    OpExecuteConfig opExecuteConfig = OpExecuteConfig::DEFAULT;
     OpMode opMode = OpMode::OFFLOAD;
     bool supportSymmetricMemory = false;
     struct {
         u64 count = 0;
         HcclDataType dataType = HCCL_DATA_TYPE_INT32;
     } DataDes;
+};
+enum class AlgoType : u8 { NHR };
+constexpr u8 LEVEL0_TOPO_CLOS = 0x01;
+constexpr u8 LEVEL0_TOPO_MESH_1D = 0x02;
+constexpr u8 LEVEL0_TOPO_MESH_1D_CLOS = 0x04;
+static const std::set<HcclDataType> UNSUPPORTED_64BIT
+    = {HCCL_DATA_TYPE_INT64, HCCL_DATA_TYPE_UINT64, HCCL_DATA_TYPE_FP64};
+struct AlgAttrs {
+    OpExecuteConfig engine = OpExecuteConfig::DEFAULT;
+    std::vector<AlgoType> algoTypes;
+    struct {
+        u8 supportLevel0Topos = LEVEL0_TOPO_MESH_1D;
+        bool isSupportLevel1Nhr = false;
+        bool isSupportLevel0PcieMix = false;
+        std::function<bool(const TopoInfoWithNetLayerDetails*)> topoCustomCheck = nullptr;
+    } topo;
+    struct {
+        bool isSupportProd = true;
+        std::set<HcclDataType> unsupportedDataTypes = {};
+        std::function<bool(const OpParam&, const TopoInfoWithNetLayerDetails*)> opPriorityCheck = nullptr;
+    } op;
 };
 struct BuffInfo {
     void* inputPtr = nullptr;
@@ -289,6 +320,7 @@ HcclResult SendRecvBatchWrite(const SendRecvInfo&, const ThreadHandle&);
 HcclResult SendRecvBatchWriteReduce(const SendRecvReduceInfo&, const ThreadHandle&);
 HcclResult SendRecvBatchRead(const SendRecvInfo&, const ThreadHandle&);
 InsCollAlgBase* CreateAicpuAllReduceSoleHDDK();
+AlgAttrs GetAicpuAllReduceSoleHDDKAttrs();
 } // namespace ops_hccl
 
 #endif

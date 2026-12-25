@@ -11,12 +11,26 @@
 #ifndef INS_TEMP_ALL_REDUCE_HDD_K
 #define INS_TEMP_ALL_REDUCE_HDD_K
 
+#include <cstdint>
 #include "alg_v2_template_base.h"
 #include "alg_data_trans_wrapper.h"
 
 namespace ops_hccl_experimental {
 
 using namespace ops_hccl;
+
+namespace detail {
+    inline bool BuffersOverlap(const DataSlice& lhs, const DataSlice& rhs)
+    {
+        if (lhs.size_ == 0 || rhs.size_ == 0) {
+            return false;
+        }
+        const auto lhsAddr = reinterpret_cast<std::uintptr_t>(lhs.addr_) + lhs.offset_;
+        const auto rhsAddr = reinterpret_cast<std::uintptr_t>(rhs.addr_) + rhs.offset_;
+        // Compare distances to avoid overflowing range-end addresses.
+        return lhsAddr < rhsAddr ? rhsAddr - lhsAddr < lhs.size_ : lhsAddr - rhsAddr < rhs.size_;
+    }
+} // namespace detail
 
 // AICPU HDD(k) AllReduce; requires 2^n ranks.
 class InsTempAllReduceHDDK : public InsAlgTemplateBase {
