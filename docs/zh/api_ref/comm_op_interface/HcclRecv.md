@@ -2,6 +2,9 @@
 
 ## 产品支持情况
 
+<!-- npu="960" id7 -->
+- Ascend 960DT系列产品：支持
+<!-- end id7 -->
 <!-- npu="950" id1 -->
 - Ascend 950PR&950DT系列产品：支持
 <!-- end id1 -->
@@ -46,6 +49,9 @@ HcclResult HcclRecv(void* recvBuf, uint64_t count, HcclDataType dataType, uint32
 
 ### 数据类型说明
 
+<!-- npu="960" id8 -->
+- 针对Ascend 960DT系列产品，支持数据类型：int8、uint8、int16、uint16、int32、uint32、int64、uint64、float8-e5m2、float8-e4m3、float8-e8m0、hifloat8、float16、float32、float64、bfp16。
+<!-- end id8 -->
 <!-- npu="950" id10 -->
 - 针对Ascend 950PR&950DT系列产品，支持数据类型：int8、uint8、int16、uint16、int32、uint32、int64、uint64、float8-e5m2、float8-e4m3、float8-e8m0、hifloat8、float16、float32、float64、bfp16。
 <!-- end id10 -->
@@ -82,8 +88,14 @@ HcclSend与HcclRecv接口采用同步调用方式，且必须配对使用。即�
 
 - 多个通信域下的所有通信算子在每个Device上需要保证串行下发，不允许乱序、多线程并发下发，也不支持线程重入。
 - 在同一Device上，同一通信域内的所有通信算子的下发线程需要使用相同的Context。
-<!-- npu="950" id14 -->
-- 针对Ascend 950PR&950DT系列产品，不支持自环接收，即`srcRank`等于本rank时返回`HCCL_E_NOT_SUPPORT`。
+<!-- npu="960,950" id14 -->
+- 针对以下产品，不支持自环接收，即`srcRank`等于本rank时返回`HCCL_E_NOT_SUPPORT`。
+  <!-- npu="960" id9 -->
+  - Ascend 960DT系列产品
+  <!-- end id9 -->
+  <!-- npu="950" id15 -->
+  - Ascend 950PR&950DT系列产品
+  <!-- end id15 -->
 <!-- end id14 -->
 
 ## 调用示例

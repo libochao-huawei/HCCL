@@ -2,6 +2,9 @@
 
 ## 产品支持情况
 
+<!-- npu="960" id19 -->
+- Ascend 960DT系列产品：支持
+<!-- end id19 -->
 <!-- npu="950" id1 -->
 - Ascend 950PR&950DT系列产品：支持
 <!-- end id1 -->
@@ -55,6 +58,9 @@ HcclResult HcclAllReduce(void *sendBuf, void *recvBuf, uint64_t count, HcclDataT
 
 ### dataType说明
 
+<!-- npu="960" id20 -->
+- 针对Ascend 960DT系列产品，支持的数据类型：int8、int16、int32、int64、uint64、float16、float32、float64、bfp16。
+<!-- end id20 -->
 <!-- npu="950" id10 -->
 - 针对Ascend 950PR&950DT系列产品，支持数据类型：int8、int16、int32、int64、uint64、float16、float32、float64、bfp16。
 <!-- end id10 -->
@@ -73,6 +79,9 @@ HcclResult HcclAllReduce(void *sendBuf, void *recvBuf, uint64_t count, HcclDataT
 
 ### op说明
 
+<!-- npu="960" id21 -->
+- 针对Ascend 960DT系列产品，支持的操作类型为sum、prod、max、min，其中prod操作仅支持int64、uint64、float64数据类型。
+<!-- end id21 -->
 <!-- npu="950" id14 -->
 - 针对Ascend 950PR&950DT系列产品，支持的操作类型为sum、prod、max、min，其中prod操作不支持int16、bfp16数据类型。prod归约针对fp16数据类型性能会有一定劣化。
 <!-- end id14 -->

@@ -9,8 +9,8 @@
 > - HCCL提供自适应算法选择功能，默认会根据产品形态、数据量和Server个数选择合适的算法，一般情况下用户无需手工指定。若通过此环境变量指定了Server间或超节点间通信算法，则自适应算法选择功能不再生效。
 > - 在某些通信算子中，当使用特定类型的AI处理器且数据量较小时，通信算法会由HCCL自适应选择，不受此环境变量的控制。
 
-<!-- npu="950" id2 -->
-## 配置说明（Ascend 950PR&950DT系列产品）
+<!-- npu="960,950" id2 -->
+## 配置说明（<!-- npu="960" id13 -->Ascend 960DT系列产品/<!-- end id13 -->Ascend 950PR&950DT系列产品）
 
 ### 全局配置
 
@@ -112,7 +112,16 @@ export HCCL_ALGO="allgather:sequence{level0=meshconcur,level1=rhd}"
 
 ### 配置生效语义
 
-针对Ascend 950PR&950DT系列产品，HCCL_ALGO配置仅提供算法优先级：
+针对如下产品：
+
+<!-- npu="960" id14 -->
+- Ascend 960DT系列产品
+<!-- end id14 -->
+<!-- npu="950" id15 -->
+- Ascend 950PR&950DT系列产品
+<!-- end id15 -->
+
+HCCL_ALGO配置仅提供算法优先级：
 
 - 正向指定的算法优先生效；多个正向配置并存时，在指定的算法集合内按通信代价选择最优。
 - 当算法同一level存在多项配置时，后写的配置覆盖先写的配置
@@ -226,6 +235,9 @@ export HCCL_ALGO="allreduce=level0:NA;level1:ring/allgather=level0:NA;level1:H-D
 
 ## 产品支持情况
 
+<!-- npu="960" id12 -->
+- Ascend 960DT系列产品：支持
+<!-- end id12 -->
 <!-- npu="950" id10 -->
 - Ascend 950PR&950DT系列产品：支持
 <!-- end id10 -->
