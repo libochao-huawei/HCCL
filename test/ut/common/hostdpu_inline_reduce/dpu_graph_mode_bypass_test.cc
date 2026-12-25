@@ -54,8 +54,8 @@ constexpr u64 CCL_BYTES = 1ULL << 20;
 constexpr u64 RELAY_LOOP_COUNT = CCL_BYTES / (LEVEL_RANK_SIZE * LEVEL_RANK_SIZE) / sizeof(float);
 constexpr u64 DIRECT_LOOP_COUNT = CCL_BYTES / LEVEL_RANK_SIZE / sizeof(float);
 constexpr u64 TAIL_COUNT = 256;
-// 旁路后倍率为框内×框间（4），该 ccl 大小下单轮数据量对齐后为 0；非旁路倍率仅为框间（2），单轮数据量非 0
-constexpr u64 CCL_TOO_SMALL_BYTES = 2 * HCCL_MIN_SLICE_ALIGN;
+// 8B 按中转倍率 4 分块后仅剩 2B，按直访倍率 2 分块后恰好容纳一个 FP32 元素。
+constexpr u64 CCL_TOO_SMALL_BYTES = LEVEL_RANK_SIZE * sizeof(float);
 constexpr u32 AGV_RANK_SIZE = 1;
 // AGV executor 以柔性数组方式从 param.varData 读取 counts 与 displs
 constexpr u32 AGV_VAR_DATA_FIELD_NUM = 2;
@@ -199,9 +199,27 @@ TEST_F(AllGatherSequenceGraphBypassTest, OpbaseRelaysThroughCclWithScratchReserv
     EXPECT_EQ(IntraTemplate::rounds[0].count, RELAY_LOOP_COUNT);
 }
 
+TEST_F(AllGatherSequenceGraphBypassTest, HostDpuGraphModeKeepsSubAlignmentScratch)
+{
+    // 256B 按中转倍率 4 分块后，每轮可用 64B，能处理 16 个 FP32 元素。
+    context_.cclMem.size = 2 * HCCL_MIN_SLICE_ALIGN;
+    context_.topoInfo.hostDpuOnly = true;
+    param_.opMode = OpMode::OFFLOAD;
+    param_.DataDes.count = 17;
+    ASSERT_EQ(Run(), HCCL_SUCCESS);
+    ASSERT_EQ(InterTemplate::rounds.size(), 2u);
+    ASSERT_EQ(IntraTemplate::rounds.size(), 2u);
+    EXPECT_EQ(InterTemplate::rounds[0].count, 16u);
+    EXPECT_EQ(InterTemplate::rounds[1].count, 1u);
+    EXPECT_EQ(IntraTemplate::rounds[0].count, 16u);
+    EXPECT_EQ(IntraTemplate::rounds[1].count, 1u);
+    EXPECT_FALSE(IntraTemplate::rounds[0].enableRemoteMemAccess);
+}
+
 TEST_F(AllGatherSequenceGraphBypassTest, HostDpuGraphModeRejectsCclTooSmallForReservedScratch)
 {
     context_.cclMem.size = CCL_TOO_SMALL_BYTES;
+    param_.DataDes.count = 1;
     context_.topoInfo.hostDpuOnly = true;
     param_.opMode = OpMode::OFFLOAD;
     EXPECT_EQ(Run(), HCCL_E_INTERNAL);
@@ -211,12 +229,15 @@ TEST_F(AllGatherSequenceGraphBypassTest, HostDpuGraphModeRejectsCclTooSmallForRe
 
 TEST_F(AllGatherSequenceGraphBypassTest, NonHostDpuGraphModeAcceptsSameCclSize)
 {
-    // 同样的 ccl 大小：非 hostDPU 图模式不预留框内暂存，单轮数据量非 0，可正常执行
     context_.cclMem.size = CCL_TOO_SMALL_BYTES;
+    param_.DataDes.count = 1;
     context_.topoInfo.hostDpuOnly = false;
     param_.opMode = OpMode::OFFLOAD;
-    EXPECT_EQ(Run(), HCCL_SUCCESS);
-    EXPECT_FALSE(InterTemplate::rounds.empty());
+    ASSERT_EQ(Run(), HCCL_SUCCESS);
+    ASSERT_EQ(InterTemplate::rounds.size(), 1u);
+    EXPECT_EQ(InterTemplate::rounds[0].count, 1u);
+    ASSERT_EQ(IntraTemplate::rounds.size(), 1u);
+    EXPECT_TRUE(IntraTemplate::rounds[0].enableRemoteMemAccess);
 }
 
 // varData 必须紧跟在 OpParam 对象之后，executor 才能按柔性数组方式读到 counts/displs

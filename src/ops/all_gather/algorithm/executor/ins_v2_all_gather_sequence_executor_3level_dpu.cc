@@ -250,14 +250,11 @@ HcclResult InsV2AllGatherSequenceExecutor3LevelDpu<AlgTopoMatch, InsAlgTemplate0
     u32 templateScratchMultiplierLevel2 = tempAlgLevel2.CalcScratchMultiple(BufferType::INPUT, BufferType::HCCL_BUFFER);
     u32 totalScratchMultiple = templateScratchMultiplierLevel1 * templateScratchMultiplierLevel2;
 
-    u64 scratchMemBlockSize = maxTmpMemSize_;
-    u64 transportBoundDataSize = UB_MAX_DATA_SIZE;
-    if (totalScratchMultiple > 0) {
-        scratchMemBlockSize = (maxTmpMemSize_ / AICPU_ALIGN_SIZE / totalScratchMultiple) * AICPU_ALIGN_SIZE;
-        scratchMemBlockSize = std::min(scratchMemBlockSize, transportBoundDataSize);
-    }
-    u64 maxCountPerLoop = std::min(static_cast<u64>(scratchMemBlockSize), static_cast<u64>(UB_MAX_DATA_SIZE))
-                          / AICPU_ALIGN_SIZE * AICPU_ALIGN_SIZE / dataTypeSize_;
+    // 先取单块预算和传输上限的较小值，再统一对齐，避免小块被二次 4K 取整清零。
+    const u64 blockBudget = totalScratchMultiple == 0 ? maxTmpMemSize_ : maxTmpMemSize_ / totalScratchMultiple;
+    const u64 scratchMemBlockSize
+        = AlignDownTiered(std::min<u64>(blockBudget, UB_MAX_DATA_SIZE), AICPU_ALIGN_SIZE, HCCL_MIN_SLICE_ALIGN);
+    u64 maxCountPerLoop = scratchMemBlockSize / dataTypeSize_;
 
     if (maxCountPerLoop == 0) {
         HCCL_ERROR(
@@ -266,7 +263,7 @@ HcclResult InsV2AllGatherSequenceExecutor3LevelDpu<AlgTopoMatch, InsAlgTemplate0
             myRank_, totalScratchMultiple, scratchMemBlockSize);
         return HCCL_E_INTERNAL;
     }
-    u32 loopTimes = dataCount_ / maxCountPerLoop + ((dataCount_ % maxCountPerLoop == 0) ? 0 : 1);
+    u64 loopTimes = dataCount_ / maxCountPerLoop + ((dataCount_ % maxCountPerLoop == 0) ? 0 : 1);
 
     const AgSeq3LevelCtx ctx = MakeCtx();
 
@@ -276,7 +273,7 @@ HcclResult InsV2AllGatherSequenceExecutor3LevelDpu<AlgTopoMatch, InsAlgTemplate0
     CHK_RET(AgSeq3LevelGenTempResource(levels_, 1, resCtx, Level1TempAlgRes));
     CHK_RET(AgSeq3LevelGenTempResource(levels_, 0, resCtx, Level0TempAlgRes));
 
-    for (u32 loopIndex = 0; loopIndex < loopTimes; loopIndex++) {
+    for (u64 loopIndex = 0; loopIndex < loopTimes; loopIndex++) {
         u64 currCount = (loopIndex == loopTimes - 1) ? (dataCount_ - loopIndex * maxCountPerLoop) : maxCountPerLoop;
         u64 dataOffset = loopIndex * maxCountPerLoop * dataTypeSize_;
 

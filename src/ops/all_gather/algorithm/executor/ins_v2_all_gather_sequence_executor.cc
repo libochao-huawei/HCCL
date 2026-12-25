@@ -272,8 +272,10 @@ HcclResult InsV2AllGatherSequenceExecutor<AlgTopoMatch, InsAlgTemplate0, InsAlgT
         HCCL_ERROR("[%s] templateScratchMultiplier is 0, division by zero.", __func__);
         return HCCL_E_INTERNAL;
     }
-    u64 maxCountPerLoop = interTempDataParams.buffInfo.hcclBuff.size / templateScratchMultiplier / HCCL_MIN_SLICE_ALIGN
-                          * HCCL_MIN_SLICE_ALIGN / dataTypeSize_;
+    u64 maxCountPerLoop
+        = CalcScratchBlockSize(
+              interTempDataParams.buffInfo.hcclBuff.size, templateScratchMultiplier, HCCL_MIN_SLICE_ALIGN)
+          / dataTypeSize_;
     CHK_PRT_RET(
         maxCountPerLoop == 0,
         HCCL_ERROR(

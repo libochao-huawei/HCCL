@@ -65,7 +65,8 @@ u32 AnalyseRankSize(const TopoMeta& topoInfo)
     return rankSize;
 }
 
-void RunAllGatherAicpuA5(const TopoMeta& topoInfo, const u64& sendCount, const HcclDataType& dataType)
+void RunAllGatherAicpuA5(
+    const TopoMeta& topoInfo, const u64& sendCount, const HcclDataType& dataType, u64 cclBufferBytes = 0)
 {
     // 仿真模型初始化
     SimWorld::Global()->Init(topoInfo, HcclDevType::DEV_TYPE_950);
@@ -76,6 +77,11 @@ void RunAllGatherAicpuA5(const TopoMeta& topoInfo, const u64& sendCount, const H
 
     const u32 dataTypeSize = DATATYPE_SIZE_TABLE_ALL_GATHER_ST[dataType];
     auto rankSize = AnalyseRankSize(topoInfo);
+    if (cclBufferBytes != 0) {
+        for (u32 rank = 0; rank < rankSize; ++rank) {
+            SimWorld::Global()->GetSimNpuByRankId(rank).AllocMemory(::BufferType::CCL, cclBufferBytes);
+        }
+    }
     // 算子执行参数设置,多线程运行SCATTER算子
     std::vector<std::thread> threads;
     for (auto rankIdx = 0; rankIdx < rankSize; ++rankIdx) {
@@ -99,7 +105,7 @@ void RunAllGatherAicpuA5(const TopoMeta& topoInfo, const u64& sendCount, const H
             HCCL_INFO("[ST_ALL_GATHER_AICPU_TEST]Run HcclAllGather");
 
             // 4.算子下发
-            CHK_RET(HcclAllGather(sendBuf, recvBuf, sendCount, dataType, comm, stream));
+            EXPECT_EQ(HcclAllGather(sendBuf, recvBuf, sendCount, dataType, comm, stream), HCCL_SUCCESS);
 
             // 5.销毁通信域
             CHK_RET(HcclCommDestroy(comm));
@@ -119,6 +125,63 @@ void RunAllGatherAicpuA5(const TopoMeta& topoInfo, const u64& sendCount, const H
 
     // 资源清理
     SimWorld::Global()->Deinit();
+}
+
+TEST_F(ST_ALL_GATHER_AICPU_TEST, sole_small_ccl_multi_loop)
+{
+    ResetSelectedAlgoLog();
+    setenv("HCCL_ALGO", "allgather:sole{mesh}", 1);
+    TopoMeta topoMeta{{{0, 1}}};
+    RunAllGatherAicpuA5(topoMeta, 105, HCCL_DATA_TYPE_UINT8, 2 * 104);
+    unsetenv("HCCL_ALGO");
+    ExpectAlgoHitExact("AicpuAllGatherSoleMesh");
+}
+
+TEST_F(ST_ALL_GATHER_AICPU_TEST, sequence_small_ccl_below_128_bytes)
+{
+    ResetSelectedAlgoLog();
+    setenv("HCCL_ALGO", "allgather:sequence{meshconcur,nhr}", 1);
+    TopoMeta topoMeta{{{0, 1}, {0, 1}}};
+    RunAllGatherAicpuA5(topoMeta, 27, HCCL_DATA_TYPE_FP32, 2 * 104);
+    unsetenv("HCCL_ALGO");
+    ExpectAlgoHitExact("AicpuAllGatherSequenceMeshConcurNHR");
+}
+
+static void RunParallelWithCcl(const TopoMeta& topoMeta, u64 count, u64 cclBytes, const char* ratio)
+{
+    ResetSelectedAlgoLog();
+    setenv("HCCL_ALGO", "allgather:parallel{mesh,nhr}", 1);
+    setenv("HCCL_ALG_MULTIPLE_DIMENSION_SPLIT_RATIO", ratio, 1);
+    RunAllGatherAicpuA5(topoMeta, count, HCCL_DATA_TYPE_UINT8, cclBytes);
+    unsetenv("HCCL_ALG_MULTIPLE_DIMENSION_SPLIT_RATIO");
+    unsetenv("HCCL_ALGO");
+    ExpectAlgoHitExact("AicpuAllGatherParallelMeshNHR");
+}
+
+TEST_F(ST_ALL_GATHER_AICPU_TEST, parallel_small_ccl_odd_block)
+{
+    // 420B 分成两个 210B 的分区，每片第二阶段最多容纳 52 个元素，105 个元素需分轮。
+    RunParallelWithCcl({{{0, 1}, {0, 1}}}, 105, 420, "0.5");
+}
+
+TEST_F(ST_ALL_GATHER_AICPU_TEST, parallel_128_byte_block_single_loop)
+{
+    // 896 / 7 = 128B。原切分 85 + 43 会使第二片占用 43 * 6 = 258B，超过框内分区的 256B。
+    RunParallelWithCcl({{{0, 1}, {0, 1}, {0, 1}}}, 128, 896, "0.33");
+}
+
+TEST_F(ST_ALL_GATHER_AICPU_TEST, parallel_256_byte_block_multi_loop)
+{
+    // 每轮 256B，第二片最多容纳 230 个元素。两轮都需要从 25 + 231 调整为 26 + 230。
+    RunParallelWithCcl({{{0, 1}, {0, 1}, {0, 1}, {0, 1}, {0, 1}}}, 512, 14 * 256, "0.9");
+}
+
+TEST_F(ST_ALL_GATHER_AICPU_TEST, parallel_large_block_single_loop)
+{
+    // 200MiB CCL 按 14 份分块并向下对齐到 128B，原比例切分使框内分区超出 4B。
+    constexpr u64 cclBytes = 200 * 1024 * 1024;
+    constexpr u64 blockBytes = cclBytes / 14 / 128 * 128;
+    RunParallelWithCcl({{{0, 1}, {0, 1}, {0, 1}, {0, 1}, {0, 1}}}, blockBytes, cclBytes, "0.9");
 }
 
 TEST_F(ST_ALL_GATHER_AICPU_TEST, st_all_gather_a5_aicpu_mesh_1d_2rank_int64_small_data_test)

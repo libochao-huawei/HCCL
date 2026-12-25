@@ -104,6 +104,24 @@ constexpr u64 ALL_GATHER_V_VECTOR_NUM = 2;
 constexpr uint64_t GE_PARALLEL = 36;
 
 constexpr uint64_t AICPU_ALIGN_SIZE = 4096;
+
+// 仅用于临时空间容量预算。预算不足一个对齐单位时保留原值，由调用方检查能否容纳完整元素。
+constexpr u64 AlignDownOrKeep(u64 size, u64 align)
+{
+    return (align == 0 || size < align) ? size : size / align * align;
+}
+
+constexpr u64 CalcScratchBlockSize(u64 totalBytes, u64 factor, u64 align)
+{
+    return factor == 0 ? totalBytes : AlignDownOrKeep(totalBytes / factor, align);
+}
+
+constexpr u64 AlignDownTiered(u64 size, u64 preferredAlign, u64 fallbackAlign)
+{
+    const u64 align = (preferredAlign != 0 && size >= preferredAlign) ? preferredAlign : fallbackAlign;
+    return AlignDownOrKeep(size, align);
+}
+
 // Z axis detour 需要
 constexpr u32 MESH_CHANNELS_NUM = 1;
 

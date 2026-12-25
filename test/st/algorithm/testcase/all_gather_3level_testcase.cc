@@ -17,6 +17,7 @@
 #include "check_utils.h"
 #include <thread>
 #include "alg_env_config.h"
+#include "selected_algo_log_stub.h"
 
 using namespace HcclSim;
 using namespace ops_hccl;
@@ -53,7 +54,8 @@ protected:
     static void TearDownTestCase() {}
 };
 
-void RunAllGather3LevelA5(const TopoMeta& topoMeta, const u64& sendCount, const HcclDataType& dataType)
+void RunAllGather3LevelA5(
+    const TopoMeta& topoMeta, const u64& sendCount, const HcclDataType& dataType, u64 cclBufferBytes = 0)
 {
     SimWorld::Global()->Init(topoMeta, HcclDevType::DEV_TYPE_950);
 
@@ -61,6 +63,11 @@ void RunAllGather3LevelA5(const TopoMeta& topoMeta, const u64& sendCount, const 
     setenv("HCCL_INDEPENDENT_OP", "1", 1);
 
     auto rankSize = CalRankSize(topoMeta);
+    if (cclBufferBytes != 0) {
+        for (u32 rank = 0; rank < rankSize; ++rank) {
+            SimWorld::Global()->GetSimNpuByRankId(rank).AllocMemory(::BufferType::CCL, cclBufferBytes);
+        }
+    }
     const u32 dataTypeSize = DATATYPE_SIZE_TABLE_ALL_GATHER_3LEVEL[dataType];
     std::vector<std::thread> threads;
     for (auto rankId = 0; rankId < rankSize; ++rankId) {
@@ -80,7 +87,7 @@ void RunAllGather3LevelA5(const TopoMeta& topoMeta, const u64& sendCount, const 
             aclrtMalloc(&sendBuf, sendBufSize, static_cast<aclrtMemMallocPolicy>(BUFFER_INPUT_MARK));
             aclrtMalloc(&recvBuf, recvBufSize, static_cast<aclrtMemMallocPolicy>(BUFFER_OUTPUT_MARK));
 
-            CHK_RET(HcclAllGather(sendBuf, recvBuf, sendCount, dataType, comm, stream));
+            EXPECT_EQ(HcclAllGather(sendBuf, recvBuf, sendCount, dataType, comm, stream), HCCL_SUCCESS);
 
             CHK_RET(HcclCommDestroy(comm));
             return HCCL_SUCCESS;
@@ -96,6 +103,18 @@ void RunAllGather3LevelA5(const TopoMeta& topoMeta, const u64& sendCount, const 
     EXPECT_TRUE(res == HCCL_SUCCESS);
 
     SimWorld::Global()->Deinit();
+}
+
+TEST_F(ST_ALL_GATHER_3LEVEL_TEST, sequence_small_ccl_one_byte_tail)
+{
+    ResetSelectedAlgoLog();
+    setenv("HCCL_ALGO", "allgather:sequence{meshconcur,nhr,nhr}", 1);
+    TopoMeta topoMeta;
+    GenTopoMeta(topoMeta, 2, 2, 2);
+    // 复现 1MiB / 2500 的单块预算，384B 满块后再传 1B。
+    RunAllGather3LevelA5(topoMeta, 385, HCCL_DATA_TYPE_UINT8, 4 * 419);
+    unsetenv("HCCL_ALGO");
+    ExpectAlgoHitExact("AicpuAllGatherSequenceMeshConcurNHRNHR");
 }
 
 TEST_F(ST_ALL_GATHER_3LEVEL_TEST, st_allgather_3level_4x8x8_int8_1)

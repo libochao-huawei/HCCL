@@ -555,13 +555,30 @@ HcclResult InsV2AllGatherParallelExecutor<AlgTopoMatch, InsAlgTemplate0, InsAlgT
         transportBoundDataSize = UB_MAX_DATA_SIZE;
     }
     if (totalScratchMultiple > 0) {
-        scratchMemBlockSize = (maxTmpMemSize_ / HCCL_MIN_SLICE_ALIGN / totalScratchMultiple) * HCCL_MIN_SLICE_ALIGN;
+        scratchMemBlockSize = CalcScratchBlockSize(maxTmpMemSize_, totalScratchMultiple, HCCL_MIN_SLICE_ALIGN);
         scratchMemBlockSize = std::min(scratchMemBlockSize, transportBoundDataSize);
     }
     u64 intraScratchOffset = 0;
     u64 interScratchOffset = scratchMultipleIntra * scratchMemBlockSize;
 
     u64 maxCountPerLoop = std::min(scratchMemBlockSize, transportBoundDataSize) / dataTypeSize_;
+    u64 part0Limit = maxCountPerLoop;
+    u64 part1Limit = maxCountPerLoop;
+    const bool useScratchPartitions = !param.supportSymmetricMemory && totalScratchMultiple > 0;
+    if (useScratchPartitions) {
+        // 按比例预留的分区可能放不下切分取整的余量。两片交换执行顺序，各自都要满足两个阶段的容量。
+        const auto capacity = [this, maxCountPerLoop](u64 bytes, u64 multiple) {
+            return multiple == 0 ? maxCountPerLoop : bytes / multiple / dataTypeSize_;
+        };
+        const u64 interBytes = maxTmpMemSize_ - interScratchOffset;
+        part0Limit = std::min(
+            capacity(interScratchOffset, intraScratchMultipleStage0),
+            capacity(interBytes, static_cast<u64>(interScratchMultipleStage1) * rankSizeLevel0_));
+        part1Limit = std::min(
+            capacity(interBytes, interScratchMultipleStage0),
+            capacity(interScratchOffset, static_cast<u64>(intraScratchMultipleStage1) * rankSizeLevel1_));
+        maxCountPerLoop = std::min(maxCountPerLoop, part0Limit + part1Limit);
+    }
 
     // 对称内存零拷贝：不受cclBuffer和UB_MAX_DATA_SIZE限制，一次传完
     if (param.supportSymmetricMemory) {
@@ -574,7 +591,7 @@ HcclResult InsV2AllGatherParallelExecutor<AlgTopoMatch, InsAlgTemplate0, InsAlgT
         HcclResult::HCCL_E_INTERNAL);
 
     u64 alignSize = AICPU_ALIGN_SIZE;
-    u32 loopTimes = dataCount_ / maxCountPerLoop + ((dataCount_ % maxCountPerLoop == 0) ? 0 : 1);
+    u64 loopTimes = dataCount_ / maxCountPerLoop + ((dataCount_ % maxCountPerLoop == 0) ? 0 : 1);
 
     TemplateResource interTempAlgRes;
     interTempAlgRes.channels = interLinkMap_;
@@ -610,15 +627,21 @@ HcclResult InsV2AllGatherParallelExecutor<AlgTopoMatch, InsAlgTemplate0, InsAlgT
     }
 
     u64 processedCount = 0;
-    u32 loopIndex = 0;
+    u64 loopIndex = 0;
     while (processedCount < dataCount_) {
         u64 remainingCount = dataCount_ - processedCount;
-        u32 remainingLoopTimes = (loopIndex < loopTimes) ? (loopTimes - loopIndex) : 1;
+        u64 remainingLoopTimes = (loopIndex < loopTimes) ? (loopTimes - loopIndex) : 1;
         u64 currCount = (remainingCount + remainingLoopTimes - 1) / remainingLoopTimes;
         currCount = std::min(currCount, maxCountPerLoop);
         u64 currCountPart0 = static_cast<u64>(dataSplitSize[0] * currCount);
         u64 currCountPart1 = currCount - currCountPart0;
 
+        // 即使整块已对齐，按比例切分后的余量也可能跨区。单轮和尾轮同样需要限制。
+        if (useScratchPartitions) {
+            const u64 minPart0 = currCount > part1Limit ? currCount - part1Limit : 0;
+            currCountPart0 = std::clamp(currCountPart0, minPart0, part0Limit);
+            currCountPart1 = currCount - currCountPart0;
+        }
         if (remainingLoopTimes > 1) {
             // 对两块数据分别进行4K对齐（向下取整）
             if (currCountPart0 * dataTypeSize_ >= alignSize) {
@@ -627,9 +650,6 @@ HcclResult InsV2AllGatherParallelExecutor<AlgTopoMatch, InsAlgTemplate0, InsAlgT
             if (currCountPart1 * dataTypeSize_ >= alignSize) {
                 currCountPart1 = currCountPart1 * dataTypeSize_ / alignSize * alignSize / dataTypeSize_;
             }
-        } else {
-            currCountPart0 = static_cast<u64>(dataSplitSize[0] * currCount);
-            currCountPart1 = currCount - currCountPart0;
         }
         CHK_PRT_RET(
             currCountPart0 + currCountPart1 == 0,

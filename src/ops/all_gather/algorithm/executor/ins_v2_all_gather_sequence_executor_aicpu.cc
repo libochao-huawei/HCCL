@@ -477,9 +477,17 @@ HcclResult InsV2AllGatherSequenceExecutorAicpu<AlgTopoMatch, InsAlgTemplate0, In
             HCCL_ERROR("[%s] templateScratchMultiplier is 0, division by zero.", __func__);
             return HCCL_E_INTERNAL;
         }
-        maxCountPerLoop = interTempDataParams.buffInfo.hcclBuff.size / templateScratchMultiplier / HCCL_MIN_SLICE_ALIGN
-                          * HCCL_MIN_SLICE_ALIGN / dataTypeSize_;
+        maxCountPerLoop
+            = CalcScratchBlockSize(
+                  interTempDataParams.buffInfo.hcclBuff.size, templateScratchMultiplier, HCCL_MIN_SLICE_ALIGN)
+              / dataTypeSize_;
     }
+    CHK_PRT_RET(
+        maxCountPerLoop == 0,
+        HCCL_ERROR(
+            "[%s] maxCountPerLoop is 0, scratchMultiplier[%u], cclBuffSize[%llu]", __func__, templateScratchMultiplier,
+            interTempDataParams.buffInfo.hcclBuff.size),
+        HCCL_E_INTERNAL);
     // 计算loopTimes
     u64 loopTimes = dataCount_ / maxCountPerLoop + static_cast<u64>(dataCount_ % maxCountPerLoop != 0);
     u64 processedDataCount = 0;

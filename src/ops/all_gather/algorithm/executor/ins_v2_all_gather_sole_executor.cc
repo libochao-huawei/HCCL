@@ -254,7 +254,7 @@ HcclResult InsV2AllGatherSoleExecutor<AlgTopoMatch, InsAlgTemplate>::Orchestrate
     u64 maxDataSizePerLoop = 0;
     if (templateScratchMultiplier != 0) {
         u64 scratchBoundDataSize
-            = maxTmpMemSize_ / templateScratchMultiplier / HCCL_MIN_SLICE_ALIGN * HCCL_MIN_SLICE_ALIGN;
+            = CalcScratchBlockSize(maxTmpMemSize_, templateScratchMultiplier, HCCL_MIN_SLICE_ALIGN);
         maxDataSizePerLoop = std::min(transportBoundDataSize, scratchBoundDataSize);
     } else {
         maxDataSizePerLoop = transportBoundDataSize;

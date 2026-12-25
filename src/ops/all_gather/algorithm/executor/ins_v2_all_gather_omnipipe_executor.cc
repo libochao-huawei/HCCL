@@ -493,7 +493,7 @@ InsV2AllGatherOmniPipeExecutor<AlgTopoMatch, InsAlgTemplate0, InsAlgTemplate1, I
     eqBw2 = rankSizeLevel_[OMNIPIPE_LEVEL2] > 1 ? eqBw2 / (rankSizeLevel_[OMNIPIPE_LEVEL2] - 1) : eqBw2;
 
     std::vector<double> endpointAttrBwNew{eqBw0, eqBw1, eqBw2};
-    u64 scratchBoundDataSize = maxTmpMemSize_ / rankSize_ / HCCL_MIN_SLICE_ALIGN * HCCL_MIN_SLICE_ALIGN / dataTypeSize_;
+    u64 scratchBoundDataSize = CalcScratchBlockSize(maxTmpMemSize_, rankSize_, HCCL_MIN_SLICE_ALIGN) / dataTypeSize_;
     u64 transportBoundDataSize = UB_MAX_DATA_SIZE;
     u64 maxCountPerLoop = std::min(scratchBoundDataSize, transportBoundDataSize);
     // 对称路径不占用紧凑的 ccl scratch，按完整 user output 布局将 dataCount_ 作为单个 executor loop。

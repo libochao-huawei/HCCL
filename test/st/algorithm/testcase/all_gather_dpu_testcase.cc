@@ -39,7 +39,9 @@ HcclResult RunHcclAllGather(
     aclrtStream stream)
 {
     (void)op;
-    return HcclAllGather(sendBuf, recvBuf, count, dataType, comm, stream);
+    const HcclResult ret = HcclAllGather(sendBuf, recvBuf, count, dataType, comm, stream);
+    EXPECT_EQ(ret, HCCL_SUCCESS);
+    return ret;
 }
 
 HcclResult RunCheckAllGather(
@@ -49,14 +51,32 @@ HcclResult RunCheckAllGather(
     return CheckAllGather(taskQueues, rankSize, dataType, dataCount);
 }
 
-void RunAllGatherDPUA5(const TopoMeta& topoMeta, u64 sendCount, HcclDataType dataType)
+void RunAllGatherDPUA5(const TopoMeta& topoMeta, u64 sendCount, HcclDataType dataType, u64 cclBufferBytes = 0)
 {
     // 算子执行参数设置
     u32 rankSize = CalRankSize(topoMeta); // 参与集合通信的卡数(同topoMeta卡数一致)
     const u32 dataTypeSize = DATATYPE_SIZE_TABLE[dataType];
     RunDpuTest(
         topoMeta, rankSize, sendCount, dataType, sendCount * dataTypeSize, sendCount * dataTypeSize * rankSize,
-        RunHcclAllGather, RunCheckAllGather, HcclReduceOp::HCCL_REDUCE_RESERVED);
+        RunHcclAllGather, RunCheckAllGather, HcclReduceOp::HCCL_REDUCE_RESERVED, cclBufferBytes);
+}
+
+TEST_F(ST_ALL_GATHER_DPU_TEST, omnipipe_small_ccl_multi_loop)
+{
+    setenv("HCCL_ALGO", "allgather:pipeline{mesh,nhr,nhr}", 1);
+    TopoMeta topoMeta;
+    GenTopoMeta(topoMeta, 2, 2, 2);
+    RunAllGatherDPUA5(topoMeta, 105, HCCL_DATA_TYPE_UINT8, 8 * 104);
+    ExpectAlgoHitExact("DpuAllGatherPipeLineMeshNHRNHR");
+}
+
+TEST_F(ST_ALL_GATHER_DPU_TEST, sequence_small_ccl_below_128_bytes)
+{
+    setenv("HCCL_ALGO", "allgather:sequence{mesh,nhr}", 1);
+    TopoMeta topoMeta;
+    GenTopoMeta(topoMeta, 1, 2, 2);
+    RunAllGatherDPUA5(topoMeta, 24, HCCL_DATA_TYPE_UINT8, 4 * 104);
+    ExpectAlgoHitExact("DpuAllGatherSequenceMeshNHR");
 }
 
 TEST_F(ST_ALL_GATHER_DPU_TEST, host_dpu_opbase_all_gather_1_fp32)
@@ -328,6 +348,24 @@ protected:
     static void SetUpTestCase() {}
     static void TearDownTestCase() {}
 };
+
+// 用 d1*d2=4 的小拓扑复现 1MiB / 1250 的单块预算和 24B 协商载荷。
+TEST_F(ST_ALL_GATHER_DPU_3LEVEL_SEQ_TEST, sequence_small_ccl_negotiation)
+{
+    TopoMeta topoMeta;
+    GenTopoMeta(topoMeta, 2, 2, 2);
+    RunAllGatherDPUA5(topoMeta, 24, HCCL_DATA_TYPE_UINT8, 4 * 838);
+    ExpectAlgoHitExact("DpuAllGatherSequenceMeshConcurNHRNHR");
+}
+
+TEST_F(ST_ALL_GATHER_DPU_3LEVEL_SEQ_TEST, sequence_small_ccl_multi_loop)
+{
+    TopoMeta topoMeta;
+    GenTopoMeta(topoMeta, 2, 2, 2);
+    // 838B 降级对齐为 768B，每轮 192 个 FP32，最后一轮剩余 116 个。
+    RunAllGatherDPUA5(topoMeta, 500, HCCL_DATA_TYPE_FP32, 4 * 838);
+    ExpectAlgoHitExact("DpuAllGatherSequenceMeshConcurNHRNHR");
+}
 
 // 对称3级正向: x=4, y=4, z=2
 TEST_F(ST_ALL_GATHER_DPU_3LEVEL_SEQ_TEST, sequence_dpu_3level_2x4x4_int8)

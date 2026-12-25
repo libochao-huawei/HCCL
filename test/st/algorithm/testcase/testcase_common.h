@@ -59,10 +59,15 @@ static inline u32 CalRankSize1Shot(const TopoMeta& topoInfo)
 template <typename OpFunc, typename CheckFunc>
 static inline void RunDpuTest(
     const TopoMeta& topoMeta, u32 rankSize, const u64 dataCount, const HcclDataType dataType, u64 sendBufSize,
-    u64 recvBufSize, OpFunc opFunc, CheckFunc checkFunc, HcclReduceOp reduceOp)
+    u64 recvBufSize, OpFunc opFunc, CheckFunc checkFunc, HcclReduceOp reduceOp, u64 cclBufferBytes = 0)
 {
     // 仿真模型初始化
     SimWorld::Global()->Init(topoMeta, HcclDevType::DEV_TYPE_950);
+    if (cclBufferBytes != 0) {
+        for (u32 rank = 0; rank < rankSize; ++rank) {
+            SimWorld::Global()->GetSimNpuByRankId(rank).AllocMemory(::BufferType::CCL, cclBufferBytes);
+        }
+    }
 
     // 设置展开模式为AI_CPU
     setenv("HCCL_OP_EXPANSION_MODE", "AI_CPU", 1);

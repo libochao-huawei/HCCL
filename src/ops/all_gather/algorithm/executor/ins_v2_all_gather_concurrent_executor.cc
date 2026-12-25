@@ -470,7 +470,7 @@ HcclResult InsV2AllGatherConcurrentExecutor<AlgTopoMatch, InsAlgTemplate0, InsAl
     u64 scratchMemBlockSize = maxTmpMemSize_;
     HCCL_INFO("[InsV2AllGatherConcurrentExecutor]maxTmpMemSize_ [%llu]", maxTmpMemSize_);
     if (totalScratchMultiple > 0) {
-        scratchMemBlockSize = (maxTmpMemSize_ / HCCL_MIN_SLICE_ALIGN / totalScratchMultiple) * HCCL_MIN_SLICE_ALIGN;
+        scratchMemBlockSize = CalcScratchBlockSize(maxTmpMemSize_, totalScratchMultiple, HCCL_MIN_SLICE_ALIGN);
     }
     u64 scratchSizeforTemp0 = ScratchMultiplier0 * scratchMemBlockSize;
     u64 scratchSizeforTemp1 = maxTmpMemSize_ - scratchSizeforTemp0;
@@ -483,13 +483,13 @@ HcclResult InsV2AllGatherConcurrentExecutor<AlgTopoMatch, InsAlgTemplate0, InsAl
     u64 maxCountPerLoopforTemp1 = maxCountUBLimit;
     if (!useSymmetricMemory && scratchMultiplierforTemp0 > 0) {
         maxCountPerLoopforTemp0 = std::min(
-            maxCountUBLimit, scratchSizeforTemp0 / scratchMultiplierforTemp0 / HCCL_MIN_SLICE_ALIGN
-                                 * HCCL_MIN_SLICE_ALIGN / dataTypeSize_);
+            maxCountUBLimit,
+            CalcScratchBlockSize(scratchSizeforTemp0, scratchMultiplierforTemp0, HCCL_MIN_SLICE_ALIGN) / dataTypeSize_);
     }
     if (!useSymmetricMemory && scratchMultiplierforTemp1 > 0) {
         maxCountPerLoopforTemp1 = std::min(
-            maxCountUBLimit, scratchSizeforTemp1 / scratchMultiplierforTemp1 / HCCL_MIN_SLICE_ALIGN
-                                 * HCCL_MIN_SLICE_ALIGN / dataTypeSize_);
+            maxCountUBLimit,
+            CalcScratchBlockSize(scratchSizeforTemp1, scratchMultiplierforTemp1, HCCL_MIN_SLICE_ALIGN) / dataTypeSize_);
     }
     CHK_PRT_RET(
         maxCountPerLoopforTemp0 == 0,
@@ -525,7 +525,7 @@ HcclResult InsV2AllGatherConcurrentExecutor<AlgTopoMatch, InsAlgTemplate0, InsAl
     CHK_RET(PreSyncInterThreads(mainThread_, templateMainThreads_, syncNotifyOnTemplates_));
 
     // 交替下发两个template的任务
-    for (u32 loopIndex = 0; loopIndex < loopTimesforTemp0 || loopIndex < loopTimesforTemp1; loopIndex++) {
+    for (u64 loopIndex = 0; loopIndex < loopTimesforTemp0 || loopIndex < loopTimesforTemp1; loopIndex++) {
         if (loopIndex < loopTimesforTemp0) {
             u64 currCountforTemp0 = (loopIndex == loopTimesforTemp0 - 1) ?
                                         (totalCount0 - loopIndex * maxCountPerLoopforTemp0) :
@@ -534,8 +534,8 @@ HcclResult InsV2AllGatherConcurrentExecutor<AlgTopoMatch, InsAlgTemplate0, InsAl
             GenTemplateAlgParams(
                 param, resCtx, dataOffsetforTemp0, currCountforTemp0, scratchOffsetforTemp0, AlgParamsforTemp0);
             HCCL_INFO(
-                "[InsV2AllGatherConcurrentExecutor][OrchestrateLoop] loopIndex[%u], currCountforTemp0[%u], "
-                "dataOffsetforTemp0[%u]",
+                "[InsV2AllGatherConcurrentExecutor][OrchestrateLoop] loopIndex[%llu], currCountforTemp0[%llu], "
+                "dataOffsetforTemp0[%llu]",
                 loopIndex, currCountforTemp0, dataOffsetforTemp0);
             CHK_RET(algTemplate0.KernelRun(param, AlgParamsforTemp0, templateAlgResforTemp0));
         }
@@ -548,8 +548,8 @@ HcclResult InsV2AllGatherConcurrentExecutor<AlgTopoMatch, InsAlgTemplate0, InsAl
             GenTemplateAlgParams(
                 param, resCtx, dataOffsetforTemp1, currCountforTemp1, scratchOffsetforTemp1, AlgParamsforTemp1);
             HCCL_INFO(
-                "[InsV2AllGatherConcurrentExecutor][OrchestrateLoop] loopIndex[%u], currCountforTemp1[%u], "
-                "dataOffsetforTemp1[%u]",
+                "[InsV2AllGatherConcurrentExecutor][OrchestrateLoop] loopIndex[%llu], currCountforTemp1[%llu], "
+                "dataOffsetforTemp1[%llu]",
                 loopIndex, currCountforTemp1, dataOffsetforTemp1);
             CHK_RET(algTemplate1.KernelRun(param, AlgParamsforTemp1, templateAlgResforTemp1));
         }
