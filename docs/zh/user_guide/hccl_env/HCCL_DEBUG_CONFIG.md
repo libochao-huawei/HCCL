@@ -43,18 +43,21 @@ export HCCL_DEBUG_CONFIG="ALG,TASK,RESOURCE"
 
 ## 产品支持情况
 
-<!-- npu="950" id3 -->
-- Ascend 950PR&950DT系列产品：支持
-<!-- end id3 -->
-<!-- npu="A3" id1 -->
-- Atlas A3系列产品：支持
+<!-- npu="960" id1 -->
+- Ascend 960DT系列产品：支持
 <!-- end id1 -->
-<!-- npu="910b" id2 -->
-- Atlas A2系列产品：支持
+<!-- npu="950" id2 -->
+- Ascend 950PR&950DT系列产品：支持
 <!-- end id2 -->
-<!-- npu="910" id4 -->
-- Atlas训练系列产品：不支持
+<!-- npu="A3" id3 -->
+- Atlas A3系列产品：支持
+<!-- end id3 -->
+<!-- npu="910b" id4 -->
+- Atlas A2系列产品：支持
 <!-- end id4 -->
-<!-- npu="310p" id5 -->
-- Atlas推理系列产品：不支持
+<!-- npu="910" id5 -->
+- Atlas训练系列产品：不支持
 <!-- end id5 -->
+<!-- npu="310p" id6 -->
+- Atlas推理系列产品：不支持
+<!-- end id6 -->

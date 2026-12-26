@@ -50,32 +50,35 @@ export HCCL_RDMA_QP_PORT_CONFIG_PATH=/home/tmp
 
     环境变量HCCL_RDMA_QP_PORT_CONFIG_PATH \> 环境变量HCCL_RDMA_QPS_PER_CONNECTION。
 
-<!-- npu="950" id7 -->
-- 针对Ascend 950PR&950DT系列产品，当用户使用Host侧RoCE网卡时，有如下约束：
+<!-- npu="960,950" id1 -->
+- 当用户使用Host侧RoCE网卡时，有如下约束：
 
     单独配置HCCL_RDMA_QP_PORT_CONFIG_PATH且指定的配置文件中配置为1个源端口时，创建的QP数量以RoCE网卡支持的总线路径数量为准。
-<!-- end id7 -->
+<!-- end id1 -->
 
-<!-- npu="A3,910b" id6 -->
+<!-- npu="A3,910b" id2 -->
 - 针对Atlas A3系列产品与Atlas A2系列产品，QP相关配置还可以通过hccn_tool工具设置，hccn_tool工具配置与该环境变量的优先级如下：
 
     管理面多QP配置（通过hccn_tool工具的“-s multi_qp”参数配置） \> NSLB的QP配置（通过hccn_tool工具的“-t nslb-dp”参数配置）\> 环境变量HCCL_RDMA_QP_PORT_CONFIG_PATH \> 环境变量HCCL_RDMA_QPS_PER_CONNECTION。
-<!-- end id6 -->
+<!-- end id2 -->
 
 ## 产品支持情况
 
-<!-- npu="950" id3 -->
-- Ascend 950PR&950DT系列产品：支持
+<!-- npu="960" id3 -->
+- Ascend 960DT系列产品：支持
 <!-- end id3 -->
-<!-- npu="A3" id2 -->
-- Atlas A3系列产品：支持
-<!-- end id2 -->
-<!-- npu="910b" id1 -->
-- Atlas A2系列产品：支持
-<!-- end id1 -->
-<!-- npu="910" id4 -->
-- Atlas训练系列产品：不支持
+<!-- npu="950" id4 -->
+- Ascend 950PR&950DT系列产品：支持
 <!-- end id4 -->
-<!-- npu="310p" id5 -->
-- Atlas推理系列产品：不支持
+<!-- npu="A3" id5 -->
+- Atlas A3系列产品：支持
 <!-- end id5 -->
+<!-- npu="910b" id6 -->
+- Atlas A2系列产品：支持
+<!-- end id6 -->
+<!-- npu="910" id7 -->
+- Atlas训练系列产品：不支持
+<!-- end id7 -->
+<!-- npu="310p" id8 -->
+- Atlas推理系列产品：不支持
+<!-- end id8 -->

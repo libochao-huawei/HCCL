@@ -35,9 +35,9 @@
 ## 用户指南
 
 - [HCCL集合通信库用户指南](../../zh/user_guide/README.md)：HCCL的完整用户指南，覆盖概念、环境准备、快速入门、框架集成、性能分析与故障诊断，下设集群信息配置、集合通信算法介绍、通信算子支持度清单、故障诊断、环境变量参考与性能分析六章。各章的具体文档见章节目录页。
-- [集群信息配置](../../zh/user_guide/cluster_info_config/README.md)：通过rank table文件或环境变量配置参与集合通信的NPU资源信息，按Atlas推理系列、Atlas训练系列、Atlas A2系列、Atlas A3系列与Ascend 950PR&950DT系列分别给出配置模板。
+- [集群信息配置](../../zh/user_guide/cluster_info_config/README.md)：通过rank table文件或环境变量配置参与集合通信的NPU资源信息，按Atlas推理系列、Atlas训练系列、Atlas A2系列、Atlas A3系列、Ascend 950PR&950DT系列与Ascend 960DT系列分别给出配置模板。
 - [集合通信算法介绍](../../zh/user_guide/coll_algo_intro/README.md)：HCCL采用的集合通信算法，包括Mesh、Ring、RHD、NB、NHR、Pairwise、Pipeline、Star与AHC，以及分级通信的原理与流程。
-- [通信算子支持度清单](../../zh/user_guide/comm_ops_support_list/README.md)：各产品型号对集合通信算子与点对点通信算子的支持情况，按Atlas推理系列、Atlas训练系列、Atlas A2系列、Atlas A3系列与Ascend 950PR&950DT系列分列。
+- [通信算子支持度清单](../../zh/user_guide/comm_ops_support_list/README.md)：各产品型号对集合通信算子与点对点通信算子的支持情况，按Atlas推理系列、Atlas训练系列、Atlas A2系列、Atlas A3系列、Ascend 950PR&950DT系列与Ascend 960DT系列分列。
 - [故障诊断](../../zh/user_guide/fault_diagnosis/README.md)：通信域初始化、参数面建链、任务下发执行三个阶段常见故障的定位方法，按错误码组织，覆盖环境变量配置异常、rank table加载失败、集群信息协商与校验失败、建链超时、SDMA与CQE报错、进程卡死或心跳丢失等场景。
 - [环境变量参考](../../zh/user_guide/hccl_env/README.md)：HCCL与HCOMM的环境变量，按功能、性能、网络、调试、可靠性与安全六类组织，并附Server间与超节点间通信算法的支持度列表。
 - [性能分析](../../zh/user_guide/perf_analysis/README.md)：使用Profiling工具定位集合通信性能问题，覆盖数据采集、数据分析、通信算子行为分析、快慢卡与网络拥塞丢包等场景。

@@ -9,22 +9,32 @@
 
 **缺省使用IPv4协议。**
 
-该环境变量有以下两种使用场景：
+该环境变量支持以下使用场景：
 
 - 配置HCCL初始化时，Host侧通信网卡使用的IP协议版本。
 
   此场景下，该环境变量需要与[HCCL_SOCKET_IFNAME](HCCL_SOCKET_IFNAME.md)同时使用，当HCCL通过指定网卡名获取Host IP时，通过该环境变量指定使用网卡的socket通信IP协议。
 
+<!-- npu="A3,910b,910,310p" id8 -->
 - 配置HCCL初始化时，Device侧通信网卡使用的IP协议版本。
 
   此场景下，如果该环境变量指定的IP协议与实际获取到的网卡信息不匹配，则以实际环境上的网卡信息为准。
 
   例如，该环境变量指定为IPv6协议，但Device侧只存在IPv4协议的网卡，则实际会使用IPv4协议的网卡。
+<!-- end id8 -->
 
+<!-- npu="960" id1 -->
+**针对Ascend 960DT系列产品**：该环境变量不支持配置Device侧通信网卡IP协议版本，Device侧网卡IP协议的使用情况如下：
+
+- Device侧网卡使用UB协议通信，只支持使用IPv6协议进行Socket建链。
+- Device侧网卡使用UBoE协议通信，只支持使用IPv4协议进行Socket建链。
+<!-- end id1 -->
+<!-- npu="950" id9 -->
 **针对Ascend 950PR&950DT系列产品** ：该环境变量不支持配置Device侧通信网卡IP协议版本，该机型Device侧网卡IP协议的使用情况如下：
 
 - Device侧网卡使用UB协议通信，只支持使用IPv6协议进行Socket建链。
 - Device侧网卡使用UBoE协议通信，只支持使用IPv4协议进行Socket建链。
+<!-- end id9 -->
 
 ## 配置示例
 
@@ -39,6 +49,9 @@ export HCCL_SOCKET_FAMILY=AF_INET6      #IPv6
 
 ## 产品支持情况
 
+<!-- npu="960" id2 -->
+- Ascend 960DT系列产品：支持
+<!-- end id2 -->
 <!-- npu="950" id3 -->
 - Ascend 950PR&950DT系列产品：支持
 <!-- end id3 -->
@@ -48,9 +61,9 @@ export HCCL_SOCKET_FAMILY=AF_INET6      #IPv6
 <!-- npu="910b" id5 -->
 - Atlas A2系列产品：支持
 <!-- end id5 -->
-<!-- npu="910" id1 -->
+<!-- npu="910" id6 -->
 - Atlas训练系列产品：支持
-<!-- end id1 -->
-<!-- npu="310p" id2 -->
+<!-- end id6 -->
+<!-- npu="310p" id7 -->
 - Atlas推理系列产品：支持
-<!-- end id2 -->
+<!-- end id7 -->

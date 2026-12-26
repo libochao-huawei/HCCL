@@ -34,29 +34,29 @@ HCCL提供了多种故障检测功能的开关设置，包括建链故障探测�
 
     **说明**：
     - 该功能开启后会生成数据缓存，占用HOST侧内存。
-    <!-- npu="A3,910b" id8 -->
+    <!-- npu="A3,910b" id1 -->
     - 针对Atlas A3系列产品与Atlas A2系列产品，该功能不支持检测HcclBatchSendRecv算子和图模式场景。
-    <!-- end id8 -->
+    <!-- end id1 -->
 
-<!-- npu="950" id5 -->
+<!-- npu="960,950" id2 -->
 - **task_exception**：task执行异常检测开关。用于在通信算子下发到Device侧异步执行失败时，通过回调函数通知HCCL异常task信息（stream和taskId），HCCL据此检索下发时的task信息，打印失败task的详细信息及其所在算子信息，辅助定位task执行异常问题。
 
     该参数支持两种取值：on（开启task执行异常检测能力）、off（关闭task执行异常检测能力），默认值为on。
 
     关闭该开关后，HCCL将不再记录与检索异常task的详细信息，task执行异常相关的维测信息将无法获取。
 
-    **说明**：该功能当前仅支持Ascend 950PR&950DT系列产品。
-<!-- end id5 -->
+    **说明**：该功能当前仅支持Ascend 950PR&950DT系列产品和Ascend 960DT系列产品。
+<!-- end id2 -->
 
-<!-- npu="950" id9 -->
+<!-- npu="960,950" id3 -->
 - **dpu_negotiation**：host DPU底层特性能力协商开关，用于控制host DPU组网下节点间的能力协商流程（NDA、inline reduce等特性）。
 
     该参数支持两种取值：on（开启能力协商流程）、off（关闭能力协商流程），默认值为on。
 
     配置为off时，HCCL跳过全域能力协商，不启用NDA与inline reduce，回落到非inline reduce的PROXY通信路径。该配置用于能力协商流程异常时的逃生通道。
-<!-- end id9 -->
+<!-- end id3 -->
 
-<!-- npu="A3" id4 -->
+<!-- npu="960,950,A3" id13 -->
 - **task_monitor_interval**：算子的展开模式为AI CPU的场景下，开启算子task执行耗时监控。
 
     “task_monitor_interval”参数的取值范围为：\[0, 7200000\]，单位ms，默认为0。
@@ -66,12 +66,22 @@ HCCL提供了多种故障检测功能的开关设置，包括建链故障探测�
 
     **说明**：
 
-    1. 该功能当前仅支持Atlas A3系列产品、Ascend 950PR&950DT系列产品，仅在通信算子展开模式为AI_CPU时生效。
+    1. 该功能当前仅支持如下产品，仅在通信算子展开模式为AI_CPU时生效：
+        <!-- npu="960" id4 -->
+        - Ascend 960DT系列产品
+        <!-- end id4 -->
+        <!-- npu="A3" id5 -->
+        - Atlas A3系列产品
+        <!-- end id5 -->
+        <!-- npu="950" id6 -->
+        - Ascend 950PR&950DT系列产品
+        <!-- end id6 -->
     2. 该功能为异常时维测功能，开启后会对业务执行性能产生影响，因此不建议业务正常运行时开启。
     3. 当该配置取值小于100ms时，无法保证功能的完备性，同时可能对业务执行性能、功能造成较大影响，甚至可能导致业务执行失败。
     4. 该配置取值较小时，存在“$HOME/ascend/log/run/device-\*/”目录下日志刷屏的风险。
     5. 该功能可作为task exception的辅助维测补充，在此场景下，建议配置数值略小于“1/2 \* HCCL_EXEC_TIMEOUT环境变量取值”。
-<!-- end id4 -->
+
+<!-- end id13 -->
 
 > [!NOTE]说明
 > 本环境变量提供的检测功能仅用于辅助定位集群故障点位置，在某些复杂场景下可能不是集群业务失败的根因位置。请基于探测事件的生成时间、被检测节点的具体报错进一步确认故障根节点位置。
@@ -84,18 +94,21 @@ export HCCL_DFS_CONFIG="connection_fault_detection_time:30,cluster_heartbeat:on,
 
 ## 产品支持情况
 
-<!-- npu="950" id1 -->
-- Ascend 950PR&950DT系列产品：支持
-<!-- end id1 -->
-<!-- npu="A3" id2 -->
-- Atlas A3系列产品：支持
-<!-- end id2 -->
-<!-- npu="910b" id3 -->
-- Atlas A2系列产品：支持
-<!-- end id3 -->
-<!-- npu="910" id6 -->
-- Atlas训练系列产品：不支持
-<!-- end id6 -->
-<!-- npu="310p" id7 -->
-- Atlas推理系列产品：不支持
+<!-- npu="960" id7 -->
+- Ascend 960DT系列产品：支持
 <!-- end id7 -->
+<!-- npu="950" id8 -->
+- Ascend 950PR&950DT系列产品：支持
+<!-- end id8 -->
+<!-- npu="A3" id9 -->
+- Atlas A3系列产品：支持
+<!-- end id9 -->
+<!-- npu="910b" id10 -->
+- Atlas A2系列产品：支持
+<!-- end id10 -->
+<!-- npu="910" id11 -->
+- Atlas训练系列产品：不支持
+<!-- end id11 -->
+<!-- npu="310p" id12 -->
+- Atlas推理系列产品：不支持
+<!-- end id12 -->
