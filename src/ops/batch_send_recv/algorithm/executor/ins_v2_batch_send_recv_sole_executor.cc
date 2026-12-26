@@ -13,7 +13,6 @@
 #include "alg_data_trans_wrapper.h"
 #include "ins_v2_batch_send_recv_sole_executor.h"
 #include "ins_temp_batch_send_recv_dpu.h"
-#include "hccl_rank_graph.h"
 #include "alg_attrs_registry.h"
 
 namespace ops_hccl {
@@ -80,26 +79,21 @@ HcclResult InsV2BatchSendRecvSoleExecutor<AlgTopoMatch, InsAlgTemplate>::CalcRes
         if (remoteRank == static_cast<uint32_t>(myRank_)) {
             continue;
         }
-        CommLink* linkList = nullptr;
-        u32 listSize = 0;
-        u32 channelNum = 2;
         auto it = std::find(algHierarchyInfo.infos[0][0].begin(), algHierarchyInfo.infos[0][0].end(), remoteRank);
         if (it == algHierarchyInfo.infos[0][0].end()) {
             HCCL_ERROR(
                 "[InsV2BatchSendRecvSoleExecutor][CalcRes] task remoteRank[%u] has no direct link with myRank[%u]",
                 remoteRank, myRank_);
-        } else {
-            CHK_RET(HcclRankGraphGetLinks(comm, 0, myRank_, remoteRank, &linkList, &listSize));
-            if (listSize == 0) {
-                channelNum = 1;
-            }
         }
 
         std::vector<HcclChannelDesc> channelByRank;
-        // dpu用1条channel即可 aicpu 通信需要2条
-        CHK_RET(CreateChannelRequestByRankId(comm, param, myRank_, remoteRank, channelByRank, channelNum));
-        // 直接插入到channelLevel0末尾，同一个level的所有rank的所有channel都放在同一级vector中
+        CHK_RET(CreateChannelRequestByRankId(comm, param, myRank_, remoteRank, channelByRank));
         channelLevel0.insert(channelLevel0.end(), channelByRank.begin(), channelByRank.end());
+        // 跨机也可能选中DEVICE链路，收发需独立通道。只有一条时补发同一链路的建链请求。
+        if (channelByRank.size() == 1
+            && channelByRank.front().remoteEndpoint.loc.locType == EndpointLocType::ENDPOINT_LOC_TYPE_DEVICE) {
+            channelLevel0.push_back(channelByRank.front());
+        }
     }
     resourceRequest.channels.push_back(channelLevel0);
 #endif // !AICPU_COMPILE
@@ -322,21 +316,20 @@ HcclResult InsV2BatchSendRecvSoleExecutor<AlgTopoMatch, InsAlgTemplate>::GetSend
     u32 remoteRank, ChannelInfo& sendChannel) const
 {
     auto it = remoteRankToChannelInfo_[0].find(remoteRank);
-    if (it == remoteRankToChannelInfo_[0].end()) {
+    if (it == remoteRankToChannelInfo_[0].end() || it->second.empty()) {
         HCCL_ERROR(
             "[InsV2BatchSendRecvSoleExecutor][GetSendChannel] Cannot find channel for remoteRank[%u]", remoteRank);
         return HCCL_E_INTERNAL;
     }
-    if (it->second.size() < channelNumPerRankPair_) {
-        HCCL_ERROR(
-            "[InsV2BatchSendRecvSoleExecutor][GetSendChannel] Channel number[%zu] is less than expected number[%u]",
-            it->second.size(), channelNumPerRankPair_);
-        return HCCL_E_INTERNAL;
-    }
-
     if (it->second[0].locationType == EndpointLocType::ENDPOINT_LOC_TYPE_HOST) {
         sendChannel = it->second[0];
         return HCCL_SUCCESS;
+    }
+    if (it->second.size() < DEVICE_CHANNEL_NUM) {
+        HCCL_ERROR(
+            "[InsV2BatchSendRecvSoleExecutor][GetSendChannel] remoteRank[%u] requires %u device channels, got %zu",
+            remoteRank, DEVICE_CHANNEL_NUM, it->second.size());
+        return HCCL_E_INTERNAL;
     }
     if (remoteRank < myRank_) {
         sendChannel = it->second[0];
@@ -352,21 +345,20 @@ HcclResult InsV2BatchSendRecvSoleExecutor<AlgTopoMatch, InsAlgTemplate>::GetRecv
     u32 remoteRank, ChannelInfo& recvChannel) const
 {
     auto it = remoteRankToChannelInfo_[0].find(remoteRank);
-    if (it == remoteRankToChannelInfo_[0].end()) {
+    if (it == remoteRankToChannelInfo_[0].end() || it->second.empty()) {
         HCCL_ERROR(
             "[InsV2BatchSendRecvSoleExecutor][GetRecvChannel] Cannot find channel for remoteRank[%u]", remoteRank);
         return HCCL_E_INTERNAL;
     }
-    if (it->second.size() < channelNumPerRankPair_) {
-        HCCL_ERROR(
-            "[InsV2BatchSendRecvSoleExecutor][GetRecvChannel] Channel number[%zu] is less than expected number[%u]",
-            it->second.size(), channelNumPerRankPair_);
-        return HCCL_E_INTERNAL;
-    }
-
     if (it->second[0].locationType == EndpointLocType::ENDPOINT_LOC_TYPE_HOST) {
         recvChannel = it->second[0];
         return HCCL_SUCCESS;
+    }
+    if (it->second.size() < DEVICE_CHANNEL_NUM) {
+        HCCL_ERROR(
+            "[InsV2BatchSendRecvSoleExecutor][GetRecvChannel] remoteRank[%u] requires %u device channels, got %zu",
+            remoteRank, DEVICE_CHANNEL_NUM, it->second.size());
+        return HCCL_E_INTERNAL;
     }
     if (remoteRank > myRank_) {
         recvChannel = it->second[0];

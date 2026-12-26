@@ -85,7 +85,7 @@ private:
     HcclResult ProcessRecvDataSlice(const OpParam& param, SendRecvSlice& recvSlice, BatchSendRecvOpType opType) const;
     HcclResult RunLoopSendRecv(const OpParam& param);
 
-    static constexpr u32 channelNumPerRankPair_ = 1;
+    static constexpr u32 DEVICE_CHANNEL_NUM = 2;
     const HcclSendRecvItem* itemPtr_ = nullptr;
     void* npu2DpuShmemPtr_ = nullptr;
     void* dpu2NpuShmemPtr_ = nullptr;
