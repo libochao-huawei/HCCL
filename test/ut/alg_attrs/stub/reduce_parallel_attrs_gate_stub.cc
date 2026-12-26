@@ -38,6 +38,27 @@ bool AutoSelectorBase::IsLayerAllConnetedWithTopo(
     return true;
 }
 
+HcclResult AutoSelectorBase::CheckMeshNumEqualToClosNum(const TopoInfoWithNetLayerDetails* topoInfo, bool& isEqual)
+{
+    (void)topoInfo;
+    isEqual = false;
+    return HCCL_SUCCESS;
+}
+
+HcclResult
+AutoSelectorBase::CheckClosNumMultipleOfMeshNum(const TopoInfoWithNetLayerDetails* topoInfo, bool& isMultiple)
+{
+    (void)topoInfo;
+    isMultiple = false;
+    return HCCL_SUCCESS;
+}
+
+u32 AutoSelectorBase::CalcFrameNum(const TopoInfoWithNetLayerDetails* topoInfo)
+{
+    (void)topoInfo;
+    return 0;
+}
+
 // alg_parse.cc 的 MarkHcclAlgoPriority 引用（实现位于 comm 层，未编入本目标）
 HcclResult HcclGetHcclAlgo(HcclComm comm, std::string& hcclAlgo)
 {

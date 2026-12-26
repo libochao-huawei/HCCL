@@ -832,7 +832,8 @@ REGISTER_EXECUTOR_BY_TWO_TEMPS(
     HcclCMDType::HCCL_CMD_ALLGATHER, AicpuAllGatherParallelNHRNHR, InsV2AllGatherParallelExecutor, TopoMatchTwoLevel,
     InsTempAllGatherNHR, InsTempAllGatherNHR);
 REGISTER_ALG_ATTRS(
-    AicpuAllGatherParallelNHRNHR, topo.maxTopoLevelNum = TOPO_LEVEL_NUM_3; topo.minTopoLevelNum = TOPO_LEVEL_NUM_3;
+    AicpuAllGatherParallelNHRNHR, op.isSupportSymmetricMemory = true; topo.maxTopoLevelNum = TOPO_LEVEL_NUM_3;
+    topo.minTopoLevelNum = TOPO_LEVEL_NUM_3;
     topo.topoPrecondCheck = [](const TopoInfoWithNetLayerDetails* topo) -> bool {
         return topo->topLevelUboe
                && !(

@@ -470,3 +470,91 @@ target_link_libraries(all_toall_v_sequence_attrs_test PRIVATE
 )
 
 run_llt_test(TARGET all_toall_v_sequence_attrs_test TASK_NUM 1)
+
+# NHRNHR 对称内存标志（isSupportSymmetricMemory）生产注册契约与 cost model savedB 白名单 UT：
+# 经 wrap 直编两个 executor 生产源文件执行 REGISTER_ALG_ATTRS（executor 注册宏置空），
+# 并编入真实 cost_model.cc，断言标记/未标记算法的 savedB 保留与清零行为。
+add_executable(nhrnhr_sym_attrs_test
+    # 生产源码：算法名解析 + attrs 注册表 + 执行器注册表 + cost model（真实实现）
+    ${_repo_root}/src/common/alg_parse.cc
+    ${_repo_root}/src/ops/op_common/selector/alg_attrs_registry.cc
+    ${_repo_root}/src/ops/op_common/algorithm/executor/registry/coll_alg_v2_exec_registry.cc
+    ${_repo_root}/src/ops/op_common/selector/cost_model.cc
+    # 既有 UT 桩：日志 / securec / cost_model 门缝隙
+    ${_repo_root}/test/ut/common/topo_match/stub/log_stub.cc
+    ${_repo_root}/test/ut/selector_engine/stub/securec_stub.cc
+    ${CMAKE_CURRENT_SOURCE_DIR}/stub/reduce_parallel_attrs_gate_stub.cc
+    ${CMAKE_CURRENT_SOURCE_DIR}/nhrnhr_sym_attrs_test.cc
+    ${CMAKE_CURRENT_SOURCE_DIR}/wrap/ins_v2_all_gather_parallel_sym_attrs_wrap.cc
+    ${CMAKE_CURRENT_SOURCE_DIR}/wrap/ins_v2_broadcast_parallel_sym_attrs_wrap.cc
+)
+
+target_include_directories(nhrnhr_sym_attrs_test PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/stub
+    ${_repo_root}/src/common
+    ${_repo_root}/src/common/tuner
+    ${_repo_root}/src/common/hcomm_dlsym
+    ${_repo_root}/src/common/hcomm_dlsym/ccu
+    ${_repo_root}/src/common/op_graph
+    ${_repo_root}/src/ops
+    ${_repo_root}/src/ops/interface_graph_mode
+    ${_repo_root}/src/ops/op_common/inc
+    ${_repo_root}/src/ops/op_common
+    ${_repo_root}/src/ops/op_common/selector
+    ${_repo_root}/src/ops/op_common/selector/pub_inc
+    ${_repo_root}/src/ops/op_common/topo_info
+    ${_repo_root}/src/ops/op_common/algorithm/executor
+    ${_repo_root}/src/ops/op_common/algorithm/executor/registry
+    ${_repo_root}/src/ops/op_common/algorithm/executor/channel
+    ${_repo_root}/src/ops/op_common/algorithm/topo_match
+    ${_repo_root}/src/ops/op_common/algorithm/template
+    ${_repo_root}/src/ops/op_common/algorithm/template/registry
+    ${_repo_root}/src/ops/op_common/algorithm/template/wrapper
+    ${_repo_root}/src/ops/op_common/algorithm/template/aicpu
+    ${_repo_root}/src/ops/op_common/algorithm/template/aicpu/task_cache
+    ${_repo_root}/src/ops/op_common/algorithm/template/aiv
+    ${_repo_root}/src/ops/op_common/algorithm/template/dpu
+    ${_repo_root}/src/ops/op_common/algorithm/template/ccu
+    ${_repo_root}/src/ops/all_gather/algorithm/executor
+    ${_repo_root}/src/ops/all_gather/algorithm/template/aicpu
+    ${_repo_root}/src/ops/all_gather/algorithm/template/aiv
+    ${_repo_root}/src/ops/all_gather/algorithm/template/ccu
+    ${_repo_root}/src/ops/all_gather/algorithm/template/ccu/kernel
+    ${_repo_root}/src/ops/broadcast/algorithm/executor
+    ${_repo_root}/src/ops/broadcast/algorithm/template/aicpu
+    ${_repo_root}/src/ops/broadcast/algorithm/template/ccu
+    ${_repo_root}/src/ops/scatter/algorithm/template/aicpu
+    ${_repo_root}/src/ops/scatter/algorithm/template/ccu
+    ${_repo_root}/src/ops/scatter/algorithm/template/ccu/kernel
+    ${ASCEND_HOME_PATH}/pkg_inc
+    ${ASCEND_HOME_PATH}/pkg_inc/base
+    ${ASCEND_HOME_PATH}/pkg_inc/hccl
+    ${ASCEND_HOME_PATH}/include
+    ${ASCEND_HOME_PATH}/include/hccl
+    ${ASCEND_HOME_PATH}/include/hcomm
+    ${ASCEND_HOME_PATH}/include/hcomm/ccu
+    ${ASCEND_HOME_PATH}/pkg_inc/hcomm
+    ${ASCEND_HOME_PATH}/pkg_inc/hcomm/ccu
+)
+
+target_compile_options(nhrnhr_sym_attrs_test PRIVATE
+    -U_FORTIFY_SOURCE
+    -g --coverage -fprofile-arcs -ftest-coverage -fno-access-control
+    $<$<COMPILE_LANGUAGE:CXX>:-std=c++17>
+)
+
+target_compile_definitions(nhrnhr_sym_attrs_test PRIVATE CANN_VERSION_NUM=${_UT_CANN_VERSION_NUM})
+
+target_link_libraries(nhrnhr_sym_attrs_test PRIVATE
+    $<BUILD_INTERFACE:intf_pub>
+    GTest::gtest
+    GTest::gtest_main
+    -lpthread
+    -Wl,--whole-archive
+    -Wl,--no-whole-archive
+    -lgcov
+    -lrt
+    -lpthread
+)
+
+run_llt_test(TARGET nhrnhr_sym_attrs_test TASK_NUM 1)

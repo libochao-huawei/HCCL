@@ -370,13 +370,19 @@ InsBroadcastParallelExecutor<AlgTopoMatch, InsAlgTemplate0, InsAlgTemplate1, Ins
     auto p0 = InsAlgTemplate0::CalcCostCoeff(CalcCostCoeffParam{
         rankSizeLevel0, ratio / rankSizeLevel0, netTypeLevel0, BufferType::INPUT, BufferType::HCCL_BUFFER,
         BufferType::HCCL_BUFFER, portNumLevel0, isPod});
+    if constexpr (std::is_same_v<InsAlgTemplate0, InsTempScatterNHR>) {
+        for (auto& p : p0) {
+            p.savedB = p.B;
+        }
+    }
     params.insert(params.end(), p0.begin(), p0.end());
     // L1首次scatter part1=(1-ratio)*D，R1子组(CLOS)内每步每partner发(1-ratio)*D/R1 → n=(1-ratio)/R1
     auto p1 = InsAlgTemplate1::CalcCostCoeff(CalcCostCoeffParam{
         rankSizeLevel1, (1.0f - ratio) / rankSizeLevel1, netTypeLevel1, BufferType::INPUT, BufferType::HCCL_BUFFER,
         BufferType::HCCL_BUFFER, portNumLevel1, isPod});
     // 对称路径 scatter NHR 段 PreCopy/PostCopy 被 fullLayoutTransit 直达消除，整段 B 全省；
-    // p0 scatter mesh 段 root 自槽搬移保留不省，p6/p7 写回段由模板声明覆盖
+    // NHRNHR 下 p0 同为 ScatterNHR 已在上方整段扣减；MeshNHR 下 p0 为 ScatterMesh1D，保留 root 自槽搬移；
+    // p6/p7 写回段由模板声明覆盖
     for (auto& p : p1) {
         p.savedB = p.B;
     }
@@ -1604,7 +1610,8 @@ REGISTER_EXECUTOR_BY_FOUR_TEMPS(
     HcclCMDType::HCCL_CMD_BROADCAST, AicpuBroadcastParallelNHRNHR, InsBroadcastParallelExecutor, TopoMatchTwoLevel,
     InsTempScatterNHR, InsTempScatterNHR, InsTempAllGatherNHR, InsTempAllGatherNHR);
 REGISTER_ALG_ATTRS(
-    AicpuBroadcastParallelNHRNHR, topo.minTopoLevelNum = TOPO_LEVEL_NUM_3; topo.maxTopoLevelNum = TOPO_LEVEL_NUM_3;
+    AicpuBroadcastParallelNHRNHR, op.isSupportSymmetricMemory = true; topo.minTopoLevelNum = TOPO_LEVEL_NUM_3;
+    topo.maxTopoLevelNum = TOPO_LEVEL_NUM_3;
     topo.supportLevel0Topos = LEVEL0_TOPO_MESH_1D | LEVEL0_TOPO_MESH_1D_CLOS | LEVEL0_TOPO_CLOS;
     topo.topoPrecondCheck = [](const TopoInfoWithNetLayerDetails* topo) -> bool {
         return (topo->level0Symmetric && topo->level1Symmetric) && topo->netLayerDetails.localNetInsSizeOfLayer[0] != 1
