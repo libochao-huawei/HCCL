@@ -57,6 +57,8 @@ constexpr u64 AR_CCU_CLOS_MESH_SMALL_DATA_SIZE = 512 * 1024;
 constexpr u64 AR_AICPU_SEQUENCE_DATA_SIZE = 4ULL * 1024 * 1024 * 1024;
 constexpr u64 OMNI_PCIE_AR_DATA_SIZE = 32 * 1024 * 1024;
 constexpr u64 OMNI_UBX_AR_SCHED_DATA_SIZE = 64 * 1024 * 1024;
+constexpr u64 OMNI_UBX_AR_8P_SCHED_DATA_SIZE = 256 * 1024 * 1024;
+constexpr u64 OMNI_UBX_AR_RANK_NUM_EIGHT = 8;
 constexpr u64 OMNI_UBX_AR_MS_DATA_SIZE = 32 * 1024 * 1024;
 constexpr u64 AR_NDA_PIPELINE_MIN_DATA_SIZE = 4 * 1024 * 1024;
 constexpr u64 OMNI_UBX_AR_LARGE_SIZE = 128 * 1024 * 1024;
@@ -333,15 +335,20 @@ SelectorStatus AllReduceAutoSelector::SelectCcuScheduleLevel0UBXAlgo(
             selectAlgName = "CcuSchedAllReduceConcurMeshNHRMultiLink";
         }
     } else if (isClosNumMultipleOfMeshNum && !IsSmallData(dataSize)) {
-        // 矩形场景大数据量，用Parallel并行算法
-        if (dataSize < OMNI_UBX_AR_SCHED_DATA_SIZE) {
-            selectAlgName = "CcuSchedAllReduceParallelMeshNHRMultiJetty";
+        // 矩形场景大数据量：8P 用 1d mesh，其他场景用 parallel；超过阈值统一切 pipeline
+        const u64 pipelineThreshold = topoInfo->userRankSize == OMNI_UBX_AR_RANK_NUM_EIGHT ?
+                                          OMNI_UBX_AR_8P_SCHED_DATA_SIZE :
+                                          OMNI_UBX_AR_SCHED_DATA_SIZE;
+        if (dataSize < pipelineThreshold) {
+            selectAlgName = topoInfo->userRankSize == OMNI_UBX_AR_RANK_NUM_EIGHT ?
+                                "CcuSchedAllReduceSoleMesh" :
+                                "CcuSchedAllReduceParallelMeshNHRMultiJetty";
         } else {
             selectAlgName = "CcuSchedAllReducePipeLineMeshNHR";
         }
     } else {
-        // 其他场景，用1d NHR算法
-        selectAlgName = "CcuSchedAllReduceSoleNHRMultiLink";
+        // 其他场景，用1d mesh算法
+        selectAlgName = "CcuSchedAllReduceSoleMesh";
     }
 
     HCCL_DEBUG("[AllReduceAutoSelector][%s] Algo match [%s]", __func__, selectAlgName.c_str());
