@@ -633,14 +633,14 @@ REGISTER_ALG_ATTRS(
 
 // 纯CLOS组网 NDA 场景：框内 NHR，框间走 NDA 传输
 REGISTER_EXECUTOR_BY_FOUR_TEMPS(
-    HcclCMDType::HCCL_CMD_ALLREDUCE, DpuAllReduceSequenceNHRNHRNDA, InsV2AllReduceSequenceExecutorClos,
+    HcclCMDType::HCCL_CMD_ALLREDUCE, DpuAllReduceSequenceNHRMeshNDA, InsV2AllReduceSequenceExecutorClos,
     TopoMatchTwoLevel,
     InsTempReduceScatterNHR,            // T0=RSL0: 框内 Clos NHR ReduceScatter
     InsTempReduceScatterMesh1dNdaInter, // T1=RSL2: 框间 NDA ReduceScatter
     InsTempAllGatherNhrNdaInter,        // T2=AGL2: 框间 NDA AllGather
     InsTempAllGatherNHR);               // T3=AGL0: 框内 Clos NHR AllGather
 REGISTER_ALG_ATTRS(
-    DpuAllReduceSequenceNHRNHRNDA, topo.supportLevel0Topos = LEVEL0_TOPO_CLOS; topo.minTopoLevelNum = TOPO_LEVEL_NUM_3;
+    DpuAllReduceSequenceNHRMeshNDA, topo.supportLevel0Topos = LEVEL0_TOPO_CLOS; topo.minTopoLevelNum = TOPO_LEVEL_NUM_3;
     topo.maxTopoLevelNum = TOPO_LEVEL_NUM_3; topo.isHostDpuOnly = true; topo.isSupportLevel1Nhr = true;
     topo.supportDevTypes = {HcclDevType::DEV_TYPE_950}; topo.isSupportLevel0PcieMix = false;
     topo.topoPrecondCheck = [](const TopoInfoWithNetLayerDetails* topo) -> bool {

@@ -1531,7 +1531,13 @@ HcclResult CalcChannelRequestNhrMultiJettyUbx(
         HCCL_E_PARA);
     u64 perDataSize = DATATYPE_SIZE_TABLE[param.DataDes.dataType];
     u64 dataSize = param.DataDes.count * perDataSize;
-    bool isIsolation = !(IsAllConnetedWithTopo(topoInfo, 0, CommTopo::COMM_TOPO_1DMESH) || dataSize < isoThreshold);
+    // 多机场景关闭 isolation，使用共享 binding 单通道
+    bool isIsolation = (topoInfo->serverNum <= 1)
+                       && !(IsAllConnetedWithTopo(topoInfo, 0, CommTopo::COMM_TOPO_1DMESH) || dataSize < isoThreshold);
+    HCCL_INFO(
+        "[CalcChannelRequestNhrMultiJettyUbx] serverNum[%u], superPodNum[%u], dataSize[%llu], isoThreshold[%llu], "
+        "isIsolation[%d].",
+        topoInfo->serverNum, topoInfo->superPodNum, dataSize, isoThreshold, static_cast<int>(isIsolation));
     std::vector<HcclChannelDesc> myChannelDescs;
     CHK_RET(CalcChannelRequestNhrMultiJetty(comm, param, topoInfo, subcommInfo, myChannelDescs, isIsolation));
     for (auto channel : myChannelDescs) {

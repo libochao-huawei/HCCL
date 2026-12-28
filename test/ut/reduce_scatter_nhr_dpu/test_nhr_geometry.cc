@@ -234,5 +234,30 @@ namespace {
         EXPECT_EQ(GetNHRStepNum(8), 3u);
     }
 
+    TEST(NhrGeometryTest, SharedStepInfoHelperMatchesTemplate)
+    {
+        // 共用步进几何 helper 须与原 NHR 模板一致
+        for (u32 rankSize = 2; rankSize <= 9; ++rankSize) {
+            for (u32 myRank = 0; myRank < rankSize; ++myRank) {
+                InsTempReduceScatterNhrDpu tpl;
+                SetupTemplate(tpl, myRank, MakeRankIds(rankSize));
+                for (u32 step = 0; step < GetNHRStepNum(rankSize); ++step) {
+                    SCOPED_TRACE(
+                        testing::Message() << "rankSize=" << rankSize << " myRank=" << myRank << " step=" << step);
+                    AicpuNHRStepInfo expected = StepInfoOf(tpl, step);
+                    AicpuNHRStepInfo actual;
+                    FillReduceScatterNhrStepInfo(myRank, rankSize, step, actual);
+                    EXPECT_EQ(actual.step, expected.step);
+                    EXPECT_EQ(actual.myRank, expected.myRank);
+                    EXPECT_EQ(actual.toRank, expected.toRank);
+                    EXPECT_EQ(actual.fromRank, expected.fromRank);
+                    EXPECT_EQ(actual.nSlices, expected.nSlices);
+                    EXPECT_EQ(actual.txSliceIdxs, expected.txSliceIdxs);
+                    EXPECT_EQ(actual.rxSliceIdxs, expected.rxSliceIdxs);
+                }
+            }
+        }
+    }
+
 } // namespace
 } // namespace nhr_ut

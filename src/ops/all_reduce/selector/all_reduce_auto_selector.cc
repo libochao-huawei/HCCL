@@ -822,6 +822,11 @@ SelectorStatus AllReduceAutoSelector::SelectNdaAlgo(
         topoInfo->topoLevelNums, static_cast<int>(HasLevel0InstSizeOne(topoInfo)), topoInfo->deviceNumPerModule,
         static_cast<u32>(topoInfo->level0Topo), topoInfo->level0PcieMix, dataSize, topoInfo->userRankSize,
         scaledDataSize, AR_NDA_PIPELINE_MIN_DATA_SIZE);
+    if (topoInfo->level0PcieMix) {
+        // NDA 算法均不支持 level0PcieMix，交由 NDR 路径
+        HCCL_INFO("[AllReduceAutoSelector] SelectNdaAlgo not match: level0PcieMix topology is unsupported by NDA.");
+        return SelectorStatus::NOT_MATCH;
+    }
     if (topoInfo->topoLevelNums > 1) {
         // UBX机型，跨机非对称走sequence nda
         if (IsUbxAsymmetricTopology(topoInfo)) {
@@ -832,21 +837,24 @@ SelectorStatus AllReduceAutoSelector::SelectNdaAlgo(
         if ((topoInfo->deviceNumPerModule == 1) || HasLevel0InstSizeOne(topoInfo)
             || (topoInfo->level0Topo == Level0Shape::MESH_1D)) {
             selectAlgName = "DpuAllReduceSequenceMeshNHRNDA";
-            HCCL_INFO("[AllReduceAutoSelector] Using algo DpuAllReduceSequenceMeshNHRNDA, "
-                      "branch[1dev-or-singleInst-or-mesh1d]");
+            HCCL_INFO(
+                "[AllReduceAutoSelector] Using algo %s, branch[1dev-or-singleInst-or-mesh1d]", selectAlgName.c_str());
             return SelectorStatus::MATCH;
         } else if (topoInfo->level0Topo == Level0Shape::MESH_1D_CLOS) {
             if (CanUseNdaPipeline(topoInfo) && scaledDataSize > AR_NDA_PIPELINE_MIN_DATA_SIZE
                 && !IsDataTypeOrReduceTypeSpecial(opParam)) {
                 selectAlgName = "DpuAllReducePipeLineMeshNHRNHRNDA";
-                HCCL_INFO(
-                    "[AllReduceAutoSelector] Using algo DpuAllReducePipeLineMeshNHRNHRNDA, branch[clos-pipeline]");
+                HCCL_INFO("[AllReduceAutoSelector] Using algo %s, branch[clos-pipeline]", selectAlgName.c_str());
+                return SelectorStatus::MATCH;
+            } else if (IsDataTypeOrReduceTypeSpecial(opParam)) {
+                selectAlgName = "DpuAllReduceSequenceMeshNHRNDA";
+                HCCL_INFO("[AllReduceAutoSelector] Using algo %s, branch[special-dtype]", selectAlgName.c_str());
                 return SelectorStatus::MATCH;
             } else {
-                selectAlgName = "DpuAllReduceSequenceMeshNHRNDA";
+                selectAlgName = "DpuAllReduceSequenceNHRNHRNDA";
                 HCCL_INFO(
-                    "[AllReduceAutoSelector] Using algo %s, branch[clos-sequence], userRankSize[%u]",
-                    selectAlgName.c_str(), topoInfo->userRankSize);
+                    "[AllReduceAutoSelector] Using algo %s, branch[clos-pciemix-or-lte-%llu]", selectAlgName.c_str(),
+                    AR_NDA_PIPELINE_MIN_DATA_SIZE);
                 return SelectorStatus::MATCH;
             }
         } else if (topoInfo->level0Topo == Level0Shape::CLOS) {
@@ -855,14 +863,14 @@ SelectorStatus AllReduceAutoSelector::SelectNdaAlgo(
                                        || (topoInfo->userRankSize <= AR_NDA_NHR_MESH_MAX_RANK_SIZE
                                            && dataSize <= AR_NDA_NHR_MESH_MAX_DATA_SIZE)
                                        || IsDataTypeOrReduceTypeSpecial(opParam);
-            selectAlgName = useMeshNhrNda ? "DpuAllReduceSequenceMeshNHRNDA" : "DpuAllReduceSequenceNHRNHRNDA";
+            selectAlgName = useMeshNhrNda ? "DpuAllReduceSequenceMeshNHRNDA" : "DpuAllReduceSequenceNHRMeshNDA";
             HCCL_INFO(
                 "[AllReduceAutoSelector] Using algo %s, branch[level0-clos], userRankSize[%u], dataSize[%llu]",
                 selectAlgName.c_str(), topoInfo->userRankSize, dataSize);
             return SelectorStatus::MATCH;
         } else {
             selectAlgName = "DpuAllReduceSequenceMeshNHRNDA";
-            HCCL_INFO("[AllReduceAutoSelector] Using algo DpuAllReduceSequenceMeshNHRNDA, branch[other-level0topo]");
+            HCCL_INFO("[AllReduceAutoSelector] Using algo %s, branch[other-level0topo]", selectAlgName.c_str());
             return SelectorStatus::MATCH;
         }
     }

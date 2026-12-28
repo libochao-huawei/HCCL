@@ -756,31 +756,45 @@ SelectorStatus ReduceScatterAutoSelector::SelectNdaAlgo(
         "level0PcieMix[%d], dataSize[%llu], pipelineMinDataSize[%llu]",
         __func__, topoInfo->topoLevelNums, static_cast<int>(HasLevel0InstSizeOne(topoInfo)),
         static_cast<u32>(topoInfo->level0Topo), topoInfo->level0PcieMix, dataSize, RS_NDA_PIPELINE_MIN_DATA_SIZE);
+    if (topoInfo->level0PcieMix) {
+        // NDA 算法均不支持 level0PcieMix，交由 NDR 路径
+        HCCL_INFO(
+            "[ReduceScatterAutoSelector][%s] SelectNdaAlgo not match: level0PcieMix topology is unsupported by NDA.",
+            __func__);
+        return SelectorStatus::NOT_MATCH;
+    }
     if (topoInfo->topoLevelNums > 1) {
         // UBX机型，跨机非对称走sequence nda
         if (IsUbxAsymmetricTopology(topoInfo)) {
-            selectAlgName = "DpuReduceScatterSequenceMeshMeshNDA";
+            selectAlgName = "DpuReduceScatterSequenceMeshNHRNDA";
             HCCL_INFO(
                 "[ReduceScatterAutoSelector][%s] Algo match [%s], branch[ubx-asymmetric]", __func__,
                 selectAlgName.c_str());
             return SelectorStatus::MATCH;
         }
-        if (HasLevel0InstSizeOne(topoInfo) || (topoInfo->level0Topo == Level0Shape::MESH_1D)) {
-            selectAlgName = "DpuReduceScatterSequenceMeshMeshNDA";
+        if ((topoInfo->deviceNumPerModule == 1) || HasLevel0InstSizeOne(topoInfo)
+            || (topoInfo->level0Topo == Level0Shape::MESH_1D)) {
+            selectAlgName = "DpuReduceScatterSequenceMeshNHRNDA";
             HCCL_INFO(
-                "[ReduceScatterAutoSelector][%s] Algo match [%s], branch[singleInst-or-mesh1d]", __func__,
+                "[ReduceScatterAutoSelector][%s] Algo match [%s], branch[1dev-or-singleInst-or-mesh1d]", __func__,
                 selectAlgName.c_str());
             return SelectorStatus::MATCH;
         } else if (topoInfo->level0Topo == Level0Shape::MESH_1D_CLOS) {
             if (CanUseNdaPipeline(topoInfo) && dataSize > RS_NDA_PIPELINE_MIN_DATA_SIZE
                 && !IsDataTypeOrReduceTypeSpecial(opParam)) {
-                selectAlgName = "DpuReduceScatterPipeLineMeshNHRMeshNDA";
+                selectAlgName = "DpuReduceScatterPipeLineMeshNHRNHRNDA";
                 HCCL_INFO(
                     "[ReduceScatterAutoSelector][%s] Algo match [%s], branch[clos-pipeline]", __func__,
                     selectAlgName.c_str());
                 return SelectorStatus::MATCH;
+            } else if (IsDataTypeOrReduceTypeSpecial(opParam)) {
+                selectAlgName = "DpuReduceScatterSequenceMeshNHRNDA";
+                HCCL_INFO(
+                    "[ReduceScatterAutoSelector][%s] Algo match [%s], branch[special-dtype]", __func__,
+                    selectAlgName.c_str());
+                return SelectorStatus::MATCH;
             } else {
-                selectAlgName = "DpuReduceScatterSequenceMeshMeshNDA";
+                selectAlgName = "DpuReduceScatterSequenceNHRNHRNDA";
                 HCCL_INFO(
                     "[ReduceScatterAutoSelector][%s] Algo match [%s], branch[clos-sequence], userRankSize[%u]",
                     __func__, selectAlgName.c_str(), topoInfo->userRankSize);
@@ -794,14 +808,14 @@ SelectorStatus ReduceScatterAutoSelector::SelectNdaAlgo(
                                             && totalDataSize <= RS_NDA_NHR_MESH_MAX_TOTAL_DATA_SIZE)
                                         || IsDataTypeOrReduceTypeSpecial(opParam);
             selectAlgName
-                = useMeshMeshNda ? "DpuReduceScatterSequenceMeshMeshNDA" : "DpuReduceScatterSequenceNHRMeshNDA";
+                = useMeshMeshNda ? "DpuReduceScatterSequenceMeshNHRNDA" : "DpuReduceScatterSequenceNHRMeshNDA";
             HCCL_INFO(
                 "[ReduceScatterAutoSelector][%s] Algo match [%s], branch[level0-clos], userRankSize[%u], "
                 "dataSize[%llu], totalDataSize[%llu]",
                 __func__, selectAlgName.c_str(), topoInfo->userRankSize, dataSize, totalDataSize);
             return SelectorStatus::MATCH;
         } else {
-            selectAlgName = "DpuReduceScatterSequenceMeshMeshNDA";
+            selectAlgName = "DpuReduceScatterSequenceMeshNHRNDA";
             HCCL_INFO(
                 "[ReduceScatterAutoSelector][%s] Algo match [%s], branch[other-level0topo]", __func__,
                 selectAlgName.c_str());

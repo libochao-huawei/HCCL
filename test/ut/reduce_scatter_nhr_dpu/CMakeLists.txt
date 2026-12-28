@@ -16,12 +16,15 @@ add_executable(reduce_scatter_nhr_dpu_test
     test_nhr_layout.cc
     test_nhr_guard.cc
     test_nhr_cost.cc
+    test_nhr_nda.cc
     nhr_test_stubs.cc
     log_stub.cc
     ${_repo_root}/src/ops/op_common/exec_timeout_manager.cc
     ${_repo_root}/src/ops/op_common/algorithm/template/template_utils.cc
     ${_repo_root}/src/ops/op_common/algorithm/template/alg_v2_template_base.cc
     ${_repo_root}/src/ops/reduce_scatter/algorithm/template/aicpu/ins_temp_reduce_scatter_nhr_dpu.cc
+    ${_repo_root}/src/ops/reduce_scatter/algorithm/template/aicpu/ins_temp_reduce_scatter_nhr_nda.cc
+    ${_repo_root}/src/ops/all_reduce/algorithm/template/aicpu/ins_temp_reduce_scatter_nhr_nda_inter.cc
 )
 
 target_compile_options(reduce_scatter_nhr_dpu_test PRIVATE
@@ -45,6 +48,7 @@ target_include_directories(reduce_scatter_nhr_dpu_test PRIVATE
     ${_repo_root}/src/ops/op_common/algorithm/executor
     ${_repo_root}/src/ops/op_common/algorithm/executor/channel
     ${_repo_root}/src/ops/reduce_scatter/algorithm/template/aicpu
+    ${_repo_root}/src/ops/all_reduce/algorithm/template/aicpu
     ${_repo_root}/src/common
     ${_repo_root}/src/common/hcomm_dlsym
     ${_repo_root}/src/common/hcomm_dlsym/ccu

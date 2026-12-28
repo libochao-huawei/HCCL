@@ -48,7 +48,7 @@ const PipelineAlgoCase PIPELINE_ALGOS[] = {
     {"AicpuReduceScatterPipeLineMeshNHR", HcclCMDType::HCCL_CMD_REDUCE_SCATTER},
     {"AicpuReduceScatterPipeLineMeshNHRMesh", HcclCMDType::HCCL_CMD_REDUCE_SCATTER},
     {"DpuReduceScatterPipeLineMeshNHRMesh", HcclCMDType::HCCL_CMD_REDUCE_SCATTER},
-    {"DpuReduceScatterPipeLineMeshNHRMeshNDA", HcclCMDType::HCCL_CMD_REDUCE_SCATTER},
+    {"DpuReduceScatterPipeLineMeshNHRNHRNDA", HcclCMDType::HCCL_CMD_REDUCE_SCATTER},
 };
 
 // CostModel 存储: params 提供每段系数, algos 持有指向 params 的指针

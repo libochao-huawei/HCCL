@@ -168,6 +168,12 @@ add_executable(dpu_nda_clos_attrs_test nda_clos_attrs_test.cc
 configure_inline_reduce_ut(dpu_nda_clos_attrs_test)
 run_llt_test(TARGET dpu_nda_clos_attrs_test TASK_NUM 1)
 
+# AllReduce Sequence SplitData 布局 UT：直编生产 executor 模板，覆盖 NHR 尾片吸收余数
+# 与 Mesh ceil+零尾片两类分片（含 dataCount < rankSize），供 NHRNHRNDA/MeshNHRNDA 模板偏移对齐。
+add_executable(dpu_ar_sequence_split_test ar_sequence_split_data_test.cc ar_sequence_split_data_wrap.cc log_stub.cc)
+configure_inline_reduce_ut(dpu_ar_sequence_split_test)
+run_llt_test(TARGET dpu_ar_sequence_split_test TASK_NUM 1)
+
 add_executable(dpu_wrapper_test dpu_wrapper_test.cc nhr_host_handoff_test.cc wrapper_stubs.cc log_stub.cc
     ${_repo_root}/src/ops/op_common/exec_timeout_manager.cc
     ${_repo_root}/src/ops/op_common/algorithm/template/alg_v2_template_base.cc

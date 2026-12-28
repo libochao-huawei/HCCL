@@ -13,11 +13,13 @@
 #include "executor_common_ops.h"
 #include "ins_temp_reduce_scatter_mesh_1D_intra.h"
 #include "ins_temp_reduce_scatter_mesh_1D_dpu_inter.h"
-#include "ins_temp_reduce_scatter_mesh_1D_nda_inter.h"
+#include "ins_temp_reduce_scatter_nhr.h"
+#include "ins_temp_reduce_scatter_nhr_nda_inter.h"
 #include "ins_temp_reduce_scatter_nhr_dpu.h"
 #include "ins_temp_all_gather_nhr_dpu_inter.h"
 #include "ins_temp_all_gather_nhr_nda_inter.h"
 #include "ins_temp_all_gather_mesh_1D_intra.h"
+#include "ins_temp_all_gather_nhr.h"
 #include "ins_temp_all_gather_mesh_1D_Z_axis_detour.h"
 #include "ins_v2_all_reduce_sequence_rhd_tail.h"
 #include "template_utils.h"
@@ -29,6 +31,7 @@
 #include "alg_attrs_registry.h"
 #include "auto_selector_base.h"
 #include "dpu_inline_reduce_selector.h"
+#include "op_common.h"
 
 namespace ops_hccl {
 // ! 已经编码完成
@@ -220,24 +223,51 @@ InsV2AllReduceSequenceExecutor<AlgTopoMatch, InsAlgTemplate0, InsAlgTemplate1, I
     CHK_RET(allGatherIntraTempAlg->CalcRes(comm, param, topoInfo, resReqAllGatherIntra));
 
     // step1、2、3、4为串行，因此slaveThread和对应notify可以复用
-    resourceRequest.slaveThreadNum
-        = std::max(resReqReduceScatterIntra.slaveThreadNum, resReqReduceScatterInter.slaveThreadNum);
-    resourceRequest.notifyNumPerThread.clear();
-    resourceRequest.notifyNumPerThread.resize(resourceRequest.slaveThreadNum);
-    for (u32 i = 0; i < resourceRequest.slaveThreadNum; ++i) {
-        if (i < resReqReduceScatterIntra.notifyNumPerThread.size()) {
+    resourceRequest.slaveThreadNum = std::max(
+        {resReqReduceScatterIntra.slaveThreadNum, resReqReduceScatterInter.slaveThreadNum,
+         resReqAllGatherInter.slaveThreadNum, resReqAllGatherIntra.slaveThreadNum});
+    resourceRequest.notifyNumPerThread.assign(resourceRequest.slaveThreadNum, 1);
+    auto mergeNotify = [&resourceRequest](const AlgResourceRequest& req) {
+        for (u32 i = 0; i < resourceRequest.slaveThreadNum && i < req.notifyNumPerThread.size(); ++i) {
             resourceRequest.notifyNumPerThread[i]
-                = std::max(resourceRequest.notifyNumPerThread[i], resReqReduceScatterIntra.notifyNumPerThread[i]);
+                = std::max(resourceRequest.notifyNumPerThread[i], req.notifyNumPerThread[i]);
         }
-        if (i < resReqReduceScatterInter.notifyNumPerThread.size()) {
-            resourceRequest.notifyNumPerThread[i]
-                = std::max(resourceRequest.notifyNumPerThread[i], resReqReduceScatterInter.notifyNumPerThread[i]);
-        }
-    }
-    resourceRequest.notifyNumOnMainThread
-        = std::max(resReqReduceScatterIntra.notifyNumOnMainThread, resReqReduceScatterInter.notifyNumOnMainThread);
+    };
+    mergeNotify(resReqReduceScatterIntra);
+    mergeNotify(resReqReduceScatterInter);
+    mergeNotify(resReqAllGatherInter);
+    mergeNotify(resReqAllGatherIntra);
+    resourceRequest.notifyNumOnMainThread = std::max(
+        {resReqReduceScatterIntra.notifyNumOnMainThread, resReqReduceScatterInter.notifyNumOnMainThread,
+         resReqAllGatherInter.notifyNumOnMainThread, resReqAllGatherIntra.notifyNumOnMainThread});
 
-    resourceRequest.channels = {resReqReduceScatterIntra.channels[0], resReqReduceScatterInter.channels[0]};
+    // level0 复用 step1 通道并补齐 step4 未覆盖的 rank；level1 按远端 rank 去重合并。
+    auto appendChannelsByRemoteRank = [](std::vector<HcclChannelDesc>& dst, const std::vector<HcclChannelDesc>& src) {
+        for (const auto& srcChannel : src) {
+            bool exists = false;
+            for (const auto& dstChannel : dst) {
+                if (dstChannel.remoteRank == srcChannel.remoteRank) {
+                    exists = true;
+                    break;
+                }
+            }
+            if (!exists) {
+                dst.push_back(srcChannel);
+            }
+        }
+    };
+    auto getFirstLevelChannels = [](const AlgResourceRequest& req) {
+        std::vector<HcclChannelDesc> levelChannels;
+        if (!req.channels.empty()) {
+            levelChannels = req.channels[0];
+        }
+        return levelChannels;
+    };
+    std::vector<HcclChannelDesc> level0Channels = getFirstLevelChannels(resReqReduceScatterIntra);
+    appendChannelsByRemoteRank(level0Channels, getFirstLevelChannels(resReqAllGatherIntra));
+    std::vector<HcclChannelDesc> level1Channels = getFirstLevelChannels(resReqReduceScatterInter);
+    appendChannelsByRemoteRank(level1Channels, getFirstLevelChannels(resReqAllGatherInter));
+    resourceRequest.channels = {level0Channels, level1Channels};
     return HCCL_SUCCESS;
 }
 
@@ -277,7 +307,9 @@ InsV2AllReduceSequenceExecutor<AlgTopoMatch, InsAlgTemplate0, InsAlgTemplate1, I
     rankSizeLevel0_ = intraHierarchyInfo_[0].size();
     rankSizeLevel1_ = interHierarchyInfo_[0].size();
     rankIdxLevel0_ = myRank_ % rankSizeLevel0_;
-    if constexpr (std::is_same_v<InsAlgTemplate1, InsTempReduceScatterNhrDpu>) {
+    if constexpr (
+        std::is_same_v<InsAlgTemplate1, InsTempReduceScatterNhrDpu>
+        || std::is_same_v<InsAlgTemplate1, InsTempReduceScatterNHRNDAInter>) {
         u32 algRank = 0;
         CHK_RET(GetAlgRank(myRank_, interHierarchyInfo_[0], algRank));
         rankIdxLevel1_ = algRank;
@@ -354,6 +386,16 @@ InsV2AllReduceSequenceExecutor<AlgTopoMatch, InsAlgTemplate0, InsAlgTemplate1, I
 
     // 构建框内AllGatherMesh1D的template
     ctx.agIntra.algorithm = std::make_shared<InsAlgTemplate3>(param, myRank_, intraHierarchyInfo_);
+
+    // 同步各模板通道拓扑计算出的 channelsPerRank_/maxChannelsPerRank_
+    if (!remoteRankToChannelInfo_[0].empty()) {
+        CHK_RET(ctx.rsIntra.algorithm->SetchannelsPerRank(remoteRankToChannelInfo_[0]));
+        CHK_RET(ctx.agIntra.algorithm->SetchannelsPerRank(remoteRankToChannelInfo_[0]));
+    }
+    if (!remoteRankToChannelInfo_[1].empty()) {
+        CHK_RET(ctx.rsInter.algorithm->SetchannelsPerRank(remoteRankToChannelInfo_[1]));
+        CHK_RET(ctx.agInter.algorithm->SetchannelsPerRank(remoteRankToChannelInfo_[1]));
+    }
 
     // 构造框内ReduceScatterMesh1D的template资源
     SetTemplateCommResource(ctx.rsIntra.resource, remoteRankToChannelInfo_[0], resCtx);
@@ -619,11 +661,20 @@ InsV2AllReduceSequenceExecutor<AlgTopoMatch, InsAlgTemplate0, InsAlgTemplate1, I
             "[InsV2AllReduceSequenceExecutor][tempAlgParamsStepOne] slice num[%zu] is not equal to rank size[%u].",
             ctx.rsIntra.params.allRankSliceSize.size(), rankSizeLevel0_),
         HcclResult::HCCL_E_INTERNAL);
-    ctx.rsIntra.params.sliceSize = 0; // 没用到，template里面用SplitData算了
-    ctx.rsIntra.params.tailSize = 0;  // 没用到
-    // 这里的stride当成传统意义上的stride间隔
-    ctx.rsIntra.params.inputSliceStride = 0;  // 没用到
-    ctx.rsIntra.params.outputSliceStride = 0; // 没用到
+    if constexpr (std::is_same_v<InsAlgTemplate0, InsTempReduceScatterNHR>) {
+        // NHR 模板按 sliceSize/tailSize/inputSliceStride 寻址
+        ctx.rsIntra.params.sliceSize = ctx.rsIntra.params.allRankSliceSize.front();
+        ctx.rsIntra.params.tailSize
+            = (state.currDataCount % rankSizeLevel0_ != 0) ? ctx.rsIntra.params.allRankSliceSize.back() : 0;
+        ctx.rsIntra.params.inputSliceStride = ctx.rsIntra.params.sliceSize;
+        ctx.rsIntra.params.outputSliceStride = 0;
+    } else {
+        // Mesh 系模板按 allRank* 逐 rank 寻址，不消费这些字段
+        ctx.rsIntra.params.sliceSize = 0;
+        ctx.rsIntra.params.tailSize = 0;
+        ctx.rsIntra.params.inputSliceStride = 0;
+        ctx.rsIntra.params.outputSliceStride = 0;
+    }
 
     HCCL_INFO(
         "[InsV2AllReduceSequenceExecutor] loop [%llu] tempAlgParamsStepOne.inputSliceStride [%llu], "
@@ -661,6 +712,11 @@ InsV2AllReduceSequenceExecutor<AlgTopoMatch, InsAlgTemplate0, InsAlgTemplate1, I
             // 使本地与对端 remoteCclMem 使用同一基准偏移落点
             ctx.rsInter.params.buffInfo.hcclBuff = ctx.cclMem;
             ctx.rsInter.params.buffInfo.hcclBuffBaseOff = ctx.cclMem.size / 2;
+        } else if constexpr (std::is_same_v<InsAlgTemplate1, InsTempReduceScatterNHRNDAInter>) {
+            // 累加槽位于 CCL-OUT 半区，输入基址偏移半区以对齐对端 remoteCclMem 基准
+            ctx.rsInter.params.buffInfo.inputPtr = ctx.cclMem.addr;
+            ctx.rsInter.params.buffInfo.inBuffBaseOff = ctx.cclMem.size / 2;
+            ctx.rsInter.params.buffInfo.hcclBuffBaseOff = 0;
         } else {
             ctx.rsInter.params.buffInfo.hcclBuffBaseOff = 0; // ccl-in
         }
@@ -716,7 +772,9 @@ InsV2AllReduceSequenceExecutor<AlgTopoMatch, InsAlgTemplate0, InsAlgTemplate1, I
         ctx.agInter.params.allRankDispls = ctx.rsInter.params.allRankDispls;
         ctx.agInter.params.allRankSliceSize = ctx.rsInter.params.allRankSliceSize;
         ctx.agInter.params.allRankProcessedDataCount = ctx.rsInter.params.allRankProcessedDataCount;
-        if constexpr (std::is_same_v<InsAlgTemplate1, InsTempReduceScatterNhrDpu>) {
+        if constexpr (
+            std::is_same_v<InsAlgTemplate1, InsTempReduceScatterNhrDpu>
+            || std::is_same_v<InsAlgTemplate1, InsTempReduceScatterNHRNDAInter>) {
             // 框间 RS 的规约结果留在 CCL-OUT 的本 rank 槽位，框间 AG 直接从该槽位读取
             ctx.agInter.params.buffInfo.inBuffBaseOff = ctx.agInter.params.allRankDispls.at(rankIdxLevel1_);
         }
@@ -763,11 +821,12 @@ InsV2AllReduceSequenceExecutor<AlgTopoMatch, InsAlgTemplate0, InsAlgTemplate1, I
     ctx.agIntra.params.allRankSliceSize = ctx.rsIntra.params.allRankSliceSize;
     ctx.agIntra.params.allRankProcessedDataCount = ctx.rsIntra.params.allRankProcessedDataCount;
 
-    ctx.agIntra.params.sliceSize = 0;
-    ctx.agIntra.params.tailSize = 0;
+    // AllGatherNHR 按 sliceSize/tailSize 寻址，step3 后本 rank slice 位于 cclOutMem offset 0
+    ctx.agIntra.params.sliceSize = ctx.rsIntra.params.sliceSize;
+    ctx.agIntra.params.tailSize = ctx.rsIntra.params.tailSize;
     // 这里的stride当成传统意义上的stride间隔
     ctx.agIntra.params.inputSliceStride = 0;
-    ctx.agIntra.params.outputSliceStride = 0;
+    ctx.agIntra.params.outputSliceStride = ctx.agIntra.params.sliceSize;
 
     HCCL_INFO(
         "[InsV2AllReduceSequenceExecutor] loop [%llu] tempAlgParamsStepFour.inputSliceStride [%llu], "
@@ -857,30 +916,48 @@ InsV2AllReduceSequenceExecutor<AlgTopoMatch, InsAlgTemplate0, InsAlgTemplate1, I
     tempAlgParams.allRankSliceSize.clear();
     tempAlgParams.allRankProcessedDataCount.clear();
     tempAlgParams.allRankDispls.clear();
+    if (sliceNum == 0) {
+        HCCL_ERROR("[InsV2AllReduceSequenceExecutor][SplitData] rankSize is 0.");
+        return HCCL_E_PARA;
+    }
     tempAlgParams.allRankSliceSize.reserve(sliceNum);
     tempAlgParams.allRankDispls.reserve(sliceNum);
     tempAlgParams.allRankProcessedDataCount.reserve(sliceNum);
 
-    u64 offsetCount = 0;
     u64 offsetSize = 0;
-    u64 sliceCount = RoundUp(dataCount, sliceNum);
-    u64 sliceSize = sliceCount * dataTypeSize_;
-
-    for (u32 sliceIdx = 0; sliceIdx < sliceNum; ++sliceIdx) {
-        if (dataCount - offsetCount >= sliceCount) {
-            tempAlgParams.allRankSliceSize.emplace_back(sliceSize);
-            tempAlgParams.allRankProcessedDataCount.emplace_back(sliceCount);
-            tempAlgParams.allRankDispls.emplace_back(offsetSize);
-            offsetCount += sliceCount;
-            offsetSize = offsetCount * dataTypeSize_;
-        } else {
-            u64 curSliceCount = dataCount - offsetCount;
+    if constexpr (std::is_same_v<InsAlgTemplate0, InsTempReduceScatterNHR>) {
+        // NHR 系模板：前 N-1 片等长，末片吸收余数（sliceSize + tailSize）
+        u64 sliceCount = dataCount / sliceNum;
+        u64 tailCount = sliceCount + dataCount % sliceNum;
+        for (u32 sliceIdx = 0; sliceIdx < sliceNum; ++sliceIdx) {
+            u64 curSliceCount = (sliceIdx == sliceNum - 1) ? tailCount : sliceCount;
             u64 curSliceSize = curSliceCount * dataTypeSize_;
             tempAlgParams.allRankSliceSize.emplace_back(curSliceSize);
             tempAlgParams.allRankProcessedDataCount.emplace_back(curSliceCount);
             tempAlgParams.allRankDispls.emplace_back(offsetSize);
-            offsetCount = dataCount;
-            offsetSize = offsetCount * dataTypeSize_;
+            offsetSize += curSliceSize;
+        }
+    } else {
+        // Mesh 系模板：ceil 连续分片 + 尾部零片
+        u64 offsetCount = 0;
+        u64 sliceCount = RoundUp(dataCount, sliceNum);
+        u64 sliceSize = sliceCount * dataTypeSize_;
+        for (u32 sliceIdx = 0; sliceIdx < sliceNum; ++sliceIdx) {
+            if (dataCount - offsetCount >= sliceCount) {
+                tempAlgParams.allRankSliceSize.emplace_back(sliceSize);
+                tempAlgParams.allRankProcessedDataCount.emplace_back(sliceCount);
+                tempAlgParams.allRankDispls.emplace_back(offsetSize);
+                offsetCount += sliceCount;
+                offsetSize = offsetCount * dataTypeSize_;
+            } else {
+                u64 curSliceCount = dataCount - offsetCount;
+                u64 curSliceSize = curSliceCount * dataTypeSize_;
+                tempAlgParams.allRankSliceSize.emplace_back(curSliceSize);
+                tempAlgParams.allRankProcessedDataCount.emplace_back(curSliceCount);
+                tempAlgParams.allRankDispls.emplace_back(offsetSize);
+                offsetCount = dataCount;
+                offsetSize = offsetCount * dataTypeSize_;
+            }
         }
     }
 
@@ -916,16 +993,37 @@ REGISTER_ALG_ATTRS(
 
 REGISTER_EXECUTOR_BY_FOUR_TEMPS(
     HcclCMDType::HCCL_CMD_ALLREDUCE, DpuAllReduceSequenceMeshNHRNDA, InsV2AllReduceSequenceExecutor, TopoMatchTwoLevel,
-    InsTempReduceScatterMesh1DIntra, InsTempReduceScatterMesh1dNdaInter, InsTempAllGatherNhrNdaInter,
+    InsTempReduceScatterMesh1DIntra, InsTempReduceScatterNHRNDAInter, InsTempAllGatherNhrNdaInter,
     InsTempAllGatherMesh1dIntra);
 REGISTER_ALG_ATTRS(
     DpuAllReduceSequenceMeshNHRNDA, topo.supportLevel0Topos = LEVEL0_TOPO_MESH_1D_CLOS | LEVEL0_TOPO_CLOS;
     topo.minTopoLevelNum = TOPO_LEVEL_NUM_2; topo.maxTopoLevelNum = TOPO_LEVEL_NUM_3; topo.isHostDpuOnly = true;
-    topo.supportDevTypes = {HcclDevType::DEV_TYPE_950}; topo.isSupportLevel0PcieMix = false;
-    topo.topoPrecondCheck = [](const TopoInfoWithNetLayerDetails* topo) -> bool {
+    topo.isSupportLevel1Nhr = true; topo.supportDevTypes = {HcclDevType::DEV_TYPE_950};
+    topo.isSupportLevel0PcieMix = false; topo.topoPrecondCheck = [](const TopoInfoWithNetLayerDetails* topo) -> bool {
         bool isSupportNda = false;
         return CheckSupportNda(nullptr, topo, isSupportNda) == HCCL_SUCCESS && isSupportNda;
     });
+
+REGISTER_EXECUTOR_BY_FOUR_TEMPS(
+    HcclCMDType::HCCL_CMD_ALLREDUCE, DpuAllReduceSequenceNHRNHRNDA, InsV2AllReduceSequenceExecutor, TopoMatchTwoLevel,
+    InsTempReduceScatterNHR, InsTempReduceScatterNHRNDAInter, InsTempAllGatherNhrNdaInter, InsTempAllGatherNHR);
+REGISTER_ALG_ATTRS(
+    DpuAllReduceSequenceNHRNHRNDA, topo.supportLevel0Topos = LEVEL0_TOPO_MESH_1D_CLOS;
+    topo.minTopoLevelNum = TOPO_LEVEL_NUM_2; topo.maxTopoLevelNum = TOPO_LEVEL_NUM_3; topo.isHostDpuOnly = true;
+    topo.isSupportLevel1Nhr = true; topo.topoPrecondCheck = [](const TopoInfoWithNetLayerDetails* topo) -> bool {
+        // 每机 1 卡走 MeshNHRNDA，不选 NHRNHRNDA
+        if (topo->level0PcieMix || topo->deviceNumPerModule == 1) {
+            return false;
+        }
+        if (!topo->netLayerDetails.localNetInsSizeOfLayer.empty()
+            && topo->netLayerDetails.localNetInsSizeOfLayer[0] == 1) {
+            return false;
+        }
+        // NDA 准入校验，口径与 selector 一致
+        bool isSupportNda = false;
+        return CheckSupportNda(nullptr, topo, isSupportNda) == HCCL_SUCCESS && isSupportNda;
+    };
+    op.isSupportProd = false; op.unsupportedDataTypes = UNSUPPORTED_64BIT;);
 REGISTER_EXECUTOR_BY_FOUR_TEMPS(
     HcclCMDType::HCCL_CMD_ALLREDUCE, DpuAllReduceSequenceMeshNHR, InsV2AllReduceSequenceExecutor, TopoMatchTwoLevel,
     InsTempReduceScatterMesh1DIntra, InsTempReduceScatterNhrDpu, InsTempAllGatherNhrDpuInter,

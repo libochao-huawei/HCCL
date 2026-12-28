@@ -306,39 +306,8 @@ HcclResult InsTempReduceScatterOmniPipeNHR::GetStepInfoList(std::vector<AicpuNHR
     stepInfoList.clear();
     u32 nSteps = GetNHRStepNum(templateRankSize_);
     stepInfoList.resize(nSteps);
-
     for (u32 step = 0; step < nSteps; step++) {
-        // 计算通信对象
-        u32 deltaRank = 1 << step;
-        u32 sendTo = (u32x + templateRankSize_ - deltaRank) % templateRankSize_;
-        u32 recvFrom = (u32x + deltaRank) % templateRankSize_;
-
-        // 数据份数和数据编号增量
-        u32 nSlices = (templateRankSize_ - 1 + (1 << step)) / (1 << (step + 1));
-        u32 deltaSliceIndex = 1 << (step + 1);
-        u32 rxSliceIdx = u32x;
-        u32 txSliceIdx = sendTo;
-
-        AicpuNHRStepInfo& currStepInfo = stepInfoList[step];
-        currStepInfo.step = step;
-        currStepInfo.toRank = sendTo;
-        currStepInfo.myRank = u32x;
-        currStepInfo.fromRank = recvFrom;
-        currStepInfo.nSlices = nSlices;
-
-        // 计算本rank在每轮收/发中的slice编号
-        currStepInfo.txSliceIdxs.reserve(nSlices);
-        currStepInfo.rxSliceIdxs.reserve(nSlices);
-        for (u32 i = 0; i < nSlices; i++) {
-            currStepInfo.txSliceIdxs.push_back(txSliceIdx);
-            currStepInfo.rxSliceIdxs.push_back(rxSliceIdx);
-            HCCL_DEBUG(
-                "[InsTempReduceScatterOmniPipeNHR][GetStepInfoList] build slice mapping for NHR step, "
-                "step[%u], sliceOrder[%u], txSliceIdx[%u], rxSliceIdx[%u].",
-                step, i, txSliceIdx, rxSliceIdx);
-            txSliceIdx = (txSliceIdx + templateRankSize_ - deltaSliceIndex) % templateRankSize_;
-            rxSliceIdx = (rxSliceIdx + templateRankSize_ - deltaSliceIndex) % templateRankSize_;
-        }
+        FillReduceScatterNhrStepInfo(u32x, templateRankSize_, step, stepInfoList[step]);
     }
     return HcclResult::HCCL_SUCCESS;
 }

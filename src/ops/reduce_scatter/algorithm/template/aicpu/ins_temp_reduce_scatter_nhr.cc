@@ -412,8 +412,9 @@ HcclResult InsTempReduceScatterNHR::PostLocalCopy(const std::vector<ThreadHandle
         DataSlice src = DataSlice(srcAddr, scOff, sizeOut[channelIdx]);
         DataSlice dst = DataSlice(tempAlgParams_.buffInfo.outputPtr, outOff, sizeOut[channelIdx]);
 
-        if (srcAddr != tempAlgParams_.buffInfo.outputPtr
-            || tempAlgParams_.buffInfo.hcclBuffType != tempAlgParams_.buffInfo.outBuffType || scOff != outOff) {
+        void* srcFinalAddr = static_cast<void*>(static_cast<s8*>(srcAddr) + scOff);
+        void* dstFinalAddr = static_cast<void*>(static_cast<s8*>(tempAlgParams_.buffInfo.outputPtr) + outOff);
+        if (srcFinalAddr != dstFinalAddr) {
             CHK_RET(LocalCopy(q, src, dst));
         }
     }
@@ -568,45 +569,17 @@ HcclResult InsTempReduceScatterNHR::GetStepInfoList(std::vector<AicpuNHRStepInfo
     u32 u32x = 0;
     CHK_RET(GetAlgRank(myRank_, subCommRanks_[0], u32x));
 
-    stepInfoList.clear();
     step0TxSliceIdxs_.clear();
-
     u32 nSteps = GetNHRStepNum(templateRankSize_);
     stepInfoList.clear();
     stepInfoList.resize(nSteps);
     for (u32 step = 0; step < nSteps; step++) {
-        // ReduceScatter NHR计算通信对象
-        u32 deltaRank = 1 << step;
-        u32 sendTo = (u32x + templateRankSize_ - deltaRank) % templateRankSize_;
-        u32 recvFrom = (u32x + deltaRank) % templateRankSize_;
-
-        // ReduceScatterNHR 数据份数和数据编号增量
-        u32 txSliceIdx = sendTo;
-        u32 rxSliceIdx = u32x;
-        u32 nSlices = (templateRankSize_ - 1 + (1 << step)) / (1 << (step + 1));
-        u32 deltaSliceIndex = 1 << (step + 1);
-
         AicpuNHRStepInfo& currStepInfo = stepInfoList[step];
-        currStepInfo.step = step;
-        currStepInfo.myRank = u32x;
-        currStepInfo.nSlices = nSlices;
-        currStepInfo.toRank = sendTo;
-        currStepInfo.fromRank = recvFrom;
-
-        // ReduceScatterNHR 计算本rank在每轮收/发中的slice编号
-        currStepInfo.txSliceIdxs.reserve(nSlices);
-        currStepInfo.rxSliceIdxs.reserve(nSlices);
-        for (u32 i = 0; i < nSlices; i++) {
-            currStepInfo.txSliceIdxs.push_back(txSliceIdx);
-            if (step == 0) {
+        FillReduceScatterNhrStepInfo(u32x, templateRankSize_, step, currStepInfo);
+        if (step == 0) {
+            for (u32 txSliceIdx : currStepInfo.txSliceIdxs) {
                 step0TxSliceIdxs_.insert(txSliceIdx);
             }
-            currStepInfo.rxSliceIdxs.push_back(rxSliceIdx);
-            HCCL_DEBUG(
-                "[InsTempReduceScatterNHR][GetStepInfoList] i[%u] txSliceIdx[%u] rxSliceIdx[%u]", i, txSliceIdx,
-                rxSliceIdx);
-            txSliceIdx = (txSliceIdx + templateRankSize_ - deltaSliceIndex) % templateRankSize_;
-            rxSliceIdx = (rxSliceIdx + templateRankSize_ - deltaSliceIndex) % templateRankSize_;
         }
     }
     return HcclResult::HCCL_SUCCESS;

@@ -18,6 +18,7 @@
 #include "ins_temp_reduce_scatter_omnipipe_mesh_1d_dpu.h"
 #include "ins_temp_reduce_scatter_omnipipe_mesh_1d_nda.h"
 #include "ins_temp_reduce_scatter_omnipipe_nhr.h"
+#include "ins_temp_reduce_scatter_omnipipe_nhr_nda.h"
 #include "ins_temp_all_gather_omnipipe_mesh_1D.h"
 #include "ins_temp_all_gather_omnipipe_nhr_dpu.h"
 #include "ins_temp_all_gather_omnipipe_nhr_nda.h"
@@ -1304,7 +1305,7 @@ REGISTER_ALG_ATTRS(
 REGISTER_EXEC_V2_MULTI(
     HcclCMDType::HCCL_CMD_ALLREDUCE, DpuAllReducePipeLineMeshNHRNHRNDA, InsV2AllReduceOmniPipeExecutor,
     TopoMatchThreeLevel, InsTempReduceScatterOmniPipeMesh1D, InsTempReduceScatterOmniPipeNHR,
-    InsTempReduceScatterOmniPipeMesh1dNDA, InsTempAllGatherOmniPipeMesh1D, InsTempAllGatherOmniPipeNHR,
+    InsTempReduceScatterOmniPipeNHRNDA, InsTempAllGatherOmniPipeMesh1D, InsTempAllGatherOmniPipeNHR,
     InsTempAllGatherOmniPipeNHRNDA);
 REGISTER_ALG_ATTRS(
     DpuAllReducePipeLineMeshNHRNHRNDA, topo.supportLevel0Topos = LEVEL0_TOPO_MESH_1D_CLOS, topo.isHostDpuOnly = true;

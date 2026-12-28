@@ -160,7 +160,7 @@ TEST(AsymmetricLevel0SelectorTest, AllReduceSymmetricNoOneKeepsNhrBranches)
     EXPECT_EQ(ndrAlg, "DpuAllReduceSequenceNHRMesh");
     std::string ndaAlg;
     EXPECT_EQ(selectorBase.SelectNdaAlgo(&topo, ndaParam, {}, ndaAlg), SelectorStatus::MATCH);
-    EXPECT_EQ(ndaAlg, "DpuAllReduceSequenceNHRNHRNDA");
+    EXPECT_EQ(ndaAlg, "DpuAllReduceSequenceNHRMeshNDA");
 }
 
 TEST(AsymmetricLevel0SelectorTest, ReduceScatterNdrSelectsMeshMeshForAllLocalViews)
@@ -187,7 +187,7 @@ TEST(AsymmetricLevel0SelectorTest, ReduceScatterNdaSelectsMeshMeshNdaForAllLocal
         std::string algName;
         SelectorStatus ret = selectorBase.SelectNdaAlgo(&topo, param, {}, algName);
         EXPECT_EQ(ret, SelectorStatus::MATCH);
-        EXPECT_EQ(algName, "DpuReduceScatterSequenceMeshMeshNDA");
+        EXPECT_EQ(algName, "DpuReduceScatterSequenceMeshNHRNDA");
     }
 }
 

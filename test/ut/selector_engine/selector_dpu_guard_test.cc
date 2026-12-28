@@ -14,7 +14,7 @@
 //   3. reduce_auto_selector.cc         SelectNdrAlgo -> DpuReducePipeLineMeshNHRNHR
 //   4. reduce_auto_selector.cc         SelectNdaAlgo -> DpuReducePipeLineMeshNHRNHRNDA
 //   5. reduce_scatter_auto_selector.cc SelectNdrAlgo -> DpuReduceScatterPipeLineMeshNHRMesh
-//   6. reduce_scatter_auto_selector.cc SelectNdaAlgo -> DpuReduceScatterPipeLineMeshNHRMeshNDA
+//   6. reduce_scatter_auto_selector.cc SelectNdaAlgo -> DpuReduceScatterPipeLineMeshNHRNHRNDA
 // 4 种特殊入参(INT64/UINT64/FP64/PROD) × 3 个算子都必须挡住 pipeline 算法;
 // 每个守护点另配一条非特殊入参对照, 证明拓扑与数据量前置条件成立(pipeline 可达)。
 // 纯 CLOS SelectNdaAlgo 分支另配阈值两侧与两级拓扑回退用例, 覆盖 AG/AR/RS 新增 NDA 选路。
@@ -172,7 +172,7 @@ TEST(AllReduceNdaPipelineGuardTest, ScaledDataSizeBelowThresholdSelectsSequenceA
 
     // then
     EXPECT_EQ(ret, SelectorStatus::MATCH);
-    EXPECT_EQ(algName, "DpuAllReduceSequenceMeshNHRNDA");
+    EXPECT_EQ(algName, "DpuAllReduceSequenceNHRNHRNDA");
 }
 
 TEST(AllReduceNdaPipelineGuardTest, NonSpecialInputSelectsPipelineAlgo)
@@ -228,7 +228,25 @@ TEST(AllReduceNdaPipelineGuardTest, RankSizeZeroAtThresholdSelectsSequenceAlgo)
 
     // then
     EXPECT_EQ(ret, SelectorStatus::MATCH);
-    EXPECT_EQ(algName, "DpuAllReduceSequenceMeshNHRNDA");
+    EXPECT_EQ(algName, "DpuAllReduceSequenceNHRNHRNDA");
+}
+
+TEST(AllReduceNdaPipelineGuardTest, PcieMixTopoSkipsNdaSelection)
+{
+    // given: MESH_1D_CLOS 且 level0PcieMix，NDA 算法前置条件均拒绝 pcieMix
+    TopoInfoWithNetLayerDetails topo = MakeTwoLevelMeshClosNoPcieTopo();
+    topo.level0PcieMix = true;
+    AllReduceAutoSelector selector;
+    AutoSelectorBase& selectorBase = selector;
+
+    // when / then: 普通入参与特殊入参都应回退 NDR 选路
+    std::string normalAlg;
+    OpParam normalParam = MakeNormalInputParam(HcclCMDType::HCCL_CMD_ALLREDUCE);
+    EXPECT_EQ(selectorBase.SelectNdaAlgo(&topo, normalParam, {}, normalAlg), SelectorStatus::NOT_MATCH);
+    std::string specialAlg;
+    OpParam specialParam
+        = MakeSpecialInputParam(HcclCMDType::HCCL_CMD_ALLREDUCE, HCCL_DATA_TYPE_INT64, HcclReduceOp::HCCL_REDUCE_SUM);
+    EXPECT_EQ(selectorBase.SelectNdaAlgo(&topo, specialParam, {}, specialAlg), SelectorStatus::NOT_MATCH);
 }
 
 // ---------- 守护点 3: Reduce SelectNdrAlgo ----------
@@ -480,7 +498,7 @@ TEST(AllReduceNdaClosTest, Rank16DataAboveThresholdSelectsNhrNhrNda)
 
     // then
     EXPECT_EQ(ret, SelectorStatus::MATCH);
-    EXPECT_EQ(algName, "DpuAllReduceSequenceNHRNHRNDA");
+    EXPECT_EQ(algName, "DpuAllReduceSequenceNHRMeshNDA");
 }
 
 TEST(AllReduceNdaClosTest, RankAboveMaxSelectsNhrNhrNda)
@@ -498,7 +516,7 @@ TEST(AllReduceNdaClosTest, RankAboveMaxSelectsNhrNhrNda)
 
     // then
     EXPECT_EQ(ret, SelectorStatus::MATCH);
-    EXPECT_EQ(algName, "DpuAllReduceSequenceNHRNHRNDA");
+    EXPECT_EQ(algName, "DpuAllReduceSequenceNHRMeshNDA");
 }
 
 TEST(AllReduceNdaClosTest, SpecialInputSelectsMeshNhrNda)
@@ -535,7 +553,7 @@ TEST(ReduceScatterNdaClosTest, Rank8TotalDataAtThresholdSelectsMeshMeshNda)
 
     // then
     EXPECT_EQ(ret, SelectorStatus::MATCH);
-    EXPECT_EQ(algName, "DpuReduceScatterSequenceMeshMeshNDA");
+    EXPECT_EQ(algName, "DpuReduceScatterSequenceMeshNHRNDA");
 }
 
 TEST(ReduceScatterNdaClosTest, Rank8TotalDataAboveThresholdSelectsNhrMeshNda)
@@ -609,7 +627,7 @@ TEST(ReduceScatterNdaClosTest, TwoLevelTopoSelectsMeshMeshNda)
 
     // then
     EXPECT_EQ(ret, SelectorStatus::MATCH);
-    EXPECT_EQ(algName, "DpuReduceScatterSequenceMeshMeshNDA");
+    EXPECT_EQ(algName, "DpuReduceScatterSequenceMeshNHRNDA");
 }
 
 TEST(ReduceScatterNdaClosTest, RankAboveMaxSelectsNhrMeshNda)
@@ -645,7 +663,7 @@ TEST(ReduceScatterNdaClosTest, SpecialInputSelectsMeshMeshNda)
 
     // then
     EXPECT_EQ(ret, SelectorStatus::MATCH);
-    EXPECT_EQ(algName, "DpuReduceScatterSequenceMeshMeshNDA");
+    EXPECT_EQ(algName, "DpuReduceScatterSequenceMeshNHRNDA");
 }
 
 TEST(ReduceScatterDpuClosSelectTest, Rank8At64MbSelectsMeshMesh)
@@ -839,13 +857,13 @@ TEST(ReduceScatterNdaPipelineGuardTest, SpecialInputsFallBackToSequenceAlgo)
 
     // then
     EXPECT_EQ(int64Ret, SelectorStatus::MATCH);
-    EXPECT_EQ(int64Alg, "DpuReduceScatterSequenceMeshMeshNDA");
+    EXPECT_EQ(int64Alg, "DpuReduceScatterSequenceMeshNHRNDA");
     EXPECT_EQ(uint64Ret, SelectorStatus::MATCH);
-    EXPECT_EQ(uint64Alg, "DpuReduceScatterSequenceMeshMeshNDA");
+    EXPECT_EQ(uint64Alg, "DpuReduceScatterSequenceMeshNHRNDA");
     EXPECT_EQ(fp64Ret, SelectorStatus::MATCH);
-    EXPECT_EQ(fp64Alg, "DpuReduceScatterSequenceMeshMeshNDA");
+    EXPECT_EQ(fp64Alg, "DpuReduceScatterSequenceMeshNHRNDA");
     EXPECT_EQ(prodRet, SelectorStatus::MATCH);
-    EXPECT_EQ(prodAlg, "DpuReduceScatterSequenceMeshMeshNDA");
+    EXPECT_EQ(prodAlg, "DpuReduceScatterSequenceMeshNHRNDA");
 }
 
 TEST(ReduceScatterNdaPipelineGuardTest, NonSpecialInputSelectsPipelineAlgo)
@@ -862,7 +880,25 @@ TEST(ReduceScatterNdaPipelineGuardTest, NonSpecialInputSelectsPipelineAlgo)
 
     // then
     EXPECT_EQ(ret, SelectorStatus::MATCH);
-    EXPECT_EQ(algName, "DpuReduceScatterPipeLineMeshNHRMeshNDA");
+    EXPECT_EQ(algName, "DpuReduceScatterPipeLineMeshNHRNHRNDA");
+}
+
+TEST(ReduceScatterNdaPipelineGuardTest, PcieMixTopoSkipsNdaSelection)
+{
+    // given: MESH_1D_CLOS 且 level0PcieMix，NDA 算法前置条件均拒绝 pcieMix
+    TopoInfoWithNetLayerDetails topo = MakeTwoLevelMeshClosNoPcieTopo();
+    topo.level0PcieMix = true;
+    ReduceScatterAutoSelector selector;
+    AutoSelectorBase& selectorBase = selector;
+
+    // when / then: 普通入参与特殊入参都应回退 NDR 选路
+    std::string normalAlg;
+    OpParam normalParam = MakeNormalInputParam(HcclCMDType::HCCL_CMD_REDUCE_SCATTER);
+    EXPECT_EQ(selectorBase.SelectNdaAlgo(&topo, normalParam, {}, normalAlg), SelectorStatus::NOT_MATCH);
+    std::string specialAlg;
+    OpParam specialParam = MakeSpecialInputParam(
+        HcclCMDType::HCCL_CMD_REDUCE_SCATTER, HCCL_DATA_TYPE_INT64, HcclReduceOp::HCCL_REDUCE_SUM);
+    EXPECT_EQ(selectorBase.SelectNdaAlgo(&topo, specialParam, {}, specialAlg), SelectorStatus::NOT_MATCH);
 }
 
 // ---------- 守护点 6: Reduce SelectNdaAlgo ----------

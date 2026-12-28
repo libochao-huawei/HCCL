@@ -8,10 +8,12 @@
  * See LICENSE in the root of the software repository for the full text of the License.
  */
 
-#include "nhr_test_access.h"
+#include "nhr_nda_test_access.h"
 
 #include "alg_v2_template_base.h"
+#include "alg_v2_template_register.h"
 #include "channel.h"
+#include "dpu_alg_data_trans_wrapper.h"
 #include "dpu_alg_nhr_opt_wrapper.h"
 
 namespace {
@@ -23,6 +25,9 @@ std::vector<nhr_ut::NotifyRecordCall> g_notifyRecordCalls;
 std::vector<nhr_ut::NotifyWaitCall> g_notifyWaitCalls;
 std::vector<nhr_ut::DpuTransferCall> g_dpuTransferCalls;
 std::vector<nhr_ut::HandshakeEvent> g_handshakeEvents;
+std::vector<nhr_ut::NdaWriteCall> g_ndaWriteCalls;
+std::vector<nhr_ut::ReduceCall> g_reduceCalls;
+HcclResult g_sendRecvWriteResult = HCCL_SUCCESS;
 
 s32 g_batchModeStartResult = 0;
 s32 g_batchModeEndResult = 0;
@@ -53,6 +58,12 @@ std::vector<DpuTransferCall>& DpuTransferCalls() { return g_dpuTransferCalls; }
 
 std::vector<HandshakeEvent>& HandshakeEvents() { return g_handshakeEvents; }
 
+std::vector<NdaWriteCall>& NdaWriteCalls() { return g_ndaWriteCalls; }
+
+std::vector<ReduceCall>& ReduceCalls() { return g_reduceCalls; }
+
+void SetSendRecvWriteResult(HcclResult result) { g_sendRecvWriteResult = result; }
+
 void SetBatchModeStartResult(s32 result) { g_batchModeStartResult = result; }
 
 void SetBatchModeEndResult(s32 result) { g_batchModeEndResult = result; }
@@ -82,6 +93,9 @@ void ResetStubState()
     g_notifyWaitCalls.clear();
     g_dpuTransferCalls.clear();
     g_handshakeEvents.clear();
+    g_ndaWriteCalls.clear();
+    g_reduceCalls.clear();
+    g_sendRecvWriteResult = HCCL_SUCCESS;
     g_batchModeStartResult = 0;
     g_batchModeEndResult = 0;
     g_threadSyncResult = 0;
@@ -116,19 +130,64 @@ HcclResult LocalCopy(const ThreadHandle& thread, const DataSlice& srcSlice, cons
     return HCCL_SUCCESS;
 }
 
-// 空桩：仅满足链接（RunStep/StepLocalReduce 编进本 UT 目标），StepLocalReduce 的归约语义不在
-// 本 UT 覆盖范围——其调用点位于 DPU 侧步骤循环（AICPU_COMPILE 裁剪区），host 侧 UT 不可达，
-// 无消费方的记录钩子属死测试设施（检视意见 200433801），消费方随 Reduce/AllReduce 复用 PR 落地
+// 记录 NHR NDA 本地规约调用。
 HcclResult LocalReduce(
     const ThreadHandle& thread, const DataSlice& srcSlice, const DataSlice& dstSlice, const HcclDataType dataType,
     const HcclReduceOp reduceOp)
 {
-    (void)thread;
-    (void)srcSlice;
-    (void)dstSlice;
-    (void)dataType;
-    (void)reduceOp;
+    nhr_ut::ReduceCall call;
+    call.thread = thread;
+    call.srcSlice = srcSlice;
+    call.dstSlice = dstSlice;
+    call.dataType = dataType;
+    call.reduceOp = reduceOp;
+    nhr_ut::ReduceCalls().push_back(call);
     return HCCL_SUCCESS;
+}
+
+HcclResult SendRecvWriteForNda(const SendRecvInfo& sendRecvInfo, const ThreadHandle& thread)
+{
+    nhr_ut::NdaWriteCall call;
+    call.thread = thread;
+    call.txRemoteRank = sendRecvInfo.sendRecvChannels_.txChannel_.remoteRank;
+    call.rxRemoteRank = sendRecvInfo.sendRecvChannels_.rxChannel_.remoteRank;
+    call.txSrcSlices = sendRecvInfo.sendRecvSlices_.txSlicesList_.srcSlices_;
+    call.txDstSlices = sendRecvInfo.sendRecvSlices_.txSlicesList_.dstSlices_;
+    call.rxSrcSlices = sendRecvInfo.sendRecvSlices_.rxSlicesList_.srcSlices_;
+    call.rxDstSlices = sendRecvInfo.sendRecvSlices_.rxSlicesList_.dstSlices_;
+    nhr_ut::NdaWriteCalls().push_back(call);
+    return g_sendRecvWriteResult;
+}
+
+HcclResult CalcChannelRequestNhr(
+    HcclComm comm, const OpParam& param, const TopoInfoWithNetLayerDetails* topoInfo,
+    const std::vector<std::vector<u32>>& subcommInfo, std::vector<HcclChannelDesc>& channels)
+{
+    (void)comm;
+    (void)param;
+    (void)topoInfo;
+    (void)subcommInfo;
+    (void)channels;
+    return HCCL_SUCCESS;
+}
+
+InsAlgTemplateRegistry& InsAlgTemplateRegistry::Instance()
+{
+    static InsAlgTemplateRegistry instance;
+    return instance;
+}
+
+HcclResult InsAlgTemplateRegistry::Register(const std::string& name, const InsAlgTemplateCreator& creator)
+{
+    (void)name;
+    (void)creator;
+    return HCCL_SUCCESS;
+}
+
+std::unique_ptr<InsAlgTemplateBase> InsAlgTemplateRegistry::GetAlgTemplate(const std::string& name)
+{
+    (void)name;
+    return nullptr;
 }
 
 HcclResult CalcChannelRequestNhrHighestHostRoce(
@@ -274,6 +333,13 @@ int32_t HcommThreadNotifyWaitOnThread(ThreadHandle thread, uint32_t notifyIdx, u
     nhr_ut::NotifyWaitCalls().push_back(call);
     nhr_ut::HandshakeEvents().push_back(nhr_ut::HandshakeEvent::kNotifyWait);
     return g_notifyWaitResult;
+}
+
+HcclResult HcommThreadJoin(ThreadHandle thread, uint32_t timeout)
+{
+    (void)thread;
+    (void)timeout;
+    return HCCL_SUCCESS;
 }
 
 int32_t HcommSendRequest(uint64_t handle, const char* msgTag, const void* src, size_t sizeByte, uint32_t* msgId)

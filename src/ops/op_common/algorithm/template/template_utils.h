@@ -740,6 +740,31 @@ HcclResult GetAlgRank(const u32 virtRank, const std::vector<u32>& rankIds, u32& 
 
 u32 GetNHRStepNum(u32 rankSize);
 
+// 填充 ReduceScatter NHR 步进几何：发送对端拥有的分片、接收本 rank 分片，各 RS NHR/NDA 模板共用。
+inline void
+FillReduceScatterNhrStepInfo(const u32 rankIdx, const u32 rankSize, const u32 step, AicpuNHRStepInfo& stepInfo)
+{
+    stepInfo.step = step;
+    stepInfo.myRank = rankIdx;
+    const u32 deltaRank = 1U << step;
+    stepInfo.toRank = (rankIdx + rankSize - deltaRank) % rankSize;
+    stepInfo.fromRank = (rankIdx + deltaRank) % rankSize;
+    stepInfo.nSlices = (rankSize - 1 + deltaRank) / (deltaRank << 1);
+    const u32 deltaSliceIndex = deltaRank << 1;
+    u32 txSliceIdx = stepInfo.toRank;
+    u32 rxSliceIdx = rankIdx;
+    stepInfo.txSliceIdxs.clear();
+    stepInfo.rxSliceIdxs.clear();
+    stepInfo.txSliceIdxs.reserve(stepInfo.nSlices);
+    stepInfo.rxSliceIdxs.reserve(stepInfo.nSlices);
+    for (u32 i = 0; i < stepInfo.nSlices; ++i) {
+        stepInfo.txSliceIdxs.push_back(txSliceIdx);
+        stepInfo.rxSliceIdxs.push_back(rxSliceIdx);
+        txSliceIdx = (txSliceIdx + rankSize - deltaSliceIndex) % rankSize;
+        rxSliceIdx = (rxSliceIdx + rankSize - deltaSliceIndex) % rankSize;
+    }
+}
+
 // 多平面端口信息完整时更新NHR MultiLink有效端口数；任一平面为空时告警并保留锚点。
 inline void UpdateNhrMultiLinkPortNum(const std::vector<std::vector<u32>>& portNums, int& portNum)
 {
