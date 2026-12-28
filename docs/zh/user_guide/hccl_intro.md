@@ -33,6 +33,9 @@ HCCL包含HCCL集合通信库与HCOMM（Huawei Communication）通信基础库�
 
 ## 支持的产品
 
+<!-- npu="960" id9 -->
+- Ascend 960DT系列产品
+<!-- end id9 -->
 <!-- npu="950" id1 -->
 - Ascend 950PR&950DT系列产品
 <!-- end id1 -->

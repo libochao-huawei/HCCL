@@ -72,6 +72,10 @@ HCCL提供了C与Python两种语言的开发接口，用于实现分布式能力
 **说明**：
 
 针对如下产品：
+
+<!-- npu="960" id10 -->
+- Ascend 960DT系列产品
+<!-- end id10 -->
 <!-- npu="950" id1 -->
 - Ascend 950PR&950DT系列产品
 <!-- end id1 -->
@@ -89,10 +93,17 @@ HCCL提供了C与Python两种语言的开发接口，用于实现分布式能力
 多机集合通信场景，若无完整的集群信息配置文件（rank table文件），HCCL提供了基于root节点信息创建通信域的方式，**主要有如下三种典型使用场景**：
 
 - 每个Device对应一个业务进程的场景，实现流程如下所示：
-       <!-- npu="950" id5 -->
-    1. 针对Ascend 950PR&950DT系列产品，检查rootinfo文件是否存在，其他产品跳过此步骤。
+       <!-- npu="960,950" id5 -->
+    1. 针对如下系列产品，检查“/etc/hccl_rootinfo.json”文件是否存在，其他产品跳过此步骤。
 
-        基于root节点信息创建通信域前，请检查“/etc/hccl_rootInfo.json”文件是否存在，此文件记录了NPU间通信的EID（Entity ID，通信中发起或接收对象的标识）信息，环境部署完成后自动生成。若无此文件，请在当前源码仓提issue。
+          <!-- npu="960" id11 -->
+        - Ascend 960DT系列产品
+          <!-- end id11 -->
+          <!-- npu="950" id12 -->
+        - Ascend 950PR&950DT系列产品
+          <!-- end id12 -->
+
+        基于root节点信息创建通信域前，请检查“/etc/hccl_rootinfo.json”文件是否存在，此文件记录了NPU间通信的EID（Entity ID，通信中发起或接收对象的标识）信息，环境部署完成后自动生成。若无此文件，请在当前源码仓提issue。
        <!-- end id5 -->
 
     2. 指定HCCL初始化时Host节点使用的通信IP地址或通信网卡（可选）。<a id="set_host_nic"></a>
@@ -130,10 +141,17 @@ HCCL提供了C与Python两种语言的开发接口，用于实现分布式能力
     5. 在通信域中所有节点调用[HcclCommInitRootInfo](https://gitcode.com/cann/hcomm/blob/master/docs/zh/api_ref/comm_mgr_c/HcclCommInitRootInfo.md)或者[HcclCommInitRootInfoConfig](https://gitcode.com/cann/hcomm/blob/master/docs/zh/api_ref/comm_mgr_c/HcclCommInitRootInfoConfig.md)接口（创建具有特定配置的通信域），基于接收到的“rootInfo”，以及本rank的rank id等信息，进行通信域初始化。
 
 - 每个AI Server对应一个业务进程，每个线程对应一个Device，通过多线程的方式创建多个通信域的场景，实现流程如下所示：
-       <!-- npu="950" id6 -->
-    1. 针对Ascend 950PR&950DT系列产品，检查rootinfo文件是否存在，其他产品跳过此步骤。
+       <!-- npu="960,950" id6 -->
+    1. 针对如下系列产品，检查“/etc/hccl_rootinfo.json”文件是否存在，其他产品跳过此步骤。
 
-        基于root节点信息创建通信域前，请检查“/etc/hccl_rootInfo.json”文件是否存在，此文件记录了NPU间通信的EID（Entity ID，通信中发起或接收对象的标识）信息，环境部署完成后自动生成。若无此文件，请在当前源码仓提issue。
+          <!-- npu="960" id13 -->
+        - Ascend 960DT系列产品
+          <!-- end id13 -->
+          <!-- npu="950" id14 -->
+        - Ascend 950PR&950DT系列产品
+          <!-- end id14 -->
+
+        基于root节点信息创建通信域前，请检查“/etc/hccl_rootinfo.json”文件是否存在，此文件记录了NPU间通信的EID（Entity ID，通信中发起或接收对象的标识）信息，环境部署完成后自动生成。若无此文件，请在当前源码仓提issue。
        <!-- end id6 -->
 
     2. 参见[“每个Device对应一个业务进程”场景的步骤2](#set_host_nic)，指定HCCL初始化时Host节点使用的通信IP地址或通信网卡（可选）。
@@ -145,6 +163,10 @@ HCCL提供了C与Python两种语言的开发接口，用于实现分布式能力
 **说明**:
 
 针对如下产品：
+
+<!-- npu="960" id15 -->
+- Ascend 960DT系列产品
+<!-- end id15 -->
 <!-- npu="950" id7 -->
 - Ascend 950PR&950DT系列产品
 <!-- end id7 -->
