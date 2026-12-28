@@ -187,9 +187,7 @@ public:
             uint64_t sendDisplThisLoop = extraArgs.sendDispls[dstRank] + processedDataCount;
             sendInputOffset_ = input_ + sendDisplThisLoop * sizeof(T);
             sendOutputOffset_ = reinterpret_cast<uint64_t>(myGmIn_) + dstRank * cclBufferCountPerRank_ * sizeof(T);
-            AIV_CP_GM2GM_HINT(
-                T, A2AV_PIPE_BUF_NUM, A2AV_PIPE_TILE_BYTES, (__gm__ T*)sendOutputOffset_, (__gm__ T*)sendInputOffset_,
-                sendCurCount_, AIV_STAGE_STORE_L2_HINT);
+            CpGM2GM((__gm__ T*)sendOutputOffset_, (__gm__ T*)sendInputOffset_, sendCurCount_);
             PipeBarrier<PIPE_ALL>();
             Record(dstRank, rank_ + rankSize_, loop); // C 区 [dstRank][rank_+rankSize] = data-ready
         }
@@ -211,9 +209,7 @@ public:
             recvInputOffset_
                 = reinterpret_cast<uint64_t>(GetGmIn(dstRank)) + rank_ * cclBufferCountPerRank_ * sizeof(T);
             recvOutputOffset_ = output_ + recvDisplThisLoop * sizeof(T);
-            AIV_CP_GM2GM_HINT(
-                T, A2AV_PIPE_BUF_NUM, A2AV_PIPE_TILE_BYTES, (__gm__ T*)recvOutputOffset_, (__gm__ T*)recvInputOffset_,
-                recvCurCount_, AIV_OUT_STORE_L2_HINT);
+            CpGM2GM((__gm__ T*)recvOutputOffset_, (__gm__ T*)recvInputOffset_, recvCurCount_);
             PipeBarrier<PIPE_ALL>();
             Record(dstRank, rank_, loop + 1); // P 区 [dstRank][rank_] = ack
         }

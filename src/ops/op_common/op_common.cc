@@ -6094,6 +6094,9 @@ void CheckAndSetSymmetricMemory(OpParam& param)
         param.outputOffset = 0;
     }
     param.supportSymmetricMemory = true;
+    // 窗口内偏移必须得在回退前填充, 否则提前return回退场景窗口偏移为0
+    param.inputOffset = inputOffset;
+    param.outputOffset = outputOffset;
     if (param.engine == CommEngine::COMM_ENGINE_AIV && !IsSymWinLsaCovered(param)) {
         // 多层/子团队（lsaTeamSize < rankSize）：AIV 按 memberId 取对端地址会因上界校验失败，
         // 提前整体回退非对称。
@@ -6101,8 +6104,6 @@ void CheckAndSetSymmetricMemory(OpParam& param)
         HCCL_INFO("[%s] LSA team does not cover all ranks, fallback to non-symmetric", __func__);
         return;
     }
-    param.inputOffset = inputOffset;
-    param.outputOffset = outputOffset;
     return;
 }
 } // namespace ops_hccl
