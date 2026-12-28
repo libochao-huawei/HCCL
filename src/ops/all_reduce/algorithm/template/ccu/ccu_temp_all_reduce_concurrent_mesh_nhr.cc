@@ -445,6 +445,11 @@ HcclResult CcuTempAllReduceConcurrentMeshNHR::KernelRun(
 
     CHK_RET(PostSyncInterThreads(meshMain, subThreads, {0}));
 
+    // 回放按 mesh、nhr 两条记录解析，记录不完整时不保存，后续调用继续走 KernelRun
+    if (templateResource.submitInfos.size() < CONCURRENT_LINK_TYPE_NUM) {
+        templateResource.submitInfos.clear();
+    }
+
     HCCL_INFO(
         "[CcuTempAllReduceConcurrentMeshNHR][KernelRun] done, meshCount[%llu], nhrCount[%llu]", meshCount, nhrCount);
     return HCCL_SUCCESS;

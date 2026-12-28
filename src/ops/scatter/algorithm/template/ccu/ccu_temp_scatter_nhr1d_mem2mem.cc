@@ -91,7 +91,7 @@ u64 CcuTempScatterNHR1DMem2Mem::CalcScratchMultiple(BufferType inBuffType, Buffe
 
 HcclResult CcuTempScatterNHR1DMem2Mem::GetDieNumFromChannelDescs(HcclComm comm, u32& dieNum)
 {
-    constexpr u32 LINK_NUM_1 = 2;
+    constexpr u32 LINK_NUM_1 = 1;
     constexpr u32 LINK_NUM_2 = 2;
     auto firstElement = rankIdToChannelDesc_.begin();
     const std::vector<HcclChannelDesc>& firstVector = firstElement->second;
@@ -102,8 +102,8 @@ HcclResult CcuTempScatterNHR1DMem2Mem::GetDieNumFromChannelDescs(HcclComm comm, 
         // 检查2个channel是否在2个die上
         uint32_t dieId0 = 0;
         uint32_t dieId1 = 0;
-        GetChannelDieId(comm, myRank_, firstVector[0], dieId0);
-        GetChannelDieId(comm, myRank_, firstVector[1], dieId1);
+        CHK_RET(GetChannelDieId(comm, myRank_, firstVector[0], dieId0));
+        CHK_RET(GetChannelDieId(comm, myRank_, firstVector[1], dieId1));
         if (dieId0 == dieId1) {
             dieNum = LINK_NUM_1;
             HCCL_INFO(

@@ -60,6 +60,8 @@ InsTempRecvHostNicDpu::KernelRun(const OpParam& param, const TemplateDataParams&
     processSize_ = tempAlgParams.sliceSize;
     count_ = tempAlgParams.count;
     dataType_ = param.DataDes.dataType;
+    // 通道只为对端建立，通信域收窄为本端与对端
+    subCommRanks_ = {{myRank_, static_cast<u32>(param.sendRecvRemoteRank)}};
 
     if (threadNum_ < 1) {
         HCCL_ERROR("[InsTempRecvHostNicDpu] Rank [%d], required thread error.", myRank_);
@@ -151,6 +153,11 @@ HcclResult InsTempRecvHostNicDpu::RunDpuTransfer(
         if (rankId == myRank_) {
             continue;
         }
+        auto channelIt = channels.find(rankId);
+        CHK_PRT_RET(
+            channelIt == channels.end() || channelIt->second.empty(),
+            HCCL_ERROR("[InsTempRecvHostNicDpu][RunDpuTransfer] channel for rank[%u] not found.", rankId),
+            HCCL_E_INTERNAL);
         uint64_t notifyNum = 2;
         uint64_t sizePerRound = 0;
         uint64_t offset = 0;

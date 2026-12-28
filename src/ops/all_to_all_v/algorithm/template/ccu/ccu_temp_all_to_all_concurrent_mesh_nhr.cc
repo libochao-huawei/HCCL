@@ -288,6 +288,11 @@ HcclResult CcuTempAllToAllConcurrentMeshNHR::KernelRun(
     CHK_RET(SaveSubmitInfos(
         templateResource, meshTaskArgs, closTaskArgs, meshSliceSize, hasMesh, hasClos, templateDataParams.buffInfo));
 
+    // 回放把第 0 条记录按 mesh 解析，mesh 记录缺失时不保存，后续调用继续走 KernelRun
+    if (!hasMesh) {
+        templateResource.submitInfos.clear();
+    }
+
     HCCL_INFO("[CcuTempAllToAllConcurrentMeshNHR][KernelRun] rank[%u] end.", myRank_);
     return HCCL_SUCCESS;
 }

@@ -535,7 +535,7 @@ HcclResult InsTempBroadcastNHR::BatchSR(
         txSrcSlices.push_back(txSrcSlice);
         txDstSlices.push_back(txDstSlice);
     }
-    SlicesList txSlicesList(txSrcSlices, txSrcSlices);
+    SlicesList txSlicesList(txSrcSlices, txDstSlices);
     std::vector<DataSlice> rxSrcSlices;
     std::vector<DataSlice> rxDstSlices;
     for (u32 i = 0; i < stepInfo.rxSliceIdxs.size(); i++) {

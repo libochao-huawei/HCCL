@@ -124,7 +124,7 @@ static CcuResult DoAllGather(AllGather2DiesMesh1DContext& ctx)
     uint32_t dstId = 0;
     for (uint64_t rankIdx = 0; rankIdx < arg->dimSize; rankIdx++) {
         if (rankIdx != arg->rankId) {
-            if (rankIdx == ctx.rankIdGroup[dstId]) {
+            if (dstId < ctx.rankIdGroup.size() && rankIdx == ctx.rankIdGroup[dstId]) {
                 dst[dstId].addr = ctx.output[rankIdx];
                 dst[dstId].addr += ctx.offSet;
                 dst[dstId].token = ctx.token[rankIdx];

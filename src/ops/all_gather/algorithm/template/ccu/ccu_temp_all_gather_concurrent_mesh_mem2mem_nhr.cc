@@ -497,6 +497,11 @@ HcclResult CcuTempAllGatherConcurrentMeshMem2MemNHR::KernelRun(
         templateResource, meshTaskArgs, nhrTaskArgs, meshSize, meshKernelNum, nhrKernelNum, hasMesh, hasNhr,
         templateDataParams));
 
+    // 回放把第 0 条记录按 mesh 解析，mesh 记录缺失时不保存，后续调用继续走 KernelRun
+    if (!hasMesh) {
+        templateResource.submitInfos.clear();
+    }
+
     HCCL_INFO("[CcuTempAllGatherConcurrentMeshMem2MemNHR][KernelRun] rank[%u] end.", myRank_);
     return HCCL_SUCCESS;
 }

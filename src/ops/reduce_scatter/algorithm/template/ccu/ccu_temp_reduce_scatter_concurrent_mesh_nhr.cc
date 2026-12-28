@@ -444,6 +444,11 @@ HcclResult CcuTempReduceScatterConcurrentMeshNHR::KernelRun(
     std::vector<u32> notifyIdxSubToMain = {0};
     CHK_RET(PostSyncInterThreads(templateResource.threads[0], subThreads, notifyIdxSubToMain));
 
+    // 回放按 mesh、nhr 两条记录解析，记录不完整时不保存，后续调用继续走 KernelRun
+    if (templateResource.submitInfos.size() < CONCURRENT_LINK_TYPE_NUM) {
+        templateResource.submitInfos.clear();
+    }
+
     HCCL_INFO(
         "[CcuTempReduceScatterConcurrentMeshNHR][KernelRun] done, meshCount[%llu], nhrCount[%llu]", meshCount,
         nhrCount);
