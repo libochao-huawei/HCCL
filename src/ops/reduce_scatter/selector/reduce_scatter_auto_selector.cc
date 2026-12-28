@@ -51,6 +51,11 @@ constexpr u64 RS_AICPU_1D_MAX_DATA_SIZE = 16 * 1024 * 1024;
 constexpr u64 RS_FLATTEN_MAX_DATA_SIZE = 512 * 1024;
 constexpr u64 RS_AICPU_1D_MIN_DATA_SIZE = 4 * 1024 * 1024;
 constexpr u64 RS_AICPU_1D_TWO_LEVEL_DATA_SIZE_THRESHOLD = 1536 * 1024 * 1024;
+constexpr u32 RS_UBX_8P_RANK_SIZE = 8;
+constexpr u32 RS_UBX_16P_RANK_SIZE = 16;
+constexpr u32 RS_UBX_MESH_RANK_SIZE = 4;
+constexpr u64 RS_UBX_8P_AIV_FALLBACK_THRESHOLD = 2 * 1024 * 1024;
+constexpr u64 RS_UBX_16P_AIV_FALLBACK_THRESHOLD = 512 * 1024;
 
 constexpr u64 RS_CCU_64P_MIN_DATA_SIZE = 128 * 1024 * 1024;
 constexpr u64 RS_CCU_64P_SEQ_DATA_SIZE = 16 * 1024 * 1024;
@@ -645,15 +650,30 @@ SelectorStatus ReduceScatterAutoSelector::SelectAivAlgo(
         HCCL_AIV_NOT_MATCH_LOG(opParam, HCCL_WARNING, "[ReduceScatterAutoSelector] HcclGetHcclBuffer failed."),
         SelectorStatus::NOT_MATCH);
     u64 perDataSize = DATATYPE_SIZE_TABLE[opParam.DataDes.dataType];
-    u64 totalSize = opParam.DataDes.count * perDataSize * topoInfo->userRankSize;
-    if (opParam.opExecuteConfig != OpExecuteConfig::AIV_ONLY
-        && totalSize >= AIV_MAX_PER_RANK_DATA_SIZE * topoInfo->userRankSize) {
-        HCCL_DEBUG(
-            "[ReduceScatterAutoSelector][%s] totalSize[%llu] larger than AIV_MAX_PER_RANK_DATA_SIZE[%llu] * "
-            "rankSize[%u]",
-            __func__, totalSize, AIV_MAX_PER_RANK_DATA_SIZE, topoInfo->userRankSize);
-        return SelectorStatus::NOT_MATCH;
+    const u64 dataSize = opParam.DataDes.count * perDataSize;
+    if (opParam.opExecuteConfig != OpExecuteConfig::AIV_ONLY) {
+        const bool isUBX = topoInfo->level0Topo == Level0Shape::MESH_1D_CLOS && !topoInfo->level0PcieMix;
+        u64 fallbackThreshold = AIV_MAX_PER_RANK_DATA_SIZE;
+        if (isUBX && topoInfo->userRankSize == RS_UBX_16P_RANK_SIZE) {
+            fallbackThreshold = RS_UBX_16P_AIV_FALLBACK_THRESHOLD;
+        } else if (
+            isUBX && topoInfo->userRankSize == RS_UBX_8P_RANK_SIZE && dataSize >= RS_UBX_8P_AIV_FALLBACK_THRESHOLD
+            && !topoInfo->topoInstDetailsOfLayer.empty()) {
+            const auto& rankNumMap = topoInfo->topoInstDetailsOfLayer[0].rankNumForTopoType;
+            const auto meshItr = rankNumMap.find(CommTopo::COMM_TOPO_1DMESH);
+            if (meshItr != rankNumMap.end() && !meshItr->second.empty()
+                && meshItr->second[0] == RS_UBX_MESH_RANK_SIZE) {
+                fallbackThreshold = RS_UBX_8P_AIV_FALLBACK_THRESHOLD;
+            }
+        }
+        if (dataSize >= fallbackThreshold) {
+            HCCL_DEBUG(
+                "[ReduceScatterAutoSelector][%s] dataSize[%llu] >= AIV fallback threshold[%llu], rankSize[%u]",
+                __func__, dataSize, fallbackThreshold, topoInfo->userRankSize);
+            return SelectorStatus::NOT_MATCH;
+        }
     }
+    const u64 totalSize = dataSize * topoInfo->userRankSize;
     if (totalSize > cclBufferSize * AIV_MAX_CCL_LOOP_NUM) {
         HCCL_AIV_NOT_MATCH_LOG(
             opParam, HCCL_DEBUG,

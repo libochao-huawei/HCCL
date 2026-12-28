@@ -24,6 +24,10 @@ constexpr uint64_t ALLTOALL_ENABLE_MULTI_CHANNEL_DATA_SIZE_LIMIT = 150 * 1024 * 
 
 constexpr u64 A2A_CCU_64P_MAX_DATA_SIZE = 256 * 1024 * 1024;
 constexpr u32 A2A_CCU_MAX_RANK_SIZE = 64;
+constexpr u32 A2A_AICPU_12P_RANK_SIZE = 12;
+constexpr u64 A2A_AICPU_SYM_MULTI_JETTY_THRESHOLD = 1024 * 1024;
+constexpr u64 A2A_AICPU_ASYM_MULTI_JETTY_THRESHOLD = 8 * 1024 * 1024;
+
 SelectorStatus AlltoAllAutoSelector::SelectCcuMsAlgo(
     const TopoInfoWithNetLayerDetails* topoInfo, const OpParam& opParam,
     const std::map<HcclCMDType, std::vector<HcclAlgoType>>& configAlgMap, std::string& selectAlgName) const
@@ -184,17 +188,21 @@ SelectorStatus AlltoAllAutoSelector::SelectAicpuAlgo(
         CHK_PRT_RET(
             sendCounts == nullptr, HCCL_WARNING("[AlltoAllAutoSelector][%s] sendCounts is nullptr.", __func__),
             SelectorStatus::NOT_MATCH);
-        uint64_t dataSize = sendCounts[0] * dataTypeSize;
+        const uint64_t perPeerDataSize = sendCounts[0] * dataTypeSize;
         bool isMeshNumEqualToClosNum = false;
         CHK_PRT_RET(
             CheckMeshNumEqualToClosNum(topoInfo, isMeshNumEqualToClosNum) != HCCL_SUCCESS,
             HCCL_ERROR("[AlltoAllAutoSelector] CheckMeshNumEqualToClosNum failed."), SelectorStatus::NOT_MATCH);
-        if ((isMeshNumEqualToClosNum == true) && (topoInfo->userRankSize <= CONCURRENT_RANK_LIMIT)
-            && (sendCounts[0] > BIG_DATA_SIZE_LIMIT)) {
-            // 同一组4P且大数据量，走并发
-            selectAlgName = "AicpuAllToAllSoleMeshConcurrent";
+        if (isMeshNumEqualToClosNum && topoInfo->userRankSize <= CONCURRENT_RANK_LIMIT) {
+            selectAlgName = sendCounts[0] > BIG_DATA_SIZE_LIMIT ? "AicpuAllToAllSoleMeshConcurrent" :
+                                                                  "AicpuAllToAllSoleMeshMultiJetty";
+        } else if (topoInfo->userRankSize == A2A_AICPU_12P_RANK_SIZE) {
+            selectAlgName = "AicpuAllToAllSoleMesh";
         } else {
-            selectAlgName = "AicpuAllToAllSoleMeshMultiJetty";
+            const u64 multiJettyThreshold = opParam.supportSymmetricMemory ? A2A_AICPU_SYM_MULTI_JETTY_THRESHOLD :
+                                                                             A2A_AICPU_ASYM_MULTI_JETTY_THRESHOLD;
+            selectAlgName
+                = perPeerDataSize >= multiJettyThreshold ? "AicpuAllToAllSoleMeshMultiJetty" : "AicpuAllToAllSoleMesh";
         }
     } else {
         HCCL_ERROR("[AlltoAllAutoSelector][%s] hccl algo no match", __func__);

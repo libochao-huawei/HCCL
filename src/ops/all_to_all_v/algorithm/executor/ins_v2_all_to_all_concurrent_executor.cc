@@ -535,9 +535,9 @@ HcclResult InsV2AllToAllConcurrentExecutor<AlgTopoMatch, InsAlgTemplate0, InsAlg
         std::is_same_v<InsAlgTemplate0, InsTempAlltoAllVMesh1D>
         && std::is_same_v<InsAlgTemplate1, InsTempAlltoAllVMesh1D>) {
         if (param.engine == CommEngine::COMM_ENGINE_AICPU_TS && param.opMode == OpMode::OPBASE && !param.isMc2
-            && param.opType == HcclCMDType::HCCL_CMD_ALLTOALL && !supportSymmetricMemory_
-            && rankSize_ == CONCURRENT_RANK_LIMIT && resCtx.topoInfo.level0Topo == Level0Shape::MESH_1D_CLOS
-            && !resCtx.topoInfo.level0PcieMix && sendCounts_[0] >= SMALL_SIZE_512KB / dataTypeSize_) {
+            && !supportSymmetricMemory_ && rankSize_ == CONCURRENT_RANK_LIMIT
+            && resCtx.topoInfo.level0Topo == Level0Shape::MESH_1D_CLOS && !resCtx.topoInfo.level0PcieMix
+            && (param.opType == HcclCMDType::HCCL_CMD_ALLTOALL || param.opType == HcclCMDType::HCCL_CMD_ALLTOALLV)) {
             algTemplate1->EnableConcurrentClosRead();
         }
     }

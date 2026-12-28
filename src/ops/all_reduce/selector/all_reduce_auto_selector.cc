@@ -68,8 +68,10 @@ constexpr u64 AR_AIV_SMALL_DATA_SIZE_IN_BOARD = 128 * 1024;
 constexpr u64 AR_AIV_PCIE_MIX_ONESHOT_MAX_DATA_SIZE = 1024;
 constexpr u64 AR_AIV_BOARD_SIZE = 8;
 constexpr u32 AR_UBX_8P_RANK_SIZE = 8;
+constexpr u32 AR_UBX_16P_RANK_SIZE = 16;
 constexpr u32 AR_UBX_MESH_RANK_SIZE = 4;
 constexpr u64 AR_UBX_8P_AIV_FALLBACK_THRESHOLD = 256 * 1024 * 1024;
+constexpr u64 AR_UBX_16P_AIV_FALLBACK_THRESHOLD = 8 * 1024 * 1024;
 constexpr u32 DEVICE_NUM_PER_MODULE_8 = 8;
 constexpr u64 AR_2P_DETOUR_DATA_SIZE = 8 * 1024 * 1024;
 constexpr u32 AR_MORE_64P_SEQ_MAX_DATA_SIZE = 32 * 1024 * 1024;
@@ -688,9 +690,11 @@ SelectorStatus AllReduceAutoSelector::SelectAivAlgo(
         SelectorStatus::NOT_MATCH);
     u64 perDataSize = DATATYPE_SIZE_TABLE[opParam.DataDes.dataType];
     u64 dataSize = opParam.DataDes.count * perDataSize;
-    const u64 defaultThreshold = AIV_MAX_PER_RANK_DATA_SIZE * topoInfo->userRankSize;
-    if (opParam.opExecuteConfig != OpExecuteConfig::AIV_ONLY && dataSize >= defaultThreshold) {
-        const bool isUBX = topoInfo->level0Topo == Level0Shape::MESH_1D_CLOS && !topoInfo->level0PcieMix;
+    const bool isUBX = topoInfo->level0Topo == Level0Shape::MESH_1D_CLOS && !topoInfo->level0PcieMix;
+    const u64 baseThreshold = isUBX && topoInfo->userRankSize == AR_UBX_16P_RANK_SIZE ?
+                                  AR_UBX_16P_AIV_FALLBACK_THRESHOLD :
+                                  AIV_MAX_PER_RANK_DATA_SIZE * topoInfo->userRankSize;
+    if (opParam.opExecuteConfig != OpExecuteConfig::AIV_ONLY && dataSize >= baseThreshold) {
         bool isUbx8PWith4PMesh = false;
         if (isUBX && topoInfo->userRankSize == AR_UBX_8P_RANK_SIZE && !topoInfo->topoInstDetailsOfLayer.empty()) {
             const auto& rankNumMap = topoInfo->topoInstDetailsOfLayer[0].rankNumForTopoType;
@@ -699,7 +703,7 @@ SelectorStatus AllReduceAutoSelector::SelectAivAlgo(
                 isUbx8PWith4PMesh = meshItr->second[0] == AR_UBX_MESH_RANK_SIZE;
             }
         }
-        const u64 fallbackThreshold = isUbx8PWith4PMesh ? AR_UBX_8P_AIV_FALLBACK_THRESHOLD : defaultThreshold;
+        const u64 fallbackThreshold = isUbx8PWith4PMesh ? AR_UBX_8P_AIV_FALLBACK_THRESHOLD : baseThreshold;
         if (dataSize >= fallbackThreshold) {
             HCCL_DEBUG(
                 "[AllReduceAutoSelector][%s] dataSize[%llu] >= AIV fallback threshold[%llu], rankSize[%u]", __func__,

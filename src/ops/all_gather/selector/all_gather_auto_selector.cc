@@ -30,7 +30,7 @@ constexpr u64 AG_2P_DETOUR_DATA_SIZE = 4 * 1024 * 1024;
 constexpr u32 OMNI_PCIE_AG_DATA_SIZE = 16 * 1024 * 1024;
 constexpr u32 OMNI_UBX_AG_DATA_SIZE = 16 * 1024 * 1024;
 constexpr u64 AG_CCU_UBX_SOLE_BASE_DATA_SIZE = 64ULL * 1024 * 1024 * 1024;
-constexpr u64 AG_AICPU_UBX_PIPELINE_BASE_DATA_SIZE = 64ULL * 1024;
+constexpr u64 AG_AICPU_UBX_PIPELINE_BASE_DATA_SIZE = 4ULL * 1024;
 constexpr u64 AG_NDA_PIPELINE_MIN_DATA_SIZE = 4 * 1024 * 1024;
 constexpr u32 AG_NDA_MESH_8P_RANK_SIZE = 8;
 constexpr u64 AG_NDA_MESH_8P_MIN_TOTAL_DATA_SIZE = 8 * 1024 * 1024;
@@ -415,7 +415,8 @@ SelectorStatus AllGatherAutoSelector::SelectAicpuAlgo(
                 bool useParallelAlgo = dataSize < OMNI_PCIE_AG_DATA_SIZE;
                 if (!opParam.supportSymmetricMemory) {
                     const u64 pipelineDataSizeThreshold = AG_AICPU_UBX_PIPELINE_BASE_DATA_SIZE * topoInfo->userRankSize
-                                                          * topoInfo->userRankSize * topoInfo->userRankSize;
+                                                          * topoInfo->userRankSize * topoInfo->userRankSize
+                                                          * topoInfo->userRankSize;
                     useParallelAlgo = dataSize <= pipelineDataSizeThreshold;
                 }
                 selectAlgName
