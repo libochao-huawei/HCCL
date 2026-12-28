@@ -15,6 +15,9 @@ This sample demonstrates how to perform an AllReduce operation using the PyTorch
 
 This sample supports the following products in a single-server N-card configuration (N >= 2):
 
+<!-- npu="960" id1 -->
+- Ascend 960DT products
+<!-- end id1 -->
 - Ascend 950PR&950DT products
 - Atlas A3 products
 - Atlas A2 training products

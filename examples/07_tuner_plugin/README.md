@@ -56,7 +56,7 @@ costTable 找出当前环境真正支持的算法，存成名单 JSON；然后�
 - 已 source CANN 环境变量（`$ASCEND_HOME_PATH` 已设置），hccl_test 位于
   `$ASCEND_HOME_PATH/tools/hccl_test/bin/`（可用 `--bin-dir` 改）；
   hccl_test 链接的 MPI 运行库（如 libmpi.so.12）也需在 `LD_LIBRARY_PATH` 中
-- 设备前提：仅 950/960 系（探测依赖 costTable 日志），910B 暂不支持
+- 设备前提：仅Ascend 950PR&950DT系列产品/Ascend 960DT系列产品（探测依赖costTable日志），Atlas A2系列产品暂不支持
 - 脚本要在 mpirun 会话外运行，检测到嵌套 MPI 会话会直接报错退出
 - 多机 + MPICH：hostfile 语法见 `--hostfile` 参数；首节点 source CANN 环境即可，依赖库同路径部署
 - 多机 + Open MPI：hostfile 须用 Open MPI 语法（见 `--hostfile` 参数）；`--prefix`、环境透传等

@@ -47,7 +47,7 @@ extern "C" unsigned int HcclLaunchP2PAicpuKernel(OpParam* param)
         return 1;
     }
 
-    // profiling/Dfx功能仅A5支持，A3等平台不开启
+    // profiling/Dfx功能A5/A6支持，A3等平台不开启
     if (IsProfilingSupported(param->devType)) {
         // 注册Dfx算子信息（须在下发首个task前）
         if (DfxRegOpInfo(*param) != HCCL_SUCCESS) {
@@ -83,7 +83,7 @@ extern "C" unsigned int HcclLaunchP2PAicpuKernel(OpParam* param)
         return 1;
     }
 
-    // 执行最后一个task后上报kernel结束任务事件与device算子事件（仅A5等支持profiling的平台开启）
+    // 执行最后一个task后上报kernel结束任务事件与device算子事件（仅A5/A6等支持profiling的平台开启）
     if (IsProfilingSupported(param->devType)) {
         if (HcommProfilingReportKernelEndTask(param->resCtx->aicpuThread, param->commName) != HCCL_SUCCESS) {
             HCCL_ERROR(

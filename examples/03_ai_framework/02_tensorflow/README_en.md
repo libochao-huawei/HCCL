@@ -12,6 +12,9 @@ This sample demonstrates how to perform an AllReduce operation using the TensorF
 
 This sample supports the following products in a single-server 8-card configuration:
 
+<!-- npu="960" id1 -->
+- Ascend 960DT products
+<!-- end id1 -->
 - Ascend 950PR&950DT products
 - Atlas A3 products
 - Atlas A2 training products

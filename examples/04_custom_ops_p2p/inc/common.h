@@ -31,10 +31,11 @@ enum DeviceType {
     DEVICE_TYPE_A2 = 0,
     DEVICE_TYPE_A3 = 1,
     DEVICE_TYPE_A5 = 2,
+    DEVICE_TYPE_A6 = 3,
 };
 
-// profiling/Dfx 相关功能仅在 A5（Ascend950）上支持，A3 等平台不开启
-inline bool IsProfilingSupported(DeviceType devType) { return devType == DEVICE_TYPE_A5; }
+// profiling/Dfx 相关功能在 A5（Ascend950）/A6（Ascend960）上支持，A3 等平台不开启
+inline bool IsProfilingSupported(DeviceType devType) { return devType == DEVICE_TYPE_A5 || devType == DEVICE_TYPE_A6; }
 
 typedef struct {
     void* addr;

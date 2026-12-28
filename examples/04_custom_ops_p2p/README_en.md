@@ -43,6 +43,9 @@ This sample demonstrates how to develop Send and Recv point-to-point communicati
 
 This sample supports the following products in a single-server N-card configuration (N >= 2, even number):
 
+<!-- npu="960" id1 -->
+- Ascend 960DT products
+<!-- end id1 -->
 - Ascend 950PR&950DT products
 - Atlas A3 products
 

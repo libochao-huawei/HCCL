@@ -61,7 +61,7 @@ Prerequisites:
   `$ASCEND_HOME_PATH/tools/hccl_test/bin/` (change via `--bin-dir`);
   the MPI runtime library linked by hccl_test (e.g. libmpi.so.12) must also be
   in `LD_LIBRARY_PATH`
-- Device requirement: 950/960 series only (probing relies on costTable logs); 910B not supported
+- Device requirement: Ascend 950PR&950DT products/Ascend 960DT products only (probing relies on costTable logs); Atlas A2 products not supported yet
 - Run the script outside an mpirun session; it exits with an error when a
   nested MPI session is detected
 - Multi-node with MPICH: hostfile syntax in the `--hostfile` option; sourcing

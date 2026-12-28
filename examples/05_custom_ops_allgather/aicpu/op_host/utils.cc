@@ -41,6 +41,10 @@ HcclResult GetDeviceType(DeviceType* deviceType)
         *deviceType = DEVICE_TYPE_A5;
         return HCCL_SUCCESS;
     }
+    if (socName.find("Ascend960") != std::string::npos) {
+        *deviceType = DEVICE_TYPE_A6;
+        return HCCL_SUCCESS;
+    }
     HCCL_ERROR("[GetDeviceType] Unsupported soc name: %s", socName.c_str());
     return HCCL_E_NOT_SUPPORT;
 }

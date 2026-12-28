@@ -37,6 +37,9 @@ This sample demonstrates how to develop a ReduceScatter communication operator b
 
 This sample supports the following Ascend products in a UB-protocol Mesh interconnection configuration with N cards (N >= 2):
 
+<!-- npu="960" id1 -->
+- Ascend 960DT products
+<!-- end id1 -->
 - Ascend 950PR&950DT products
 
 The following software dependencies are required for compiling this sample. Ensure that the version requirements are met:
@@ -46,7 +49,13 @@ The following software dependencies are required for compiling this sample. Ensu
 
 ### 1.2 Install the CANN Toolkit Development Kit Package
 
+<!-- npu="950" id3 -->
 Refer to the [Ascend Documentation Center - CANN Software Installation Guide](https://www.hiascend.com/document/redirect/CannCommunityInstWizard) to install the CANN Toolkit development kit package version 9.1.0 that matches the sample.
+<!-- end id3 -->
+
+<!-- npu="960" id2 -->
+For Ascend 960DT products, install the CANN Toolkit development kit package version 9.2.0 or later.
+<!-- end id2 -->
 
 The installation supports both default path and specified path installation:
 

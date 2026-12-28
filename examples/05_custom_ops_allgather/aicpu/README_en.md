@@ -44,6 +44,9 @@ This sample demonstrates how to develop an AllGather communication operator base
 
 This sample supports the following Ascend products in a single-server N-card configuration (N >= 2):
 
+<!-- npu="960" id1 -->
+- Ascend 960DT products
+<!-- end id1 -->
 - Ascend 950PR&950DT products
 
 The following software dependencies are required for compiling this sample. Ensure that the version requirements are met:

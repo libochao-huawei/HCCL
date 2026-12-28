@@ -56,7 +56,7 @@ HcclResult HcclRecvCustom(
     CHK_RET(HcclGetRankSize(comm, &rankSize));
     CHK_RET(GetDeviceType(&param.devType));
 
-    // 算子执行前注册Dfx算子信息（profiling/Dfx功能仅A5支持，A3等平台不开启）
+    // 算子执行前注册Dfx算子信息（profiling/Dfx功能A5/A6支持，A3等平台不开启）
     if (IsProfilingSupported(param.devType)) {
         CHK_RET(DfxRegOpInfoHost(param));
     }
@@ -112,7 +112,7 @@ HcclResult HcclRecvCustom(
     // ==============================================
     CHK_RET(LaunchKernel(comm, param, stream));
 
-    // 算子执行结束后上报性能数据（仅A5等支持profiling的平台开启）
+    // 算子执行结束后上报性能数据（仅A5/A6等支持profiling的平台开启）
     if (IsProfilingSupported(param.devType)) {
         CHK_RET(HcclProfilingReportOp(comm, beginTime));
     }

@@ -39,6 +39,10 @@ HcclResult GetDeviceType(DeviceType* deviceType)
         *deviceType = DEVICE_TYPE_A5;
         return HCCL_SUCCESS;
     }
+    if (socName.find("Ascend960") != std::string::npos) {
+        *deviceType = DEVICE_TYPE_A6;
+        return HCCL_SUCCESS;
+    }
     HCCL_ERROR("[GetDeviceType] Unsupported soc name: %s", socName.c_str());
     return HCCL_E_NOT_SUPPORT;
 }
@@ -56,12 +60,12 @@ HcclResult AcquireChannel(
         CHK_RET(HcclChannelAcquire(comm, engine, &desc, 1, channel));
         return HCCL_SUCCESS;
     }
-    if (devType != DEVICE_TYPE_A5) {
+    if (devType != DEVICE_TYPE_A5 && devType != DEVICE_TYPE_A6) {
         HCCL_ERROR("[AcquireChannel] Unsupported device type %d", devType);
         return HCCL_E_NOT_SUPPORT;
     }
 
-    // Ascend 950 创建 Channel
+    // Ascend 950/960 创建 Channel
     uint32_t netLayer = 0, listSize = 0;
     CommLink* linkList = nullptr;
     CHK_RET(HcclRankGraphGetLinks(comm, netLayer, srcRank, dstRank, &linkList, &listSize));

@@ -87,7 +87,7 @@ HcclResult HcclReduceScatterCustom(
         return HCCL_E_INTERNAL;
     }
     CHK_RET(GetDeviceType(&param.devType));
-    if (param.devType != DEVICE_TYPE_A5) {
+    if (param.devType != DEVICE_TYPE_A5 && param.devType != DEVICE_TYPE_A6) {
         HCCL_ERROR("[HcclReduceScatterCustom] Not Support Device Type [%u]", param.devType);
         return HCCL_E_INTERNAL;
     }

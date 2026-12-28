@@ -37,6 +37,9 @@
 
 本样例支持以下昇腾产品，组网要求为支持UB协议的Mesh互联，N卡（N>=2）：
 
+<!-- npu="960" id1 -->
+- Ascend 960DT系列产品
+<!-- end id1 -->
 - Ascend 950PR&950DT系列产品
 
 本样例编译用到的软件依赖如下，注意满足版本号要求：
@@ -46,7 +49,13 @@
 
 ### 2. 安装 CANN Toolkit 开发套件包
 
+<!-- npu="950" id3 -->
 参考 [昇腾文档中心-CANN软件安装指南](https://www.hiascend.com/document/redirect/CannCommunityInstWizard)，安装与样例配套的 9.1.0 版本 CANN Toolkit 开发套件包。
+<!-- end id3 -->
+
+<!-- npu="960" id2 -->
+针对Ascend 960DT系列产品，需安装 9.2.0 及以上版本的 CANN Toolkit 开发套件包。
+<!-- end id2 -->
 
 安装方式支持默认路径安装和指定路径安装两种方式：
 

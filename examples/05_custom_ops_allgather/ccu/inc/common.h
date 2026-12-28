@@ -49,6 +49,7 @@ enum DeviceType {
     DEVICE_TYPE_A2 = 0,
     DEVICE_TYPE_A3 = 1,
     DEVICE_TYPE_A5 = 2,
+    DEVICE_TYPE_A6 = 3,
 };
 
 // 算法类型
