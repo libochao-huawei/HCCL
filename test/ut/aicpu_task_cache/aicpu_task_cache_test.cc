@@ -266,21 +266,21 @@ namespace {
         }
     }
 
-    TEST_P(AlltoallvCachePolicyTest, RejectsCacheForSelfCopyOnlyRank)
+    TEST_P(AlltoallvCachePolicyTest, EnablesCacheForSelfCopyOnlyRank)
     {
         std::fill_n(counts_, RANK_SIZE, uint64_t{0});
         for (uint32_t rank = 0; rank < RANK_SIZE; ++rank) {
             SCOPED_TRACE(rank);
             resCtx_.topoInfo.userRank = rank;
             counts_[rank] = 1;
-            bool isCacheEnable = true;
+            bool isCacheEnable = false;
             ASSERT_EQ(AicpuTaskCachePolicy::IsAicpuTaskCacheEnable(param_, resCtx_, isCacheEnable), HCCL_SUCCESS);
-            EXPECT_FALSE(isCacheEnable);
+            EXPECT_TRUE(isCacheEnable);
             counts_[rank] = 0;
         }
     }
 
-    TEST_P(AlltoallvCachePolicyTest, RejectsZeroSendOrRecvCountForAnyRank)
+    TEST_P(AlltoallvCachePolicyTest, AllowsZeroSendOrRecvCountForAnyRank)
     {
         uint64_t sendCounts[RANK_SIZE] = {1, 1, 1};
         uint64_t recvCounts[RANK_SIZE] = {1, 1, 1};
@@ -290,9 +290,9 @@ namespace {
             SCOPED_TRACE(rank);
             for (auto* counts : {sendCounts, recvCounts}) {
                 counts[rank] = 0;
-                bool enabled = true;
+                bool enabled = false;
                 ASSERT_EQ(AicpuTaskCachePolicy::IsAicpuTaskCacheEnable(param_, resCtx_, enabled), HCCL_SUCCESS);
-                EXPECT_FALSE(enabled);
+                EXPECT_TRUE(enabled);
                 counts[rank] = 1;
             }
         }

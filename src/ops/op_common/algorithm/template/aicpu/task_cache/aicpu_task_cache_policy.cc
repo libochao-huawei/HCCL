@@ -320,16 +320,8 @@ HcclResult AicpuTaskCachePolicy::IsAlltoallvCacheSupported(
     const auto* sendCounts = static_cast<const uint64_t*>(param.all2AllVDataDes.sendCounts);
     const auto* recvCounts = static_cast<const uint64_t*>(param.all2AllVDataDes.recvCounts);
 
-    // V类仅允许全peer（含自身）收发均非零的调用使用cache，避免录制不完整的任务模板。
     uint64_t maxSendOrRecvCount = 0;
     for (uint32_t rank = 0; rank < rankSize; ++rank) {
-        if (sendCounts[rank] == 0 || recvCounts[rank] == 0) {
-            HCCL_INFO(
-                "[AicpuTaskCachePolicy][IsAlltoallvCacheSupported] disable cache: zero send or recv count, "
-                "rank[%u] sendCount[%llu] recvCount[%llu]",
-                rank, sendCounts[rank], recvCounts[rank]);
-            return HCCL_SUCCESS;
-        }
         maxSendOrRecvCount = std::max(maxSendOrRecvCount, sendCounts[rank]);
         maxSendOrRecvCount = std::max(maxSendOrRecvCount, recvCounts[rank]);
     }

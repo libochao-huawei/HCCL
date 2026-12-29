@@ -28,6 +28,15 @@ extern int g_utCaptureRet;           // aclmdlRICaptureGetInfo 返回值（模�
 extern unsigned g_utCaptureGetCalls; // 查询调用计数
 void UtCaptureStubReset();           // 恢复默认桩行为（ACTIVE + 成功）
 
+extern int32_t g_utHcommVersion;
+extern HcclResult g_utHcommVersionRet;
+extern unsigned g_utHcommVersionCalls;
+void UtHcommVersionStubReset();
+
+extern unsigned g_utAicpuLaunchCalls;
+extern bool g_utLaunchedCacheEnabled;
+extern unsigned g_utWarmupRankSizeCalls;
+
 // engine ctx桩：HcclEngineCtxCreate/Get 按(comm, ctxTag, engine)三元组键值模拟
 extern std::map<std::tuple<void*, std::string, uint32_t>, std::vector<char>> g_utEngineCtxMap;
 extern bool g_utEngineCtxCreateFail; // 置true模拟本rank取号失败（Create返回HCCL_E_INTERNAL）

@@ -229,6 +229,10 @@ HcclResult HcclAicpuKernelEntranceLaunch(
 
 HcclResult AicpuKernelLaunch(HcclComm comm, OpParam& param, ThreadHandle unfoldThread);
 
+namespace aicpu_cache {
+    HcclResult LaunchWarmupVOperator(HcclComm comm, OpParam& param, const std::string& algName);
+} // namespace aicpu_cache
+
 HcclResult HcclAivKernelEntranceLaunch(
     HcclComm comm, OpParam& param, const std::unique_ptr<TopoInfoWithNetLayerDetails>& topoInfo,
     AlgResourceCtxSerializable& resCtxHost);

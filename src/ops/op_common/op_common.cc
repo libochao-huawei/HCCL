@@ -1152,8 +1152,8 @@ HcclResult ClearWarmupMapByCom(HcclComm comm)
     return HCCL_SUCCESS;
 }
 
-namespace {
-    void ReleaseWarmupResource(void*& sendBuf, void*& recvBuf)
+namespace aicpu_cache {
+    static void ReleaseWarmupResource(void*& sendBuf, void*& recvBuf)
     {
         if (sendBuf != nullptr) {
             HCCL_INFO("[VCacheWarmup] free send buffer begin: buffer[%p].", sendBuf);
@@ -1173,6 +1173,43 @@ namespace {
             recvBuf = nullptr;
             HCCL_INFO("[VCacheWarmup] free recv buffer end: ret[%d].", ret);
         }
+    }
+
+    static bool IsAicpuTaskCacheEnabledForOp(const OpParam& param, bool isWarmup = false)
+    {
+        if (!param.aicpuCacheEnable || !EqualToOrGreaterThan950(param.deviceType)) {
+            return false;
+        }
+        // 与 AICPU kernel_launch.cc 的 V 格式及远端地址构造条件保持一致；仅捕获不要求扩展地址。
+        if (param.opMode != OpMode::OFFLOAD && !param.supportSymmetricMemory
+            && param.opType != HcclCMDType::HCCL_CMD_ALLTOALLV && param.opType != HcclCMDType::HCCL_CMD_ALLTOALLVC) {
+            return true;
+        }
+
+        int32_t hcommVersion = 0;
+        const HcclResult ret = GetHcommVersion(&hcommVersion);
+        if (ret == HCCL_SUCCESS && hcommVersion > CANN_VERSION(9, 3, 0)) {
+            return true;
+        }
+
+        const auto opType = static_cast<u32>(param.opType);
+        if (isWarmup) {
+            HCCL_INFO(
+                "[VCacheWarmup] skip: extended address format requires HCOMM > 9.3.0; "
+                "version[%d] queryRet[%d] comm[%s] opType[%u].",
+                hcommVersion, ret, param.commName, opType);
+        } else {
+            static std::once_flag unsupportedVersionLog;
+            std::call_once(unsupportedVersionLog, [hcommVersion, ret]() {
+                HCCL_WARNING(
+                    "[AicpuTaskCache] HCOMM version check did not pass for extended address format "
+                    "(requires HCOMM > 9.3.0): version[%d] queryRet[%d].",
+                    hcommVersion, ret);
+            });
+            HCCL_INFO(
+                "[AicpuTaskCache] cache disabled by Host version check: comm[%s] opType[%u].", param.commName, opType);
+        }
+        return false;
     }
 
     HcclResult LaunchWarmupVOperator(HcclComm comm, OpParam& param, const std::string& algName)
@@ -1214,7 +1251,6 @@ namespace {
                 algName.c_str(), cacheAlgName);
             return HCCL_SUCCESS;
         }
-
         // 图模式不支持
         if (param.opMode == OpMode::OFFLOAD) {
             HCCL_INFO("[OpCommon][LaunchWarmupVOperator] OpMode::OFFLOAD is not supported");
@@ -1236,9 +1272,7 @@ namespace {
             return HCCL_SUCCESS;
         }
 
-        // 对称内存不支持
-        if (param.supportSymmetricMemory) {
-            HCCL_INFO("[OpCommon][LaunchWarmupVOperator] symmetric memory is not supported");
+        if (!IsAicpuTaskCacheEnabledForOp(param, /*isWarmup=*/true)) {
             return HCCL_SUCCESS;
         }
 
@@ -1350,7 +1384,7 @@ namespace {
 
         return HCCL_SUCCESS;
     }
-} // namespace
+} // namespace aicpu_cache
 
 bool IsAclgraphZeroCopySupportedOp(HcclCMDType opType)
 {
@@ -1417,7 +1451,7 @@ HcclResult HcclExecOp(
     const ResPackGraphMode& resPack)
 {
     CHK_RET(GetAicpuTaskCacheEnable(comm, param.deviceType, param.aicpuCacheEnable));
-    CHK_RET(LaunchWarmupVOperator(comm, param, algName));
+    CHK_RET(aicpu_cache::LaunchWarmupVOperator(comm, param, algName));
     uint64_t beginTime = HcommGetProfilingSysCycleTime();
     HCCL_INFO("[HcclExecOp]Start to execute HcclExecOp. HcommGetProfilingSysCycleTime[%llu us]", beginTime);
 
@@ -1872,6 +1906,8 @@ HcclResult HcclAicpuKernelEntranceLaunch(
 
 HcclResult AicpuKernelLaunch(HcclComm comm, OpParam& param, ThreadHandle unfoldThread)
 {
+    // 按最终 opMode 判定；写回后该字段仅表示本次下发是否允许使用缓存，不再表示原始配置值。
+    param.aicpuCacheEnable = aicpu_cache::IsAicpuTaskCacheEnabledForOp(param);
     param.opConfig.enableEntryLog = GetExternalInputHcclEnableEntryLog() || (GetDebugConfig() & HCCL_ALG) != 0;
     std::string kernelName = "HcclLaunchAicpuKernel";
     aclrtFuncHandle funcHandle;

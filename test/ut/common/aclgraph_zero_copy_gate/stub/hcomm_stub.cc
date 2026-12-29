@@ -25,6 +25,16 @@ namespace ut_stub {
 int g_utCaptureStatus = 0;
 int g_utCaptureRet = 0;
 unsigned g_utCaptureGetCalls = 0;
+int32_t g_utHcommVersion = CANN_VERSION(9, 1, 0);
+HcclResult g_utHcommVersionRet = HCCL_SUCCESS;
+unsigned g_utHcommVersionCalls = 0;
+
+void UtHcommVersionStubReset()
+{
+    g_utHcommVersion = CANN_VERSION(9, 1, 0);
+    g_utHcommVersionRet = HCCL_SUCCESS;
+    g_utHcommVersionCalls = 0;
+}
 
 void UtCaptureStubReset()
 {
@@ -76,13 +86,14 @@ aclError aclmdlRICaptureGetInfo(aclrtStream stream, aclmdlRICaptureStatus* statu
 }
 
 // GetHcommVersion 桩（真实实现定义在 hcomm_dlsym.cc，本 UT 不链接）：
-// 出参写 9.1.0（aclgraph gate 前提的最低版本），与生产原型 HcclResult(int32_t*) 一致。
+// 默认出参为 9.1.0，版本门禁用例可调整版本或模拟查询失败。
 extern "C" HcclResult GetHcommVersion(int32_t* version)
 {
-    if (version != nullptr) {
-        *version = CANN_VERSION(9, 1, 0);
+    ++ut_stub::g_utHcommVersionCalls;
+    if (version != nullptr && ut_stub::g_utHcommVersionRet == HCCL_SUCCESS) {
+        *version = ut_stub::g_utHcommVersion;
     }
-    return HCCL_SUCCESS;
+    return ut_stub::g_utHcommVersionRet;
 }
 
 extern "C" HcclResult GetDriverVersionStr(char* buf, size_t bufLen)
