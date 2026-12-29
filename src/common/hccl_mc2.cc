@@ -33,6 +33,10 @@ struct HcclOpArgs {
         dstDataType = HCCL_DATA_TYPE_FP16;
         reduceType = HCCL_REDUCE_SUM;
         count = 0;
+        algConfig[0] = '\0';
+        // 未设置标记: 与 OpParam::engine 默认值一致, 不命中任何引擎分支
+        commEngine = COMM_ENGINE_RESERVED;
+        reverse = 0;
     }
 };
 

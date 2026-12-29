@@ -209,24 +209,30 @@ HcclResult CcuTempReduceScatterVMesh1DMem2Mem::CalcRes(
     return HcclResult::HCCL_SUCCESS;
 }
 
-uint64_t CcuTempReduceScatterVMesh1DMem2Mem::GetTokenWithFallback(const BuffInfo& buffInfo, uint64_t& token)
+HcclResult CcuTempReduceScatterVMesh1DMem2Mem::GetTokenWithFallback(const BuffInfo& buffInfo, uint64_t& token)
 {
     // 由于 input 中可能有气泡导致 token 计算报错，暂时不使用 input 计算 token
+    CcuResult ccuResult = CCU_SUCCESS;
     if (buffInfo.outputPtr != nullptr && buffInfo.outputSize != 0) {
         HCCL_INFO(
             "Generate token using output buffer: ptr=%p, size=%llu bytes", buffInfo.outputPtr, buffInfo.outputSize);
-        return HcommCcuGetMemToken(
+        ccuResult = HcommCcuGetMemToken(
             PointerToAddr(buffInfo.outputPtr), static_cast<uint64_t>(buffInfo.outputSize), &token);
     } else if (buffInfo.hcclBuff.addr != nullptr && buffInfo.hcclBuff.size != 0) {
         HCCL_INFO(
             "Generate token using scratch buffer: ptr=%p, size=%llu bytes", buffInfo.hcclBuff.addr,
             buffInfo.hcclBuff.size);
-        return HcommCcuGetMemToken(
+        ccuResult = HcommCcuGetMemToken(
             PointerToAddr(buffInfo.hcclBuff.addr), static_cast<uint64_t>(buffInfo.hcclBuff.size), &token);
     } else {
         HCCL_INFO("All buffers are null, using 0 as token");
-        return 0;
+        token = 0;
+        return HCCL_SUCCESS;
     }
+    CHK_PRT_RET(
+        ccuResult != CCU_SUCCESS, HCCL_ERROR("[GetTokenWithFallback] get memory token failed, ccuRet -> %d", ccuResult),
+        ConvertCcuToHccl(ccuResult));
+    return HCCL_SUCCESS;
 }
 
 HcclResult CcuTempReduceScatterVMesh1DMem2Mem::KernelRun(
@@ -236,8 +242,8 @@ HcclResult CcuTempReduceScatterVMesh1DMem2Mem::KernelRun(
     buffInfo_ = templateDataParams.buffInfo;
     uint64_t inputAddr = PointerToAddr(buffInfo_.inputPtr) + buffInfo_.inBuffBaseOff;
     uint64_t outputAddr = PointerToAddr(buffInfo_.outputPtr) + buffInfo_.outBuffBaseOff;
-    uint64_t token;
-    GetTokenWithFallback(buffInfo_, token);
+    uint64_t token = 0;
+    CHK_RET(GetTokenWithFallback(buffInfo_, token));
     uint64_t scratchAddr = PointerToAddr(buffInfo_.hcclBuff.addr) + buffInfo_.hcclBuffBaseOff;
 
     uint64_t sliceSize = templateDataParams.allRankSliceSize[mySubCommRank_];

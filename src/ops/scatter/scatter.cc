@@ -462,6 +462,7 @@ HcclResult CalcBaseTopoInfo(HcclComm comm, OpParam& param, TopoInfo** topoInfo)
         return HCCL_SUCCESS;
     }
 
+    CHK_PRT_RET(ret != HCCL_SUCCESS, HCCL_ERROR("[CalcBaseTopoInfo] HcclEngineCtxGet failed, ret[%d]", ret), ret);
     *topoInfo = static_cast<TopoInfo*>(ctx);
     return HCCL_SUCCESS;
 }

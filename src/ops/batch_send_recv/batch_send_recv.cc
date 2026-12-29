@@ -161,7 +161,7 @@ BatchSendRecvEntryLog(uint32_t itemNum, aclrtStream stream, const std::string& t
             stackLogBuffer, LOG_TMPBUF_SIZE, LOG_TMPBUF_SIZE - 1U, "tag[%s], itemNum[%u], streamId[%d], deviceId[%d]",
             tag.c_str(), itemNum, streamId, deviceId);
 
-        CHK_PRT_CONT(ret == -1, HCCL_WARNING("Failed to build log info, tag[%s].", tag.c_str()));
+        CHK_PRT_RET(ret == -1, HCCL_WARNING("Failed to build log info, tag[%s].", tag.c_str()), HCCL_SUCCESS);
         std::string logInfo = "Entry-" + opName + ":" + std::string(stackLogBuffer);
         HCCL_RUN_INFO("%s", logInfo.c_str());
     }

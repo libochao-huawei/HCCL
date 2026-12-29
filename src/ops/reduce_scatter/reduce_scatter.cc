@@ -270,7 +270,7 @@ HcclResult ReduceScatterEntryLog(
             tag, sendBuf, recvBuf, recvCount, GetDataTypeEnumStr(dataType).c_str(), GetReduceOpEnumStr(op).c_str(),
             streamId, tDeviceId);
 
-        CHK_PRT_CONT(ret == -1, HCCL_WARNING("Failed to build log info, tag[%s].", tag));
+        CHK_PRT_RET(ret == -1, HCCL_WARNING("Failed to build log info, tag[%s].", tag), HCCL_SUCCESS);
         std::string logInfo = "Entry-" + opName + ":" + std::string(stackLogBuffer);
         HCCL_RUN_INFO("%s", logInfo.c_str());
     }
