@@ -110,9 +110,6 @@ static CcuResult CreateReduceLoopV1(
     ctx.CreateLoopEntity("reduce_mesh1d_mem2mem");
     auto& loops = ctx.loopMap["reduce_mesh1d_mem2mem"];
 
-    uint32_t expansionNum = GetReduceExpansionNum(opType, dataType, outputDataType);
-    uint32_t usedBufNum = size > expansionNum ? size : expansionNum;
-
     for (int32_t index = 0; index < MAX_LOOP_NUM; index++) { // 需要实例化2个Loop
         var.loopScratch[index].resize(size);
         uint32_t bufBase = index * ctx.moConfig.msInterleave;
@@ -154,9 +151,6 @@ static CcuResult CreateReduceLoopV2(
     }
     ctx.CreateLoopEntity("reduce_mesh1d_mem2mem");
     auto& loops = ctx.loopMap["reduce_mesh1d_mem2mem"];
-
-    uint32_t expansionNum = GetReduceExpansionNum(opType, dataType, outputDataType);
-    uint32_t usedBufNum = size > expansionNum ? size : expansionNum;
 
     for (int32_t index = 0; index < MAX_LOOP_NUM; index++) { // 需要实例化2个Loop
         var.loopScratch[index].resize(size);

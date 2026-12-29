@@ -61,7 +61,7 @@ HcclResult InsTempAllGatherOmniPipeNHR::KernelRun(
         channelsPerRank_, templateRankSize_, lastStepNhrCopy_);
     for (u32 channelIdx = 0; channelIdx < channelsPerRank_; channelIdx++) {
         if (lastStepNhrCopy_) {
-            DoLastStepCopyNhr(templateResource.threads, templateResource.channels, channelIdx);
+            CHK_RET(DoLastStepCopyNhr(templateResource.threads, templateResource.channels, channelIdx));
         }
     }
     CHK_RET(SyncInterThreads(templateResource.threads, false));

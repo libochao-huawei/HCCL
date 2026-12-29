@@ -84,6 +84,7 @@ HcclResult InsV2BatchSendRecvSoleExecutor<AlgTopoMatch, InsAlgTemplate>::CalcRes
             HCCL_ERROR(
                 "[InsV2BatchSendRecvSoleExecutor][CalcRes] task remoteRank[%u] has no direct link with myRank[%u]",
                 remoteRank, myRank_);
+            return HCCL_E_PARA;
         }
 
         std::vector<HcclChannelDesc> channelByRank;

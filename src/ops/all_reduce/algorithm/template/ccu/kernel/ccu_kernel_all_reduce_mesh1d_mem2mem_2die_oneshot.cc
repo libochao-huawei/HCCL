@@ -154,9 +154,6 @@ static CcuResult CreateReduceLoop(
     ctx.CreateLoopEntity(loopName);
     auto& loops = ctx.loopMap[loopName];
 
-    uint32_t expansionNum = GetReduceExpansionNum(opType, dataType, outputDataType);
-    uint32_t usedBufNum = size > expansionNum ? size : expansionNum;
-
     for (int32_t index = 0; index < MAX_LOOP_NUM; index++) {
         var.loopSrc[index].resize(size);
         uint32_t bufBase = index * ctx.moConfig.msInterleave;

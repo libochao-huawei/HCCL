@@ -170,7 +170,7 @@ static CcuResult ProcessPeerStep(AllToAllVMesh1D2DieContext& ctx, uint32_t peerI
             CCU_ELSE
             {
                 if (arg->withMyRank && peerId == ctx.localId) {
-                    GroupCopy(ctx, *ctx.localDst, *ctx.localSrc, *ctx.curSendTailGoSize, GetCcuVersion());
+                    CCU_CHK_RET(GroupCopy(ctx, *ctx.localDst, *ctx.localSrc, *ctx.curSendTailGoSize, GetCcuVersion()));
                     CCU_CHK_RET(ctx.eventGroup.Record(peerId));
                 } else {
                     CCU_CHK_RET(ccu::Write(
@@ -183,7 +183,7 @@ static CcuResult ProcessPeerStep(AllToAllVMesh1D2DieContext& ctx, uint32_t peerI
         CCU_ELSE
         {
             if (arg->withMyRank && peerId == ctx.localId) {
-                GroupCopy(ctx, *ctx.localDst, *ctx.localSrc, *ctx.xnMaxTransportGoSize, GetCcuVersion());
+                CCU_CHK_RET(GroupCopy(ctx, *ctx.localDst, *ctx.localSrc, *ctx.xnMaxTransportGoSize, GetCcuVersion()));
                 CCU_CHK_RET(ctx.eventGroup.Record(peerId));
                 ctx.localDst->addr += ctx.xnMaxTransportSize;
                 ctx.localSrc->addr += ctx.xnMaxTransportSize;

@@ -157,7 +157,8 @@ static CcuResult DoAllGather(AllGatherOmniPipeMesh1DMem2MemContext& ctx)
         } else {
             CCU_IF(ctx.sliceSize != 0)
             {
-                ccu::Write(arg->channels[channelId], dst[peerId], src, ctx.sliceSize, ctx.events[eventIdx], rankMask);
+                CCU_CHK_RET(ccu::Write(
+                    arg->channels[channelId], dst[peerId], src, ctx.sliceSize, ctx.events[eventIdx], rankMask));
             }
             CCU_IF(ctx.sliceSize == 0) { CCU_CHK_RET(ccu::EventRecord(ctx.events[eventIdx], rankMask)); }
             channelId++;

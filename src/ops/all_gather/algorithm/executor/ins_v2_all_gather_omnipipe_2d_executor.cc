@@ -378,7 +378,7 @@ HcclResult InsV2AllGatherOmniPipe2DExecutor<AlgTopoMatch, CcuAlgTempLevel0, CcuA
     templateResourceLevel1.ccuKernels.insert(
         templateResourceLevel1.ccuKernels.end(), resCtx.ccuKernels.begin() + resCtx.ccuKernelNum[0],
         resCtx.ccuKernels.begin() + resCtx.ccuKernelNum[0] + resCtx.ccuKernelNum[1]);
-    PrepareResForTemplate(param, resCtx, algTemplateLevel0, algTemplateLevel1);
+    CHK_RET(PrepareResForTemplate(param, resCtx, algTemplateLevel0, algTemplateLevel1));
 
     // 1. 计算带宽
     double eqBwLevel0 = BW_OMNI_UBX_CCU_SCHED_AG_MESH;
