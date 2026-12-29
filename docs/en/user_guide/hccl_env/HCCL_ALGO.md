@@ -54,8 +54,6 @@ export HCCL_ALGO="<ExecutorType>{level0=<algoType>,level1=<algoType>};not(<Execu
       - MeshMultiJetty (meshmultijetty): a multi-jetty mesh algorithm. It establishes multiple channels for each peer (one jetty per channel), slices data by jetty, and aggregates and sends it concurrently over multiple ports. It can be used for AllToAll/AlltoAllV operators where each pair of ranks has multiple physical ports.
       - NHRMultiJetty (nhrmultijetty): a multi-Jetty NHR algorithm. It establishes multiple channels per peer (one jetty per channel), slices data by jetty, and aggregates and sends it concurrently over multiple ports. It is suitable for NHR communication where each pair of ranks has multiple physical ports.
       - NHRAicpuReduce (nhraicpureduce): an NHR algorithm variant that first collects data through NHR-style log2(N)-step halving exchanges, then uses AI CPU scalar reduction to ensure correctness. It is applicable to data types not supported by standard NHR/mesh templates (e.g., INT64/UINT64/FP64 and PROD reduction).
-      - NHRNDA (nhrnda): an NDA direct-transfer variant of the NHR algorithm. NDA is a NIC communication mechanism that allows the NPU to directly operate NIC queues and initiate and manage RDMA (Remote Direct Memory Access) transfers without CPU intervention.
-      - MeshNDA (meshnda): an NDA direct-transfer variant of the Mesh algorithm. NDA is a NIC communication mechanism that allows the NPU to directly operate NIC queues and initiate and manage RDMA (Remote Direct Memory Access) transfers without CPU intervention.
       - HDAicpuReduce (hdaicpureduce): an HD recursive halving algorithm for ReduceScatter (AI CPU engine). It performs log2(N) steps of XOR-paired exchanges, with in-step reduction completed on the DMA transfer. It requires the number of ranks in the communicator to be a power of 2, and is considered in algorithm selection only when explicitly configured (the default selection remains unchanged).
       - HD (hd): a cross-node (level1) HD recursive halving algorithm (AI CPU engine). Level0 intra-node communication uses mesh, while level1 performs log2(N) steps of halving exchanges with reduction. It requires the rank count at this level to be a power of 2, and is considered in algorithm selection only when explicitly configured (the default selection remains unchanged).
 
@@ -117,9 +115,6 @@ For Ascend 950PR&950DT products, the HCCL_ALGO configuration only provides algor
 
 - Positively specified algorithms take effect with priority. When multiple positive configurations coexist, the optimal algorithm is selected within the specified algorithm set based on communication cost.
 - When multiple configurations exist at the same algorithm level, the later configuration overrides the earlier one.
-- When rule-based algorithm selection mode is used, `HCCL_ALGO` takes effect as follows:
-  - It takes effect only on Ascend 950PR&950DT products when `level0Topo` is `CLOS`.
-  - Only positive preferred specifications are supported. Negation (`not(...)`) is not supported and negation clauses do not take effect.
 
 ### Behaviors Under Configuration Errors
 
