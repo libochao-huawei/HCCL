@@ -123,11 +123,12 @@ HcclResult CcuTempAllToAllMesh1D2Die::CalcRes(
     double ratio = 1.0;
     CHK_RET(CalcDieSplitRatio(
         comm, myRank_, is2Plus6_, kernelChannels_[KERNEL_CLOS_MAJOR], kernelChannels_[KERNEL_CLOS_MINOR], ratio));
-    // 纯CLOS(如960 POD CLOS双平面): 无板内mesh链路, FULLMESH槽位无远端channel、仅剩本地拷贝,
+    // 纯CLOS(如960 POD CLOS双平面, level0Topo为CLOS): 无板内mesh链路, FULLMESH槽位无远端channel、仅剩本地拷贝,
     // 不再单独占用一个kernel; 将本地拷贝随数据切分分别并入两个CLOS kernel
     // (major/minor各自拷贝本slice对应的本地数据段, kernel侧GroupCopy的goSize即CalGoSize(本slice)),
     // 落为两kernel: CLOS_MAJOR(含本地拷贝) + CLOS_MINOR(含本地拷贝)。
-    if (is2Plus6_ && kernelCount_ == MAX_KERNEL_NUM_2DIE && kernelChannels_[KERNEL_FULLMESH].empty()
+    if (is2Plus6_ && kernelCount_ == MAX_KERNEL_NUM_2DIE && topoInfo != nullptr
+        && topoInfo->level0Topo == Level0Shape::CLOS && kernelChannels_[KERNEL_FULLMESH].empty()
         && !kernelChannels_[KERNEL_CLOS_MAJOR].empty() && !kernelChannels_[KERNEL_CLOS_MINOR].empty()) {
         kernelChannels_[KERNEL_FULLMESH] = std::move(kernelChannels_[KERNEL_CLOS_MAJOR]);
         kernelRankGroup_[KERNEL_FULLMESH] = std::move(kernelRankGroup_[KERNEL_CLOS_MAJOR]);
