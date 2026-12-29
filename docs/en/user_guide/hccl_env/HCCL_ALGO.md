@@ -118,16 +118,12 @@ For Ascend 950PR&950DT products, the HCCL_ALGO configuration only provides algor
 
 ### Behaviors Under Configuration Errors
 
-Configuration errors do not cause communication failures. In the worst case, the system falls back to adaptive algorithm selection. The error behaviors and their corresponding code print keywords (all at WARNING log level) are as follows:
+Configuration errors do not cause communication failures. In the worst case, the system falls back to adaptive algorithm selection. The error behaviors are as follows:
 
 - Configuration format error: The entire setting does not take effect. The system prints a warning message, does not block the communication process, and falls back to adaptive algorithm selection.
-  - Print keyword: `parse algo config failed, the config has not taken effect`
 - The algorithm combination configured by operator type does not match any registered algorithm: The clause does not take effect. The system prints a warning message and falls back to adaptive algorithm selection.
-  - Print keyword: when a single clause does not match, print `HCCL_ALGO clause for opType=<operator type> matched no candidate algorithm`; when the entire configuration does not match, print `HCCL_ALGO config matched no candidate algorithm under current engine candidates`.
 - The specified algorithm does not match the current communication use case (for example, hard constraints such as topology or data type are not met): The algorithm is excluded from algorithm selection. The system prints a warning message and falls back to adaptive algorithm selection.
-  - Print keyword: when the topology constraints are not satisfied, print `HCCL_ALGO configured algName=<algorithm name> skipped by topo filter, fallback to auto selection.`; when operator constraints such as data type are not satisfied, print `HCCL_ALGO configured algName=<algorithm name> filtered: <filter reason>, fallback to auto selection.`
 - The negative configuration excludes all available algorithms for the current use case: The system prints a warning message, ignores the negative configuration, and adaptively selects from all candidate algorithms to ensure normal communication execution.
-  - Print keyword: `all survivors are hcclAlgo-negated, fallback to full candidates.`
 
 If no algorithm is available in the current use case after fallback (algorithm selection fails completely), the system prints an ERROR-level message. Major log keywords are as follows:
 
