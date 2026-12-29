@@ -152,12 +152,7 @@ SelectorStatus ReduceScatterAutoSelector::SelectMeshAlgoCcums(
             HCCL_INFO("[%s] TWO_DIE_NOT_REGULAR not match", __func__);
             return SelectorStatus::NOT_MATCH;
         } else {
-            if (IsDevType960()
-                && (dataSize * topoInfo->userRankSize > SMALL_COUNT_16M && IsTwoLevelNetLayer(topoInfo, opParam))) {
-                selectAlgName = "CcuMSReduceScatterSoleMeshConcur";
-            } else {
-                selectAlgName = CCU_MS_RS_SOLE_MESH_ALG_NAME;
-            }
+            selectAlgName = CCU_MS_RS_SOLE_MESH_ALG_NAME;
         }
     } else if (
         topoInfo->level0Topo

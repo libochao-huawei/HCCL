@@ -28,7 +28,6 @@
 #include "ccu_temp_all_reduce_mesh_1D_2die_oneshot.h"
 #include "ccu_temp_all_reduce_mesh_1D_mem2mem_2die_oneshot.h"
 #include "ccu_temp_all_reduce_nhr_mem2mem_1D_multi_jetty.h"
-#include "ccu_temp_all_reduce_concurrent_mesh_nhr.h"
 #include "topo_match_concurrent.h"
 #endif /* CANN_VERSION_NUM >= CANN_VERSION(9, 0, 0) */
 #endif
@@ -649,14 +648,6 @@ REGISTER_ALG_ATTRS(
         return !(isEqual && topo->userRankSize <= MAX_RANK_NUM_FOR_CONCURRENT_ALGO);
     });
 
-#endif /* CANN_VERSION_NUM >= CANN_VERSION(9, 0, 0) */
-#if CANN_VERSION_NUM >= CANN_VERSION(9, 0, 0)
-REGISTER_EXEC_V2(
-    HcclCMDType::HCCL_CMD_ALLREDUCE, CcuMSAllReduceSoleMeshConcur, InsV2AllReduceSoleExecutor, TopoMatchConcurrentV2,
-    CcuTempAllReduceConcurrentMeshNHR);
-REGISTER_ALG_ATTRS(CcuMSAllReduceSoleMeshConcur, topo.maxTopoLevelNum = 1;
-                   topo.supportDevTypes = {HcclDevType::DEV_TYPE_960}; op.isSupportProd = false;
-                   op.unsupportedDataTypes = UNSUPPORTED_INT8_AND_64BIT; op.isSupportInplace = true);
 #endif /* CANN_VERSION_NUM >= CANN_VERSION(9, 0, 0) */
 #endif
 } // namespace ops_hccl

@@ -23,7 +23,6 @@
 #include "ccu_temp_all_gather_2dies_mesh_1D.h"
 #include "ccu_temp_all_gather_nhr_1D_multi_jetty_mem2mem.h"
 #endif
-#include "ccu_temp_all_gather_concurrent_mesh_mem2mem_nhr.h"
 #include "topo_match_one_level.h"
 #include "topo_match_concurrent_v2.h"
 #include "alg_attrs_registry.h"
@@ -576,20 +575,6 @@ REGISTER_ALG_ATTRS(CcuSchedAllGatherSoleNHRMultiLink, topo.maxTopoLevelNum = 1;
                    topo.supportLevel0Topos = LEVEL0_TOPO_MESH_1D_CLOS; op.isSupportInplace = false;);
 
 #endif // CANN_VERSION_NUM >= CANN_VERSION(9, 0, 0)
-
-#if !defined(HCCL_CANN_COMPAT_850)
-REGISTER_EXEC_V2(
-    HcclCMDType::HCCL_CMD_ALLGATHER, CcuSchedAllGatherSoleMeshConcur, InsV2AllGatherSoleExecutor, TopoMatchConcurrentV2,
-    CcuTempAllGatherConcurrentMeshMem2MemNHR);
-REGISTER_ALG_ATTRS(
-    CcuSchedAllGatherSoleMeshConcur, topo.isSupportLevel0PcieMix = true; topo.requireAllMeshConnected = true;
-    topo.maxTopoLevelNum = 1; topo.supportLevel0Topos = LEVEL0_TOPO_MESH_1D | LEVEL0_TOPO_MESH_1D_CLOS;
-    topo.supportDevTypes = {HcclDevType::DEV_TYPE_960}; topo.topoPrecondCheck =
-                                                            [](const TopoInfoWithNetLayerDetails* topo) {
-                                                                return topo->netLayerDetails.netLayerNum > 1;
-                                                            };
-    op.isSupportInplace = false;);
-#endif // !HCCL_CANN_COMPAT_850
 #endif // AICPU_COMPILE
 
 } // namespace ops_hccl

@@ -25,7 +25,6 @@
 #include "ccu_temp_all_to_all_mesh2die.h"
 #include "ccu_temp_all_to_all_mesh1d_multi_jetty.h"
 #include "ccu_temp_all_to_all_mesh1d_2Die.h"
-#include "ccu_temp_all_to_all_concurrent_mesh_nhr.h"
 #include "topo_match_concurrent.h"
 #endif
 
@@ -833,15 +832,6 @@ REGISTER_ALG_ATTRS(
             return true;
         }
     };);
-#endif // !HCCL_CANN_COMPAT_850
-#if !defined(HCCL_CANN_COMPAT_850)
-REGISTER_EXEC_V2(
-    HcclCMDType::HCCL_CMD_ALLTOALL, CcuSchedAllToAllSoleMeshConcur, InsV2AlltoAllVSoleExecutor, TopoMatchConcurrentV2,
-    CcuTempAllToAllConcurrentMeshNHR);
-REGISTER_ALG_ATTRS(CcuSchedAllToAllSoleMeshConcur, topo.supportLevel0Topos = LEVEL0_TOPO_MESH_1D;
-                   topo.maxTopoLevelNum = TOPO_LEVEL_NUM_2; topo.isSupportLevel1Nhr = true;
-                   topo.supportDevTypes = {HcclDevType::DEV_TYPE_960};
-                   op.unsupportedDataTypes = UNSUPPORTED_INT8_AND_64BIT; op.isSupportInplace = false);
 #endif // !HCCL_CANN_COMPAT_850
 #endif
 } // namespace ops_hccl

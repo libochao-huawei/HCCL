@@ -169,10 +169,7 @@ SelectorStatus AllGatherAutoSelector::SelectCcuScheduleLevel0AlgoMesh1D(
         HCCL_DEBUG("[AllGatherAutoSelector][%s] TWO_DIE_NOT_REGULAR not match", __func__);
         return SelectorStatus::NOT_MATCH;
     } else {
-        if (IsDevType960() && dataSize > SMALL_COUNT_16M && IsTwoLevelNetLayer(topoInfo, opParam)) {
-            selectAlgName = "CcuSchedAllGatherSoleMeshConcur";
-        } else if (
-            IsTwoLevelNetLayer(topoInfo, opParam) && topoInfo->userRankSize == 2
+        if (IsTwoLevelNetLayer(topoInfo, opParam) && topoInfo->userRankSize == 2
             && dataSize >= AG_2P_DETOUR_DATA_SIZE) {
             HCCL_DEBUG(
                 "[AllGatherAutoSelector] 2P scenario with data size[%llu], "

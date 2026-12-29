@@ -195,11 +195,7 @@ SelectorStatus AllReduceAutoSelector::SelectMeshAlgo(
         } else if (IsSmallData(dataSize)) {
             selectAlgName = "CcuMSAllReduceSoleMeshOneShot";
         } else {
-            if (IsDevType960() && dataSize > SMALL_COUNT_16M && IsTwoLevelNetLayer(topoInfo, opParam)) {
-                selectAlgName = "CcuMSAllReduceSoleMeshConcur";
-            } else {
-                selectAlgName = "CcuMSAllReduceSoleMesh";
-            }
+            selectAlgName = "CcuMSAllReduceSoleMesh";
         }
     } else if (topoInfo->level0Topo == Level0Shape::MESH_1D_CLOS) {
         return SelectMeshUBXAlgo(topoInfo, selectAlgName, dataSize);
