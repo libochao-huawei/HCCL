@@ -124,7 +124,7 @@ HcclResult ReduceMesh1D::KernelRun(
     GetNotifyIdxSubToMain(notifyIdxSubToMain_);
 
     HCCL_INFO(
-        "[KernelRun] sliceSize: %u, count_: %u, typeSize: %u", tempAlgParams.sliceSize, count_,
+        "[KernelRun] sliceSize: %llu, count_: %llu, typeSize: %u", tempAlgParams.sliceSize, count_,
         HCCL_SIZE_TABLE[dataType_]);
 
     const std::map<u32, std::vector<ChannelInfo>>& channels = templateResource.channels;

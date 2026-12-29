@@ -167,8 +167,8 @@ HcclResult ReduceAicpuReduceNHR::KernelRun(
     processSize_ = tempAlgParams.sliceSize;
     count_ = tempAlgParams.count;
     HCCL_INFO(
-        "[ReduceAicpuReduceNHR][KernelRun] sliceSize: %u, count_: %u, typeSize: %u", tempAlgParams.sliceSize, count_,
-        dataTypeSize);
+        "[ReduceAicpuReduceNHR][KernelRun] sliceSize: %llu, count_: %llu, typeSize: %llu", tempAlgParams.sliceSize,
+        count_, dataTypeSize);
 
     const std::map<u32, std::vector<ChannelInfo>>& channels = templateResource.channels;
     CHK_PRT_RET(channels.empty(), HCCL_ERROR("[ReduceAicpuReduceNHR] channels is empty."), HCCL_E_INTERNAL);

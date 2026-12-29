@@ -494,7 +494,7 @@ HcclResult InsV2AllToAllConcurrentExecutor<AlgTopoMatch, InsAlgTemplate0, InsAlg
     HCCL_INFO("[InsV2AllToAllConcurrentExecutor][OrchestrateLoop] Start");
     HCCL_INFO("[OrchestrateLoop] ALL_TO_ALL_V_VECTOR_NUM is [%u]", ALL_TO_ALL_V_VECTOR_NUM);
     HCCL_INFO("[OrchestrateLoop] rankSize_ is [%u]", rankSize_);
-    HCCL_INFO("[OrchestrateLoop] param.varMemSize is [%u]", param.varMemSize);
+    HCCL_INFO("[OrchestrateLoop] param.varMemSize is [%llu]", param.varMemSize);
     u64 minVectorNum = ALL_TO_ALL_V_VECTOR_NUM;
     u64 maxVectorNum
         = (param.opType == HcclCMDType::HCCL_CMD_ALLTOALLVC) ? ALL_TO_ALL_VC_VECTOR_NUM : ALL_TO_ALL_V_VECTOR_NUM;

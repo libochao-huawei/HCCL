@@ -197,7 +197,8 @@ ReduceNHR::KernelRun(const OpParam& param, const TemplateDataParams& tempAlgPara
     CHK_RET(getMyAlgRank());
     processSize_ = tempAlgParams.sliceSize;
     count_ = tempAlgParams.count;
-    HCCL_INFO("[KernelRun] sliceSize: %u, count_: %u, typeSize: %u", tempAlgParams.sliceSize, count_, dataTypeSize);
+    HCCL_INFO(
+        "[KernelRun] sliceSize: %llu, count_: %llu, typeSize: %llu", tempAlgParams.sliceSize, count_, dataTypeSize);
 
     // 写模式下首步 tx 切片从 userIn 直接 WriteReduce 到对端工作区,
     // 本地后续不再使用, 可免对应 PreCopy (对称内存 / DMA Read / 输入已在 CCL 缓冲时保持原路径)

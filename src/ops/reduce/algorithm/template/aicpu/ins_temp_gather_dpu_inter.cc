@@ -282,7 +282,8 @@ InsTempGatherDpuInter::PostLocalCopy(const TemplateDataParams& tempAlgParams, co
             DataSlice dstSlice(tempAlgParams.buffInfo.outputPtr, outOffset, sliceSize, sliceCount);
             CHK_RET(LocalCopy(templateResource.threads[0], srcSlice, dstSlice));
             HCCL_INFO(
-                "[InsTempGatherDpuInter][PostLocalCopy]LocalCopy on position %u src offset %u, dst offset %u, size %u",
+                "[InsTempGatherDpuInter][PostLocalCopy]LocalCopy on position %u src offset %llu, dst offset %llu, size "
+                "%llu",
                 algRank, scratchOffset, outOffset, sliceSize);
             HCCL_INFO(
                 "[InsTempGatherDpuInter][PostLocalCopy]LocalCopy src addr %p, dst addr %p",

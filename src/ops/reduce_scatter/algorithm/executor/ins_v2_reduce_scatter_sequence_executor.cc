@@ -191,7 +191,7 @@ HcclResult InsV2ReduceScatterSequenceExecutor<AlgTopoMatch, InsAlgTemplate0, Ins
     resourceRequest.channels[1] = resReqIntra.channels[0];
     HCCL_INFO(
         "slaveThreadNum is [%u], notifyNumOnMainThread is [%u], level 1 channel size [%zu], level 2 channel size [%zu]",
-        resourceRequest.slaveThreadNum, resourceRequest.notifyNumPerThread, resourceRequest.channels[0].size(),
+        resourceRequest.slaveThreadNum, resourceRequest.notifyNumOnMainThread, resourceRequest.channels[0].size(),
         resourceRequest.channels[1].size());
     return HCCL_SUCCESS;
 }

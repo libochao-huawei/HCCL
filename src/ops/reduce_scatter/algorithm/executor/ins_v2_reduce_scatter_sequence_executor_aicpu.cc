@@ -252,7 +252,7 @@ HcclResult InsV2ReduceScatterSequenceExecutorAicpu<AlgTopoMatch, InsAlgTemplate0
         HCCL_INFO(
             "[InsV2ReduceScatterSequenceExecutorAicpu] slaveThreadNum is [%u], notifyNumOnMainThread is [%u], "
             "level 1 channel size [%zu], level 2 channel size [%zu]",
-            resourceRequest.slaveThreadNum, resourceRequest.notifyNumPerThread, resourceRequest.channels[0].size(),
+            resourceRequest.slaveThreadNum, resourceRequest.notifyNumOnMainThread, resourceRequest.channels[0].size(),
             resourceRequest.channels[1].size());
     }
     return HCCL_SUCCESS;
