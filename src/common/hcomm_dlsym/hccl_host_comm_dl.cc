@@ -33,7 +33,10 @@ DEFINE_WEAK_FUNC(HcclResult, HcclCommRegCommStateCallback, const char* regName, 
 DEFINE_WEAK_FUNC(
     HcclResult, HcclCommSymWinGet, HcclComm comm, void* ptr, size_t size, HcclCommSymWindow* winHandle, size_t* offset);
 
-DEFINE_WEAK_FUNC(HcclResult, HcclCommResume, HcclComm comm);
+// HcclCommResume由libhccl.so提供唯一的强转发入口。
+// 保留能力查询，供CCU降级路径在旧HCOMM缺少该接口时跳过恢复、回收后重建。
+static bool g_HcclCommResumeSupported = false;
+extern "C" bool HcommIsSupportHcclCommResume(void) { return g_HcclCommResumeSupported; }
 
 // 初始化
 void HcclCommDlInit(void* libHcommHandle)

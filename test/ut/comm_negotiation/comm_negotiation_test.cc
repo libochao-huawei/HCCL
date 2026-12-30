@@ -17,7 +17,7 @@
  * 5. 兼容与边界（长名截断保后缀 / 大载荷缓冲扩容重建）
  * 6. C 接口弱壳直测（NegotiateCommC：入口参数契约 / ALL_REDUCE_MIN 载荷
  *    尺寸协议 / 未登记 op 拒绝 / 两原语分发透传与 C++ 本体等价）
- * 注：HcclCreateSubCommConfig 弱符号缺失降级用例在独立 target（comm_negotiation_symbol_missing_test）
+ * 注：HcclCreateSubCommConfig底层实现缺失降级用例在独立 target（comm_negotiation_symbol_missing_test）
  */
 #include <gtest/gtest.h>
 #include <cstring>

@@ -20,7 +20,8 @@ extern "C" {
 
 // 动态库管理接口（大驼峰命名）
 void HcommDlInit(void);
-/* HcommDlInit 已持有的 libhcomm 句柄（未加载成功时为 nullptr），供同模块解析可选符号，避免重复 dlopen。 */
+/* HcommDlInit 已持有的 libhcomm 句柄（未加载成功时为 nullptr），读取与初始化串行化；供调用方解析符号，避免重复 dlopen。
+ */
 void* HcommGetLibHandle(void);
 /* 查询HCOMM包版本号：成功返回HCCL_SUCCESS并写入version；查询失败返回错误码，由调用方降级或退出算子 */
 HcclResult GetHcommVersion(int32_t* version);

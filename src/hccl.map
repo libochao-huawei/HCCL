@@ -45,6 +45,35 @@
         HcclCreateOpResCtx;
 
         /*
+         * Originally weak communication APIs forwarded to libhcomm.so via dlsym.
+         * These definitions satisfy non-weak caller references under --as-needed.
+         * HcclBarrier retains its existing dispatcher above.
+         */
+        HcclCommInitAll;
+        HcclCommDestroy;
+        HcclGetCommName;
+        HcclCommInitClusterInfo;
+        HcclCommInitClusterInfoConfig;
+        HcclCreateSubCommConfig;
+        HcclGetRootInfo;
+        HcclCommInitRootInfo;
+        HcclCommInitRootInfoConfig;
+        HcclSetConfig;
+        HcclGetConfig;
+        HcclGetRankSize;
+        HcclGetRankId;
+        HcclGetCommAsyncError;
+        HcclGetErrorString;
+        HcclGetCommConfigCapability;
+        HcclCommSuspend;
+        HcclCommResume;
+        HcclCommSetMemoryRange;
+        HcclCommUnsetMemoryRange;
+        HcclCommActivateCommMemory;
+        HcclCommDeactivateCommMemory;
+        HcclCommWorkingDevNicSet;
+
+        /*
          * C-compatible CCU fallback wrappers declared in
          * ops/op_common/inc/ccu_fallback_c.h.
          *

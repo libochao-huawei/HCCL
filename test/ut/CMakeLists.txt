@@ -52,6 +52,7 @@ add_subdirectory(all_gather_rhd_dpu)
 # 编入生产模板源；DpuSendRecvWrite 与 HCOMM 原语由 barrier_rhd_test_stubs.cc 桩满足。
 add_subdirectory(barrier_rhd_dpu)
 add_subdirectory(common/hostdpu_inline_reduce)
+add_subdirectory(common/hccl_comm_required_dl)
 add_subdirectory(alltoall_hier)
 add_subdirectory(hccl_gen_task_superkernel)
 add_subdirectory(aicpu_task_cache)
