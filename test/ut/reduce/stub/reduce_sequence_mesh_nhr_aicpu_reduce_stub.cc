@@ -432,6 +432,20 @@ HcclResult CalcDataSplitByBandwidthZAxisDetour(
     return HCCL_SUCCESS;
 }
 
+// 带 enableHalfSplit / splitLevel0ByPort 的重载桩（AllGather Z 轴绕行模板按此签名调用）：同样只需链接通过。
+HcclResult CalcDataSplitByBandwidthZAxisDetour(
+    const u64 totalDataCount, const u64 dataTypeSize, const std::vector<ChannelInfo>& channels,
+    std::vector<u64>& elemCountOut, std::vector<u64>& sizeOut, std::vector<u64>& elemOffset,
+    const u32 level0ChannelNumPerRank, const u32 level1ChannelNumPerRank, const u32 serverRankSize,
+    const bool enableHalfSplit, const bool splitLevel0ByPort)
+{
+    (void)enableHalfSplit;
+    (void)splitLevel0ByPort;
+    return CalcDataSplitByBandwidthZAxisDetour(
+        totalDataCount, dataTypeSize, channels, elemCountOut, sizeOut, elemOffset, level0ChannelNumPerRank,
+        level1ChannelNumPerRank, serverRankSize);
+}
+
 // Parallel 系执行器 GetParallelDataSplit 的切分比例桩（template_utils.cc 未编入本目标）：
 // 返回回退比例，使编排按可预期的均衡切分展开；仅签名对齐生产声明，通道/拓扑参数不参与。
 double CalcParallelDataSplitRatio(

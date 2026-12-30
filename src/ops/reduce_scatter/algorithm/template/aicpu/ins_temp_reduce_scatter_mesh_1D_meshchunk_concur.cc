@@ -423,7 +423,7 @@ HcclResult InsTempReduceScatterMesh1DMeshChunkConcur::CalcDataSplitByPortGroup(
 {
     CHK_RET(CalcDataSplitByBandwidthZAxisDetour(
         totalDataCount, dataTypeSize, channels, elemCountOut, sizeOut, elemOffset, level0ChannelNumPerRank_,
-        level1ChannelNumPerRank_, templateRankSize_, /*enableHalfSplit=*/false));
+        level1ChannelNumPerRank_, templateRankSize_, /*enableHalfSplit=*/false, /*splitLevel0ByPort=*/false));
     return KeepMinOneElementPerChannel(
         totalDataCount, dataTypeSize, elemCountOut, sizeOut, elemOffset, "CalcDataSplitByPortGroup");
 }
@@ -438,7 +438,7 @@ HcclResult InsTempReduceScatterMesh1DMeshChunkConcur::CalcDataSplitForChannels(
         = channels.size() > MESH_CHANNELS_NUM ? static_cast<u32>(channels.size()) - MESH_CHANNELS_NUM : 0;
     CHK_RET(CalcDataSplitByBandwidthZAxisDetour(
         totalDataCount, dataTypeSize, channels, elemCountOut, sizeOut, elemOffset, MESH_CHANNELS_NUM, level1Num,
-        templateRankSize_, /*enableHalfSplit=*/false));
+        templateRankSize_, /*enableHalfSplit=*/false, /*splitLevel0ByPort=*/false));
     return KeepMinOneElementPerChannel(
         totalDataCount, dataTypeSize, elemCountOut, sizeOut, elemOffset, "CalcDataSplitForChannels");
 }

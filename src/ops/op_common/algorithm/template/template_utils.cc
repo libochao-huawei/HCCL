@@ -588,14 +588,14 @@ HcclResult CalcDataSplitByBandwidthZAxisDetour(
 {
     return CalcDataSplitByBandwidthZAxisDetour(
         totalDataCount, dataTypeSize, channels, elemCountOut, sizeOut, elemOffset, level0ChannelNumPerRank,
-        level1ChannelNumPerRank, serverRankSize, /*enableHalfSplit=*/true);
+        level1ChannelNumPerRank, serverRankSize, /*enableHalfSplit=*/true, /*splitLevel0ByPort=*/false);
 }
 
 HcclResult CalcDataSplitByBandwidthZAxisDetour(
     const u64 totalDataCount, const u64 dataTypeSize, const std::vector<ChannelInfo>& channels,
     std::vector<u64>& elemCountOut, std::vector<u64>& sizeOut, std::vector<u64>& elemOffset,
     const u32 level0ChannelNumPerRank, const u32 level1ChannelNumPerRank, const u32 serverRankSize,
-    const bool enableHalfSplit)
+    const bool enableHalfSplit, const bool splitLevel0ByPort)
 {
     elemCountOut.clear();
     sizeOut.clear();
@@ -625,7 +625,16 @@ HcclResult CalcDataSplitByBandwidthZAxisDetour(
     constexpr u32 HALF_SPLIT_RANK_SIZE = 8;
     u64 level0DataCount = totalDataCount;
     if (level1ChannelNumPerRank != 0) {
-        if (enableHalfSplit && serverRankSize == HALF_SPLIT_RANK_SIZE) {
+        // 0 号通道本身是多端口链路(如交换式框内组网)时, 按自身端口数参与分配, 不套用直连机型的对半规则。
+        if (splitLevel0ByPort && channels[0].portGroupSize > 1) {
+            const u32 level0Ports = channels[0].portGroupSize;
+            // 权重之和与上方绕行端口的检查口径一致, 不得超过 u32 表示范围。
+            CHK_PRT_RET(
+                level1Bandwidth + level0Ports > std::numeric_limits<u32>::max(),
+                HCCL_ERROR("[CalcDataSplitByBandwidthZAxisDetour] Invalid level0 port weight."), HCCL_E_PARA);
+            const u32 totalWeight = level0Ports + static_cast<u32>(level1Bandwidth);
+            level0DataCount = CalcDetourSplitCount(totalDataCount, dataTypeSize, level0Ports, totalWeight);
+        } else if (enableHalfSplit && serverRankSize == HALF_SPLIT_RANK_SIZE) {
             // Align the L1 byte offset while keeping the split on an element boundary.
             const u64 alignCount = AICPU_ALIGN_SIZE / std::gcd(AICPU_ALIGN_SIZE, dataTypeSize);
             const u64 halfCount = totalDataCount / 2;

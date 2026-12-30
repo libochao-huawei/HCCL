@@ -396,8 +396,8 @@ TEST_F(TopoMatchTwoLevelTest, EffectiveLayersLessThanTwo)
     ASSERT_EQ(matcher_.MatchTopo(&topo, info, profile), HcclResult::HCCL_E_NOT_SUPPORT);
 }
 
-// T13: MeshConcur 底层非 1DMESH（有冗余层触发 FindAnchors，找不到 Mesh 层）→ NOT_SUPPORT
-TEST_F(TopoMatchTwoLevelTest, MeshConcurBottomNot1DMesh)
+// T13: MeshConcur 底层为 CLOS 且无 1DMESH 层（如 960 POD72）→ 回退锚定到 clos 层，SUCCESS
+TEST_F(TopoMatchTwoLevelTest, MeshConcurBottomClosAnchorsToClos)
 {
     auto topo = MakeTopoInfo(
         3, 16,
@@ -408,7 +408,10 @@ TEST_F(TopoMatchTwoLevelTest, MeshConcurBottomNot1DMesh)
         });
     AlgAttrs profile = MakeProfile({AlgoType::MESH_CONCUR, AlgoType::NHR});
     AlgHierarchyInfoForAllLevel info;
-    ASSERT_EQ(matcher_.MatchTopo(&topo, info, profile), HcclResult::HCCL_E_NOT_SUPPORT);
+    ASSERT_EQ(matcher_.MatchTopo(&topo, info, profile), HcclResult::HCCL_SUCCESS);
+    // MeshConcur 层落在最底部的 clos 物理层，并记录其上方的 clos 层作为绕行来源
+    ASSERT_EQ(info.physicalIdxForAlgoLevels[0].size(), 2u);
+    ASSERT_EQ(info.physicalIdxForAlgoLevels[0][0], PhysicalLevelIndex::PHYSICAL_LEVEL_IDX_0);
 }
 
 // T14: MeshConcur mesh 层在最高位（无上层超集）→ NOT_SUPPORT

@@ -335,6 +335,22 @@ static HcclResult AnchorMeshLevels(
                 break;
             }
         }
+        // MeshConcur 在没有直连(1DMESH)物理层时允许落在交换式(clos)物理层: 其模板按链路分层建通道,
+        // 找不到上层绕行链路时会自动退化为普通 Mesh, 不依赖框内是直连还是交换(如 960 POD72 组网)。
+        if (!found && IsMeshConcurAlgo(algoTypes[i])) {
+            for (u32 k = candidateLow; k <= candidateHigh; k++) {
+                if (physicalLevels[effIdx[k]].topoType == COMM_TOPO_CLOS) {
+                    anchors[i] = k;
+                    HCCL_INFO(
+                        "[FindAnchors] mesh: algo level[%u] anchored to phys[%u] (CLOS, MeshConcur).", i, effIdx[k]);
+                    found = true;
+                    hasPrevAnchor = true;
+                    prevAlgo = i;
+                    prevPhys = k;
+                    break;
+                }
+            }
+        }
         if (!found && IsMeshConcurAlgo(algoTypes[i])) {
             HCCL_INFO("[FindAnchors] algo[%u] MeshConcur but no Mesh layer, unsupported topology.", i);
             return HcclResult::HCCL_E_NOT_SUPPORT;

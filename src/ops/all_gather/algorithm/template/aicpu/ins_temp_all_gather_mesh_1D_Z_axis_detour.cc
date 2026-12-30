@@ -185,9 +185,11 @@ HcclResult InsTempAllGatherMesh1D1DZAxisDetour::CalcDataSplitByPortGroup(
     // Thread resources use the maximum channel count; split data by this peer's actual channels.
     const u32 level1ChannelNum
         = channels.size() > level0ChannelNumPerRank_ ? static_cast<u32>(channels.size()) - level0ChannelNumPerRank_ : 0;
+    // 0 号通道为多端口交换链路时(如 960 交换式框内组网)按各通道端口数分配;
+    // 单端口的直连链路不触发该分支, 仍按原有规则切分(框内 8 卡时对半, 其余按框内卡数加权)。
     return CalcDataSplitByBandwidthZAxisDetour(
         totalDataCount, dataTypeSize, channels, elemCountOut, sizeOut, elemOffset, level0ChannelNumPerRank_,
-        level1ChannelNum, templateRankSize_);
+        level1ChannelNum, templateRankSize_, /*enableHalfSplit=*/true, /*splitLevel0ByPort=*/true);
 }
 
 HcclResult

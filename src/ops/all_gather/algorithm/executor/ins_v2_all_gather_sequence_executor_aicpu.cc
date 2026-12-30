@@ -613,13 +613,19 @@ REGISTER_ALG_ATTRS(
 REGISTER_EXECUTOR_BY_TWO_TEMPS(
     HcclCMDType::HCCL_CMD_ALLGATHER, AicpuAllGatherSequenceMeshConcurNHR, InsV2AllGatherSequenceExecutorAicpu,
     TopoMatchTwoLevel, InsTempAllGatherMesh1D1DZAxisDetour, InsTempAllGatherNHR);
+// 两级 AICPU：L0 MeshConcur，L1 NHR。直连机型保持原有口径(恰好两级、总数据量大于 4GB 才参与默认选路);
+// 交换式框内组网(如 960 POD72)上 L1 NHR 可把框内以上的各层合并处理, 层数放宽到不超过三层并去掉数据量条件,
+// 由 cost 模型比价。四层及以上的组网仍被过滤。
+// 层数条件放在硬前提里: 直连机型的三层及以上组网即使显式指定(HCCL_ALGO)也不运行本算法, 行为与放开前一致。
 REGISTER_ALG_ATTRS(
-    AicpuAllGatherSequenceMeshConcurNHR, topo.maxTopoLevelNum = TOPO_LEVEL_NUM_2;
-    topo.minTopoLevelNum = TOPO_LEVEL_NUM_2; topo.supportLevel0Topos = LEVEL0_TOPO_MESH_1D;
-    op.isSupportSymmetricMemory = true;
+    AicpuAllGatherSequenceMeshConcurNHR, topo.maxTopoLevelNum = TOPO_LEVEL_NUM_3;
+    topo.minTopoLevelNum = TOPO_LEVEL_NUM_2; topo.supportLevel0Topos = LEVEL0_TOPO_MESH_1D | LEVEL0_TOPO_CLOS;
+    op.isSupportSymmetricMemory = true; topo.topoPrecondCheck = [](const TopoInfoWithNetLayerDetails* topo) -> bool {
+        return topo->topoLevelNums <= TOPO_LEVEL_NUM_2 || topo->level0Topo == Level0Shape::CLOS;
+    };
     op.opCustomCheck = [](const OpParam& opParam, const TopoInfoWithNetLayerDetails* topo) -> bool {
         u64 totalSize = opParam.DataDes.count * DATATYPE_SIZE_TABLE[opParam.DataDes.dataType] * topo->userRankSize;
-        return totalSize > 4ULL * 1024 * 1024 * 1024;
+        return topo->level0Topo == Level0Shape::CLOS || totalSize > 4ULL * 1024 * 1024 * 1024;
     });
 
 REGISTER_EXECUTOR_BY_TWO_TEMPS(
