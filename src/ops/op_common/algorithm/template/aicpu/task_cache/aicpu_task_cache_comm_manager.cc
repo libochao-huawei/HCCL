@@ -10,6 +10,7 @@
 
 #include "aicpu_task_cache_comm_manager.h"
 #include "log.h"
+#include <algorithm>
 #include "hcomm_primitives_dl.h"
 #include <mutex>
 
@@ -26,6 +27,20 @@ void AicpuTaskCacheCommManager::AddCommTagMap(HcclComm comm, const std::string& 
     HCCL_DEBUG("[%s] comm[%p] tagName[%s]", __func__, comm, tagName.c_str());
     std::unique_lock<std::shared_timed_mutex> lock(mutex_);
     commToTagMap_[comm].push_back(tagName);
+}
+
+void AicpuTaskCacheCommManager::RemoveCommTagMap(HcclComm comm, const std::string& tagName)
+{
+    std::unique_lock<std::shared_timed_mutex> lock(mutex_);
+    auto it = commToTagMap_.find(comm);
+    if (it == commToTagMap_.end()) {
+        return;
+    }
+    auto& tags = it->second;
+    tags.erase(std::remove(tags.begin(), tags.end(), tagName), tags.end());
+    if (tags.empty()) {
+        commToTagMap_.erase(it);
+    }
 }
 
 HcclResult AicpuTaskCacheCommManager::EvictTaskCache(HcclComm comm)

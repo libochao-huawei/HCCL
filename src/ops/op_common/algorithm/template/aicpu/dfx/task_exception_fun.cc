@@ -103,15 +103,27 @@ HcclResult ConvertToHcclDfxOpInfo(OpParam* param, HcclDfxOpInfoCompat* hcclDfxOp
     hcclDfxOpInfo->inputMemSize = param->inputSize;
     hcclDfxOpInfo->outputMemAddr = reinterpret_cast<uint64_t>(param->outputPtr);
     hcclDfxOpInfo->outputMemSize = param->outputSize;
+    hcclDfxOpInfo->opRetryEnable = param->opRetryEnable;
+    sRet = strncpy_s(
+        hcclDfxOpInfo->opRetryDisableCause, sizeof(hcclDfxOpInfo->opRetryDisableCause), param->opRetryDisableCause,
+        sizeof(hcclDfxOpInfo->opRetryDisableCause) - 1);
+    CHK_PRT_RET(
+        sRet != EOK,
+        HCCL_ERROR(
+            "%s call strncpy_s failed, param.opRetryDisableCause %s, return %d.", __func__, param->opRetryDisableCause,
+            sRet),
+        HCCL_E_MEMORY);
     HCCL_INFO(
         "[%s]HcclDfxOpInfo param: algTag[%s], opMode[%u], opType[%u], reduceOp[%u], dataType[%u], dataCount[%llu],"
         "root[%u], engine[%s], cpuTsThread[%u], cpuWaitAicpuNotifyIdx[%u], "
-        "inputMemAddr[0x%llx], inputMemSize[%llu], outputMemAddr[0x%llx], outputMemSize[%llu]",
+        "inputMemAddr[0x%llx], inputMemSize[%llu], outputMemAddr[0x%llx], outputMemSize[%llu], "
+        "opRetryEnable[%d], opRetryDisableCause[%s]",
         __func__, hcclDfxOpInfo->algTag, hcclDfxOpInfo->opMode, hcclDfxOpInfo->opType, hcclDfxOpInfo->reduceOp,
         hcclDfxOpInfo->dataType, hcclDfxOpInfo->dataCount, hcclDfxOpInfo->root,
         GetEnumToString(GetCommEngineStatusStrMap(), hcclDfxOpInfo->engine).c_str(), hcclDfxOpInfo->cpuTsThread,
         hcclDfxOpInfo->cpuWaitAicpuNotifyIdx, hcclDfxOpInfo->inputMemAddr, hcclDfxOpInfo->inputMemSize,
-        hcclDfxOpInfo->outputMemAddr, hcclDfxOpInfo->outputMemSize);
+        hcclDfxOpInfo->outputMemAddr, hcclDfxOpInfo->outputMemSize, hcclDfxOpInfo->opRetryEnable,
+        hcclDfxOpInfo->opRetryDisableCause);
     return HCCL_SUCCESS;
 }
 } // namespace ops_hccl

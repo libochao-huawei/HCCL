@@ -27,6 +27,9 @@ public:
     // 记录通信域与tag的关系
     void AddCommTagMap(HcclComm comm, const std::string& tagName);
 
+    // 底层缓存清理成功后，删除指定通信域中该tag的全部记录
+    void RemoveCommTagMap(HcclComm comm, const std::string& tagName);
+
     // 清除特定通信域的缓存
     HcclResult EvictTaskCache(HcclComm comm);
 

@@ -225,9 +225,11 @@ HcclResult FallbackOp(
 
 HcclResult HcclAicpuKernelEntranceLaunch(
     HcclComm comm, OpParam& param, ThreadHandle cpuTsThread, ThreadHandle exportedCpuTsThread,
-    u32 notifyNumOnMainThread, void* resCtxSequence, std::string& algName, ThreadHandle unfoldThread);
+    u32 notifyNumOnMainThread, void* resCtxSequence, std::string& algName, ThreadHandle unfoldThread,
+    const TopoInfoWithNetLayerDetails& topoInfo, const std::unique_ptr<AlgResourceCtxSerializable>& resCtxHost);
 
 HcclResult AicpuKernelLaunch(HcclComm comm, OpParam& param, ThreadHandle unfoldThread);
+HcclResult AicpuKernelLaunchAndReport(HcclComm comm, OpParam& param, ThreadHandle unfoldThread);
 
 namespace aicpu_cache {
     HcclResult LaunchWarmupVOperator(HcclComm comm, OpParam& param, const std::string& algName);

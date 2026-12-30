@@ -485,6 +485,7 @@ namespace {
         // 构造完全重叠: V 类算子(变长)inplace 显式拦截, 不进 cache
         param_.outputPtr = param_.inputPtr;
         param_.outputSize = param_.inputSize;
+        param_.isInplace = true;
         bool isCacheEnable = true;
         ASSERT_EQ(AicpuTaskCachePolicy::IsAicpuTaskCacheEnable(param_, resCtx_, isCacheEnable), HCCL_SUCCESS);
         EXPECT_FALSE(isCacheEnable);
@@ -521,6 +522,7 @@ namespace {
     TEST_F(AicpuTaskCacheInplacePolicyTest, AdmitsInplaceOverlapForNonVariableOp)
     {
         // 本需求: 完全相同的 inplace 调用(AllGather)放行进 cache
+        param_.isInplace = true;
         bool isCacheEnable = false;
         ASSERT_EQ(AicpuTaskCachePolicy::IsAicpuTaskCacheEnable(param_, resCtx_, isCacheEnable), HCCL_SUCCESS);
         EXPECT_TRUE(isCacheEnable);
@@ -547,6 +549,7 @@ namespace {
     TEST_F(AicpuTaskCacheInplacePolicyTest, RejectsGraphInplaceCalls)
     {
         param_.opMode = OpMode::OFFLOAD;
+        param_.isInplace = true;
         bool enabled = true;
         ASSERT_EQ(AicpuTaskCachePolicy::IsAicpuTaskCacheEnable(param_, resCtx_, enabled), HCCL_SUCCESS);
         EXPECT_FALSE(enabled);
@@ -651,65 +654,25 @@ namespace {
         EXPECT_EQ(sizes_, (std::vector<uint64_t>{32, 64, 128, 192, 32, 64, 128, 192}));
     }
 
-    TEST_F(AicpuTaskCacheRemoteMemTest, PreparationErrorsDisableCacheWithoutMaskingSizeValidation)
+    TEST_F(AicpuTaskCacheRemoteMemTest, UsesParamSizesForNonVariableOpWithoutReadingDataDescriptor)
     {
-        struct InputCase {
-            HcclDataType type;
-            uint64_t count;
-            bool missingCounts;
-        };
-        const std::vector<InputCase> cases = {
-            {HCCL_DATA_TYPE_UINT64, 1, true},
-            {HCCL_DATA_TYPE_RESERVED, 1, false},
-            {static_cast<HcclDataType>(-1), 1, false},
-            {HCCL_DATA_TYPE_UINT64, UINT64_MAX, false},     // count * typeSize overflows.
-            {HCCL_DATA_TYPE_UINT64, UINT64_MAX / 8, false}, // bytes * rankSize overflows.
-        };
-        param_.aicpuCacheEnable = true;
-        param_.deviceType = HcclDevType::DEV_TYPE_950;
-        for (auto& level : resCtx_.channels) {
-            for (auto& channel : level) {
-                channel.protocol = CommProtocol::COMM_PROTOCOL_UB_CTP;
-            }
-        }
-        for (bool symmetric : {false, true}) {
-            if (symmetric) {
-                UseSymmetricMemory();
-            }
-            for (bool capture : {false, true}) {
-                param_.isCapture = capture;
-                for (size_t i = 0; i < cases.size(); ++i) {
-                    SCOPED_TRACE(symmetric);
-                    SCOPED_TRACE(capture);
-                    SCOPED_TRACE(i);
-                    uint64_t count = cases[i].count;
-                    param_.opType = HcclCMDType::HCCL_CMD_ALLTOALL;
-                    param_.all2AllDataDes.sendType = cases[i].type;
-                    param_.all2AllVDataDes.sendCounts = cases[i].missingCounts ? nullptr : &count;
-                    uint64_t inputSize = 0;
-                    uint64_t outputSize = 0;
-                    // The size helper still reports invalid input; only optional cache preparation falls back.
-                    EXPECT_EQ(
-                        AicpuTaskCacheUtils::GetInputOutputInfoForCache(param_, 3, inputSize, outputSize), HCCL_E_PARA);
-                    bool enabled = true;
-                    ASSERT_EQ(AicpuTaskCachePolicy::IsAicpuTaskCacheEnable(param_, resCtx_, enabled), HCCL_SUCCESS);
-                    EXPECT_FALSE(enabled);
-                    addrs_ = {param_.inputPtr};
-                    sizes_ = {param_.inputSize};
-                    Collect(false);
-                    EXPECT_TRUE(addrs_.empty());
-                    EXPECT_TRUE(sizes_.empty());
+        param_.opType = HcclCMDType::HCCL_CMD_ALLTOALL;
+        param_.all2AllDataDes.sendType = HCCL_DATA_TYPE_RESERVED;
+        param_.all2AllVDataDes.sendCounts = nullptr;
+        param_.inputSize = 24;
+        param_.outputSize = 40;
 
-                    // Failure must not poison a later valid invocation.
-                    count = 1;
-                    param_.all2AllDataDes.sendType = HCCL_DATA_TYPE_UINT64;
-                    param_.all2AllVDataDes.sendCounts = &count;
-                    ASSERT_EQ(AicpuTaskCachePolicy::IsAicpuTaskCacheEnable(param_, resCtx_, enabled), HCCL_SUCCESS);
-                    EXPECT_TRUE(enabled);
-                    Collect(true);
-                }
-            }
-        }
+        // 非V算子的本地内存大小直接使用param中的字节数，不再从dataType/count重算。
+        Collect(true);
+        ASSERT_EQ(sizes_.size(), 8U);
+        EXPECT_EQ(sizes_[0], param_.inputSize);
+        EXPECT_EQ(sizes_[1], param_.outputSize);
+        EXPECT_EQ(sizes_[4], param_.inputSize);
+        EXPECT_EQ(sizes_[5], param_.outputSize);
+
+        UseSymmetricMemory();
+        Collect(true);
+        EXPECT_EQ(sizes_, (std::vector<uint64_t>{24, 40, 24, 40, 24, 40, 24, 40}));
     }
 
     TEST_F(AicpuTaskCacheRemoteMemTest, RejectsInvalidRankLayoutAndClearsPreviousArrays)

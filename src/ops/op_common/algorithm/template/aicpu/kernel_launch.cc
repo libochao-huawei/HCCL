@@ -281,8 +281,9 @@ inline HcclResult EnforceLaunchTask(const char* algTag)
     return HCCL_SUCCESS;
 }
 
-inline HcclResult
-OpOrchestrate(OpParam* param, const AlgResourceCtxSerializable* resCtxPtr, ThreadHandle thread, std::string& algName)
+inline HcclResult OpOrchestrate(
+    OpParam* param, const AlgResourceCtxSerializable* resCtxPtr, ThreadHandle thread, std::string& algName,
+    bool isRetrying)
 {
     // RTSQ等待时间: 与算子展开无关, 但resCtx固定该设置不会再变更
     if (HcommIsSupportHcommThreadResAcquireTimeOut()) {
@@ -294,19 +295,21 @@ OpOrchestrate(OpParam* param, const AlgResourceCtxSerializable* resCtxPtr, Threa
         CHK_RET(HcclSetNotifyWaitTimeOut(resCtxPtr->waitTimeout));
     }
 
-    // 主thread等待Host stream的通知
-    u32 maxNotifyNum = resCtxPtr->notifyNumOnMainThread;
-    if (!resCtxPtr->isHcclThreadAcquireWithConfigSupported) {
-        for (u32 i = 0; i < resCtxPtr->notifyNumPerThread.size(); i++) {
-            if (resCtxPtr->notifyNumPerThread[i] > maxNotifyNum) {
-                maxNotifyNum = resCtxPtr->notifyNumPerThread[i];
+    // 主thread等待Host stream的通知 (故障算子重执行需要跳过展开前的notify wait)
+    if (LIKELY(!isRetrying)) {
+        u32 maxNotifyNum = resCtxPtr->notifyNumOnMainThread;
+        if (!resCtxPtr->isHcclThreadAcquireWithConfigSupported) {
+            for (u32 i = 0; i < resCtxPtr->notifyNumPerThread.size(); i++) {
+                if (resCtxPtr->notifyNumPerThread[i] > maxNotifyNum) {
+                    maxNotifyNum = resCtxPtr->notifyNumPerThread[i];
+                }
             }
         }
+        HCCL_DEBUG(
+            "[%s]Notify wait on thread[%llu], maxNotifyNum[%u], timeout[%u] s", __func__, thread, maxNotifyNum,
+            resCtxPtr->waitTimeout);
+        CHK_RET(HcclThreadNotifyWaitOnThreadDefault(thread, maxNotifyNum, resCtxPtr->waitTimeout));
     }
-    HCCL_DEBUG(
-        "[%s]Notify wait on thread[%llu], maxNotifyNum[%u], timeout[%u] s", __func__, thread, maxNotifyNum,
-        resCtxPtr->waitTimeout);
-    CHK_RET(HcclThreadNotifyWaitOnThreadDefault(thread, maxNotifyNum, resCtxPtr->waitTimeout));
 
     // 设置执行超时时间: 用于NotifyWait, 只在算子展开过程中使用
     ExecTimeoutManager::Instance().SetExecTimeout(param->opConfig.execTimeout);
@@ -496,8 +499,7 @@ static u32 RegLegacyScatterOpInfoIfNotV2(OpParam* param)
 }
 
 // V2路径通信域状态检查: 0正常放行, 1失败, 301U通信域挂起(挂起路径已释放引用, 调用方原样透传)
-static u32
-CheckCommStatus(OpParam* param, CommRefGuard& commGuard, HcclOrderLaunchDelayGuard* orderRecordGuard = nullptr)
+static u32 CheckCommStatus(OpParam* param, bool isSupportOpRetry, HcclOrderLaunchDelayGuard* orderRecordGuard = nullptr)
 {
     // 判断通信域状态
     HcclCommStatus commStatus = HCCL_COMM_STATUS_INVALID;
@@ -511,21 +513,54 @@ CheckCommStatus(OpParam* param, CommRefGuard& commGuard, HcclOrderLaunchDelayGua
             if (orderRecordGuard != nullptr) {
                 (void)orderRecordGuard->Commit();
             }
-            if (HcommReleaseComm(param->commName) == HCCL_SUCCESS) {
-                HCCL_WARNING("%s commStatus is suspending, release commName[%s]", __func__, param->commName);
-            } else {
-                HCCL_ERROR(
-                    "%s commStatus is suspending, HcommReleaseComm fail, commName[%s]", __func__, param->commName);
-            }
-            commGuard.MarkReleased();
             return 301U; /* 301U: AICPUSUSPENDING_ERROR */
         }
-        if (commStatus != HCCL_COMM_STATUS_READY) {
-            HCCL_ERROR("%s commStatus is not ready!, commStatus = %d", __func__, static_cast<int>(commStatus));
-            return 1;
+        if (!isSupportOpRetry) { // 不满足重执行约束, 或其他调用 (P2P算子/A3新流程 当前不支持算子重执行)
+            if (commStatus != HCCL_COMM_STATUS_READY) {
+                HCCL_ERROR("%s commStatus is not ready!, commStatus = %d", __func__, static_cast<int>(commStatus));
+                return 1;
+            }
+        } else { // 通过HcclOpUnfold的A5代码分支调用 (即满足A5重执行约束, 支持算子重执行)
+            // 注意: 通信域处于算子重执行状态下, 说明当前aicpu kernel为故障算子重执行, 可以继续展开
+            // Host 入口已校验运行时能力；旧头文件可能未定义 OP_RETRYING 枚举。
+#ifdef HCCL_OP_RETRY_FEATURE
+            const bool isCommStatusValid
+                = commStatus == HCCL_COMM_STATUS_READY || commStatus == HCCL_COMM_STATUS_OP_RETRYING;
+#else
+            const bool isCommStatusValid = commStatus == HCCL_COMM_STATUS_READY;
+#endif
+            if (!isCommStatusValid) {
+                HCCL_ERROR(
+                    "%s commStatus is not ready or retrying!, commStatus = %d", __func__, static_cast<int>(commStatus));
+                return 1;
+            }
         }
     }
     return 0;
+}
+static void ReleaseCommForSuspending(OpParam* param, CommRefGuard& commGuard)
+{
+    // 针对suspending状态的通信域，尝试释放引用并标记为已释放
+    if (HcommReleaseComm(param->commName) == HCCL_SUCCESS) {
+        HCCL_WARNING("%s commStatus is suspending, release commName[%s]", __func__, param->commName);
+    } else {
+        HCCL_ERROR("%s commStatus is suspending, HcommReleaseComm fail, commName[%s]", __func__, param->commName);
+    }
+    commGuard.MarkReleased();
+}
+static u32 CheckCommStatus(
+    OpParam* param, CommRefGuard& commGuard, bool isSupportOpRetry,
+    HcclOrderLaunchDelayGuard* orderRecordGuard = nullptr)
+{
+    // 判断通信域状态
+    u32 ret = CheckCommStatus(param, isSupportOpRetry, orderRecordGuard);
+
+    // 通信域挂起状态，尝试释放引用并标记为已释放
+    if (UNLIKELY(ret == 301U)) { /* 301U: AICPUSUSPENDING_ERROR */
+        ReleaseCommForSuspending(param, commGuard);
+    }
+
+    return ret;
 }
 
 // 缓存优化的resCtx反序列化: 命中直接复用, 未命中(或缓存失效)反序列化并写入缓存
@@ -754,6 +789,25 @@ static u32 ReleaseCommAndLogSuccess(
     return 0;
 }
 
+// 注意: 使用isHcclKernelLaunch控制AICPU重执行影响范围;
+// isSupportOpRetry = false: 不满足AICPU重执行流程, 由hccl直接下发aicpu kernel;
+// isSupportOpRetry = true: 满足AICPU重执行流程, 由hcomm下发内部入口kernel后通过函数回调.
+extern "C" unsigned int HcclOpUnfoldInternal(void* opParam, bool isSupportOpRetry);
+
+// 使用extern "C" 避免C++名称修饰, hcomm端通过dlsym按未修饰名"HcclOpUnfoldKernel"查找.
+// 注意: HcclOpUnfoldKernel命名为kernel, 只是为了匹配HcclKernelFuncInfo中kernelFuncName的命名,
+//     方便hccl_kernel_launch_aipcu.coll.cc根据kernelFuncName调用aclrtBinaryGetFunction拷贝so到device,
+//     实际不会下发aicpu kernel, 均采用function call的形式调用.
+// 注意: HcclOpUnfoldKernel需要添加到map和ini中, 否则dlsym和aclrtBinaryGetFunction找不到该符号.
+extern "C" unsigned int HcclOpUnfoldKernel(void* opParam)
+{
+    if (opParam == nullptr) {
+        HCCL_ERROR("%s opParam is nullptr", __func__);
+        return 1;
+    }
+    return HcclOpUnfoldInternal(opParam, true);
+}
+
 extern "C" unsigned int HcclLaunchAicpuKernel(OpParam* param)
 {
     // 修改当前进程的调度策略和优先级
@@ -785,10 +839,53 @@ extern "C" unsigned int HcclLaunchAicpuKernel(OpParam* param)
     }
     CommRefGuard commGuard(param->commName);
 
-    bool delayOrderRecord = HcclAicpuCpuLimitReached(param);
-    if (!delayOrderRecord) {
-        // AICPU 按序下发
-        CHK_RET(HcclOrderLaunchNotifyRecord(param));
+    // 不满足重执行约束, 走hccl下发aicpu kernel流程, 设置isSupportOpRetry=false
+    unsigned int ret = HcclOpUnfoldInternal(param, false);
+
+    // 通信域挂起状态，尝试释放引用并标记为已释放; 其他错误直接返回错误码 (通信域释放由CommRefGuard析构函数自动触发)
+    if (UNLIKELY(ret == 301U)) { /* 301U: AICPUSUSPENDING_ERROR */
+        ReleaseCommForSuspending(param, commGuard);
+        return ret;
+    } else if (UNLIKELY(ret != 0)) {
+        return ret;
+    }
+
+    return ReleaseCommAndLogSuccess(param, commGuard, __func__, unfoldStart);
+}
+
+extern "C" unsigned int HcclOpUnfoldInternal(void* opParam, bool isSupportOpRetry)
+{
+    // 注意: 如果通过HcclLaunchAicpuKernel由hcomm回调本函数, 因为devType一定是A5, 因此IsOpsV2一定返回true
+    OpParam* param = static_cast<OpParam*>(opParam);
+    HCCL_INFO("%s, commName[%s], tag[%s], algTag[%s]", __func__, param->commName, param->tag, param->algTag);
+
+    // 校验是否是故障算子重执行 (只有A5才有可能为true)
+    // 注意: 只有isSupportOpRetry=true时, 才满足重执行条件需要校验是否为故障算子重执行
+    bool isRetrying = false;
+    HcclCommStatus commStatus = HCCL_COMM_STATUS_INVALID;
+    if (isSupportOpRetry && ops_hccl::IsOpsV2(param->algName, param->deviceType)) { // A5 或者 opv2算法
+        if (HcommIsSupportHcclCommGetStatus()) {
+            auto statusRet = HcclCommGetStatus(param->commName, &commStatus);
+            if (statusRet != HCCL_SUCCESS) {
+                HCCL_ERROR("%s HcclCommGetStatus fail, commName[%s] ret[%d]", __func__, param->commName, statusRet);
+                return 1;
+            }
+
+#ifdef HCCL_OP_RETRY_FEATURE
+            isRetrying = (commStatus == HCCL_COMM_STATUS_OP_RETRYING);
+#endif
+        }
+    }
+
+    // AICPU 按序下发 (故障算子重执行无需重新下发order record)
+    // 注意: 如果isRetrying为true, delayOrderRecord一定为false, HcclOrderLaunchDelayGuard析构时不会重新下发order record
+    bool delayOrderRecord = false;
+    if (LIKELY(!isRetrying)) {
+        delayOrderRecord = HcclAicpuCpuLimitReached(param);
+        if (!delayOrderRecord) {
+            // AICPU 按序下发
+            CHK_RET(HcclOrderLaunchNotifyRecord(param));
+        }
     }
     HcclOrderLaunchDelayGuard orderRecordGuard(param, delayOrderRecord);
 
@@ -798,7 +895,7 @@ extern "C" unsigned int HcclLaunchAicpuKernel(OpParam* param)
     }
 
     if (ops_hccl::IsOpsV2(param->algName, param->deviceType)) {
-        u32 statusRet = CheckCommStatus(param, commGuard, &orderRecordGuard);
+        u32 statusRet = CheckCommStatus(param, isSupportOpRetry, &orderRecordGuard);
         if (statusRet != 0) {
             return statusRet;
         }
@@ -833,6 +930,41 @@ extern "C" unsigned int HcclLaunchAicpuKernel(OpParam* param)
             CHK_RET(AicpuTaskCachePolicy::IsAicpuTaskCacheEnable(*param, *resCtxPtr, enableCache));
         }
 
+        // 如果使能cache, 计算inplace重叠特征(重叠位置 + 重叠宽度), 供 tag 拼接
+        int64_t inplaceDiff = 0;
+        uint64_t inplaceOverlap = 0;
+        if (enableCache) {
+            // 计算 inplace 重叠特征(重叠位置 + 重叠宽度), 供 tag 拼接
+            // 注意: V 类 inplace 已在准入处拦截, V 格式路径不会出现重叠特征非零的情况
+            AicpuTaskCacheUtils::CalcInplaceDiff(
+                *param, param->inputSize, param->outputSize, inplaceDiff, inplaceOverlap);
+        }
+
+        // 注意: 故障算子重执行不走cache (因为缺少notify wait)
+        if (UNLIKELY(isRetrying && enableCache)) { // 如果是故障算子重执行, 且算子使能cache
+            HCCL_INFO(
+                "[HcclLaunchAicpuKernel] isRetrying[%d], commName[%s] -> disable cache", isRetrying, param->commName);
+            enableCache = false;
+            // 重执行前按当前算子参数生成tag，清理对应缓存及comm到tag的映射。
+            if (HcommIsSupportHcommAicpuTsTaskCacheClear()) {
+                std::string cacheTag;
+                CHK_RET(AicpuTaskCacheKey::GetAicpuTaskCacheTag(
+                    *param, param->inputSize, inplaceDiff, inplaceOverlap, cacheTag));
+                HcclResult cacheRet = static_cast<HcclResult>(HcommAicpuTsTaskCacheClear(cacheTag.c_str()));
+                CHK_PRT_RET(
+                    cacheRet != HCCL_SUCCESS,
+                    HCCL_ERROR(
+                        "[OpRetry][AICPU] clear task cache failed, commName[%s], tag[%s], ret[%d]", param->commName,
+                        cacheTag.c_str(), cacheRet),
+                    cacheRet);
+                AicpuTaskCacheCommManager::Instance().RemoveCommTagMap(param->hcclComm, cacheTag);
+                HCCL_RUN_INFO(
+                    "[OpRetry][AICPU] clear task cache success, commName[%s], tag[%s]", param->commName,
+                    cacheTag.c_str());
+            }
+        }
+
+        // 查询远端内存信息, 用于aicpu task cache
         std::vector<void*> remoteAddrs;
         std::vector<uint64_t> remoteSizes;
         if (enableCache && (param->opMode == OpMode::OFFLOAD || param->supportSymmetricMemory)) {
@@ -851,11 +983,13 @@ extern "C" unsigned int HcclLaunchAicpuKernel(OpParam* param)
             "[HcclLaunchAicpuKernel] opUnfoldIdx[%llu] commName[%s] opType[%u] inputPtr[0x%016llx] inputSize[%llu "
             "bytes] "
             "outputPtr[0x%016llx] outputSize[%llu] opMode[%u] algName[%s] isZeroCopy[%d] opExpanMode[%u] "
-            "enableCache[%d]",
+            "isInplace[%d] supportSymmetricMemory[%d] commStatus[%d] isRetrying[%d] enableCache[%d] "
+            "isSupportOpRetry[%d] opRetryEnable[%d] opRetryDisableCause[%s]",
             opUnfoldIdx.fetch_add(1, std::memory_order_relaxed), param->commName, static_cast<uint32_t>(param->opType),
             param->inputPtr, param->inputSize, param->outputPtr, param->outputSize,
             static_cast<uint32_t>(param->opMode), param->algName, param->isZeroCopy,
-            static_cast<uint32_t>(param->commOpExpansionMode), enableCache);
+            static_cast<uint32_t>(param->commOpExpansionMode), param->isInplace, param->supportSymmetricMemory,
+            commStatus, isRetrying, enableCache, isSupportOpRetry, param->opRetryEnable, param->opRetryDisableCause);
 
         if (enableCache) { // 使能aicpu task cache
             // 注意: OpOrchestrate尚未调用, 首个NotifyWait与算子展开相关的task尚未生成, AicpuTsThread中一定无SQE
@@ -864,17 +998,7 @@ extern "C" unsigned int HcclLaunchAicpuKernel(OpParam* param)
             // 准备地址信息 (当前rank的userIn和userOut)
             constexpr uint64_t ADDRS_COUNT = 2;
             void* localAddrs[ADDRS_COUNT] = {param->inputPtr, param->outputPtr};
-            uint64_t inputSize = 0;
-            uint64_t outputSize = 0;
-            CHK_RET(static_cast<HcclResult>(AicpuTaskCacheUtils::GetInputOutputInfoForCache(
-                *param, resCtxPtr->topoInfo.userRankSize, inputSize, outputSize)));
-            uint64_t localSizes[ADDRS_COUNT] = {inputSize, outputSize};
-
-            // 计算 inplace 重叠特征(重叠位置 + 重叠宽度), 供 tag 拼接
-            // 注意: V 类 inplace 已在准入处拦截, V 格式路径不会出现重叠特征非零的情况
-            int64_t inplaceDiff = 0;
-            uint64_t inplaceOverlap = 0;
-            AicpuTaskCacheUtils::CalcInplaceDiff(*param, inputSize, outputSize, inplaceDiff, inplaceOverlap);
+            uint64_t localSizes[ADDRS_COUNT] = {param->inputSize, param->outputSize};
 
             void** addrs = localAddrs;
             uint64_t* sizes = localSizes;
@@ -900,7 +1024,9 @@ extern "C" unsigned int HcclLaunchAicpuKernel(OpParam* param)
 
             std::string cacheTag;
             bool isCacheHit = false;
-            CHK_RET(AicpuTaskCacheKey::GetAicpuTaskCacheTag(*param, inputSize, inplaceDiff, inplaceOverlap, cacheTag));
+            // 组装aicpu task cache tag
+            CHK_RET(AicpuTaskCacheKey::GetAicpuTaskCacheTag(
+                *param, param->inputSize, inplaceDiff, inplaceOverlap, cacheTag));
 
             // 查询aicpu task cache
             if (HcommIsSupportHcommAicpuTsTaskCacheLookup()) {
@@ -926,7 +1052,7 @@ extern "C" unsigned int HcclLaunchAicpuKernel(OpParam* param)
                     stuckHeadEmitted = ops_hccl::AicpuStuckCounterHead(thread, *param);
 
                     // 设置算子展开相关的配置, 下发首个NotifyWait, 构造executor并执行算子展开
-                    cacheRet = OpOrchestrate(param, resCtxPtr, thread, algName);
+                    cacheRet = OpOrchestrate(param, resCtxPtr, thread, algName, isRetrying);
                     // tail 紧跟下发点；head 未真正下发时跳过 tail，避免计数器单向偏移
                     if (stuckHeadEmitted) {
                         stuckTailEmitted = ops_hccl::AicpuStuckCounterTail(thread, *param);
@@ -982,7 +1108,7 @@ extern "C" unsigned int HcclLaunchAicpuKernel(OpParam* param)
             // head：窗口=下发→完成，含等待 host stream 通知/排队时间
             const bool stuckHeadEmitted = ops_hccl::AicpuStuckCounterHead(thread, *param);
             // 设置算子展开相关的配置, 下发首个NotifyWait, 构造executor并执行算子展开
-            HcclResult orchestrateRet = OpOrchestrate(param, resCtxPtr, thread, algName);
+            HcclResult orchestrateRet = OpOrchestrate(param, resCtxPtr, thread, algName, isRetrying);
             // tail 紧跟下发点；head 未真正下发时跳过 tail，避免计数器单向偏移
             if (stuckHeadEmitted) {
                 (void)ops_hccl::AicpuStuckCounterTail(thread, *param);
@@ -1021,9 +1147,11 @@ extern "C" unsigned int HcclLaunchAicpuKernel(OpParam* param)
         }
     }
 
+    // 注意: 如果isRetrying为true, isDelayOrderRecord一定为false, Commit时不会重新下发order record
     CHK_RET(orderRecordGuard.Commit());
 
-    return ReleaseCommAndLogSuccess(param, commGuard, __func__, unfoldStart);
+    HCCL_INFO("%s success, tag[%s], algTag[%s], commName[%s]", __func__, param->tag, param->algTag, param->commName);
+    return 0;
 }
 
 extern "C" unsigned int HcclLaunchP2pAicpuKernel(void* args)
@@ -1066,7 +1194,7 @@ extern "C" unsigned int HcclLaunchP2pAicpuKernel(void* args)
     std::string algName = std::string(param->algName);
     // 根据算法名字获取executor
     if (ops_hccl::IsOpsV2(param->algName, param->deviceType)) {
-        u32 statusRet = CheckCommStatus(param, commGuard, &orderRecordGuard);
+        u32 statusRet = CheckCommStatus(param, commGuard, false, &orderRecordGuard);
         if (statusRet != 0) {
             return statusRet;
         }
@@ -1083,6 +1211,7 @@ extern "C" unsigned int HcclLaunchP2pAicpuKernel(void* args)
         }
 
         // 获取Device测主thread
+
         ThreadHandle thread = resCtxPtr->threads[0];
         if (HcommBatchModeStart(param->algTag) != HCCL_SUCCESS) {
             HCCL_ERROR("failed to set batch mode, tag is %s.", param->algTag);
@@ -1276,7 +1405,7 @@ extern "C" unsigned int HcclLaunchAicpuKernelA3(OpParam* param)
 
     // 根据算法名字获取executor
     if (ops_hccl::IsOpsV2(param->algName, param->deviceType)) {
-        u32 statusRet = CheckCommStatus(param, commGuard);
+        u32 statusRet = CheckCommStatus(param, commGuard, false);
         if (statusRet != 0) {
             return statusRet;
         }

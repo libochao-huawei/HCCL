@@ -409,6 +409,7 @@ bool HcommIsSupportHcclSymWinGetPeerDevicePointer(void) { return false; }
 bool HcommIsSupportHcommEndpointCheckFeature(void) { return false; }
 bool HcommIsSupportHcclThreadAcquireWithConfig(void) { return false; }
 bool HcommIsSupportHcclDedicatedThreadAcquire(void) { return false; }
+bool HcommIsSupportHcclAicpuKernelLaunch(void) { return g_resources.aicpuKernelLaunchSupported; }
 HcclResult GetHcommVersion(int32_t* version)
 {
     if (version != nullptr) {

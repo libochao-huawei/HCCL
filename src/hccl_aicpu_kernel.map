@@ -14,6 +14,7 @@
         HcclLaunchP2pAicpuKernel;
         HcclLaunchAicpuKernelA3;
         HcclLaunchAicpuCacheEvictKernel;
+        HcclOpUnfoldKernel;
     /*
     * C++ package interfaces dynamically resolved by
     * ASCENDCKERNEL cann_dispatch_bridge for AICPU dispatch.

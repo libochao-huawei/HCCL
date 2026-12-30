@@ -129,17 +129,8 @@ HcclResult AicpuTaskCacheUtils::GetRemoteMemInfoForCache(
 
     addrs.resize(arrayCount, nullptr);
     sizes.resize(arrayCount, 0);
-    const HcclResult sizeRet = GetInputOutputInfoForCache(param, rankSize, sizes[0], sizes[1]);
-    if (sizeRet != HCCL_SUCCESS) {
-        // Do not expose partial arrays or turn a cache preparation failure into an operation failure.
-        addrs.clear();
-        sizes.clear();
-        HCCL_WARNING(
-            "[AicpuTaskCacheUtils] cannot collect local memory sizes, fallback to normal unfold, comm[%s] "
-            "opType[%u] ret[%d].",
-            param.commName, static_cast<uint32_t>(param.opType), sizeRet);
-        return HCCL_SUCCESS;
-    }
+    sizes[0] = param.inputSize;
+    sizes[1] = param.outputSize;
     addrs[0] = param.inputPtr;
     addrs[1] = param.outputPtr;
     std::vector<bool> rankSeen(rankSize, false);
@@ -235,57 +226,6 @@ HcclResult AicpuTaskCacheUtils::AppendVOpInfoForCache(
             sizes.push_back(bytes);
         }
     }
-    return HCCL_SUCCESS;
-}
-
-HcclResult AicpuTaskCacheUtils::GetInputOutputInfoForCache(
-    const OpParam& param, const uint32_t rankSize, uint64_t& inputSize, uint64_t& outputSize)
-{
-    const HcclCMDType opType = param.opType;
-
-    // 准备data type和count
-    // NOTE: 非V类算子 (DataRes), V类算子 (VDataDes), All2All类算子 (All2AllDataDes), batch类算子
-    // (BatchSendRecvDataDes/BatchWriteDataDes)
-    if (opType == HcclCMDType::HCCL_CMD_ALLTOALL) { // alltoall算子
-        // 注意: sendType和recvType一定相同
-        HcclDataType sendType = param.all2AllDataDes.sendType;
-
-        // 注意: 对于alltoall算子, inputSize和outputSize一定相同 (但不能直接使用param.input/outputSize,
-        // alltoall算子不会设置这两个字段)
-        CHK_PRT_RET(
-            param.all2AllVDataDes.sendCounts == nullptr,
-            HCCL_ERROR("[%s] all2AllVDataDes.sendCounts is nullptr, opType[%u]", __func__, opType), HCCL_E_PARA);
-        const uint64_t sendCount = *(reinterpret_cast<const uint64_t*>(param.all2AllVDataDes.sendCounts));
-        const uint32_t type = static_cast<uint32_t>(sendType);
-        CHK_PRT_RET(
-            type >= static_cast<uint32_t>(HCCL_DATA_TYPE_RESERVED), HCCL_ERROR("[%s] invalid data type", __func__),
-            HCCL_E_PARA);
-        const uint64_t typeSize = DATATYPE_SIZE_TABLE[type];
-        CHK_PRT_RET(typeSize == 0, HCCL_ERROR("[%s] zero type size", __func__), HCCL_E_PARA);
-        CHK_PRT_RET(sendCount > UINT64_MAX / typeSize, HCCL_ERROR("[%s] send bytes overflow", __func__), HCCL_E_PARA);
-        const uint64_t sendBytes = sendCount * typeSize;
-        CHK_PRT_RET(
-            rankSize == 0 || sendBytes > UINT64_MAX / rankSize, HCCL_ERROR("[%s] input size overflow", __func__),
-            HCCL_E_PARA);
-        inputSize = sendBytes * rankSize;
-
-        // 注意: 不能使用param.All2AllDataDes.recvCount * rankSize * SIZE_TABLE[recvType],
-        // 因为alltoall使用sendCount来表示send/recvCount, 而recvCount本身为0
-        outputSize = inputSize;
-
-        HCCL_DEBUG(
-            "[AicpuTaskCacheUtils][%s] opType[%u] rankSize[%u] sendType[%u] "
-            "inputSize[%llu] outputSize[%llu] sendCount[%llu] dataTypeSize[%u]",
-            __func__, opType, rankSize, sendType, inputSize, outputSize, sendCount, DATATYPE_SIZE_TABLE[sendType]);
-    } else {
-        inputSize = param.inputSize;
-        outputSize = param.outputSize;
-
-        HCCL_DEBUG(
-            "[AicpuTaskCacheUtils][%s] opType[%u] rankSize[%u] inputSize[%llu] outputSize[%llu]", __func__, opType,
-            rankSize, inputSize, outputSize);
-    }
-
     return HCCL_SUCCESS;
 }
 

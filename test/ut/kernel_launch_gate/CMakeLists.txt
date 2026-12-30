@@ -99,6 +99,15 @@ add_executable(kernel_launch_gate_null_test
     ${_gate_closure_src}
 )
 
+# Compile the retry cases in the stubbed device target when the installed SDK declares the retry status.
+set(_status_header "${_cann_arch_dir}/include/hccl/hccl_types.h")
+if(EXISTS "${_status_header}")
+    file(STRINGS "${_status_header}" _retry_status REGEX "^[ 	]*HCCL_COMM_STATUS_OP_RETRYING[ 	]*=")
+    if(_retry_status)
+        target_compile_definitions(kernel_launch_gate_test PRIVATE HCCL_OP_RETRY_FEATURE)
+    endif()
+endif()
+
 foreach(_tgt kernel_launch_gate_test kernel_launch_gate_null_test)
     target_include_directories(${_tgt} PRIVATE ${_gate_include_dirs})
     target_compile_options(${_tgt} PRIVATE -U_FORTIFY_SOURCE)
@@ -126,4 +135,10 @@ foreach(_tgt kernel_launch_gate_test kernel_launch_gate_null_test)
         -lpthread
     )
     run_llt_test(TARGET ${_tgt} TASK_NUM 1)
+endforeach()
+
+foreach(_symbol HcommIsSupportHcclCommGetStatus HcclCommGetStatus
+        HcommIsSupportHcommAicpuTsTaskCacheLookup HcommIsSupportHcommAicpuTsTaskCacheClear HcommAicpuTsTaskCacheClear
+        HcclDfxRegOpInfoByCommId HcommProfilingReportKernelStartTask HcclThreadNotifyWaitOnThreadDefault)
+    target_link_options(kernel_launch_gate_test PRIVATE "-Wl,--wrap=${_symbol}")
 endforeach()

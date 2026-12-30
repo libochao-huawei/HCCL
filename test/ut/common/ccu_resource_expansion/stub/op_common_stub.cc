@@ -10,6 +10,8 @@
 
 #include <gtest/gtest.h>
 
+#include <cstring>
+
 #include "adapter_acl.h"
 #include "alg_env_config.h"
 #include "hccl_aiv_utils.h"
@@ -36,11 +38,30 @@ bool IsAivSymPeerTableFilled(const void*, const AivSymSign&) { return false; }
 
 void RecordAivSymPeerTable(const void*, const AivSymSign&) {}
 
-// GetAlgResWithEngine同时引用非CCU分支；这些依赖仅用于链接，CCU用例不应调用。
-HcclResult haclrtMemcpy(void*, size_t, const void*, size_t, aclrtMemcpyKind)
+// GetAlgResWithEngine同时引用非CCU分支；默认仅允许OpRetry复用ctx用例注入device-to-host拷贝。
+HcclResult haclrtMemcpy(void* dst, size_t destMax, const void* src, size_t count, aclrtMemcpyKind kind)
 {
-    ADD_FAILURE() << "CCU资源申请用例不应调用haclrtMemcpy";
-    return HCCL_E_NOT_SUPPORT;
+    auto& resources = ut_stub::g_resources;
+    if (!resources.memcpyEnabled) {
+        ADD_FAILURE() << "非预期的haclrtMemcpy调用";
+        return HCCL_E_NOT_SUPPORT;
+    }
+    (void)src;
+    ++resources.memcpyCalls;
+    EXPECT_EQ(kind, ACL_MEMCPY_DEVICE_TO_HOST);
+    EXPECT_NE(dst, nullptr);
+    EXPECT_EQ(count, resources.reusedCtx.size());
+    EXPECT_GE(destMax, count);
+    if (resources.memcpyResult != HCCL_SUCCESS) {
+        return resources.memcpyResult;
+    }
+    if (dst == nullptr || count != resources.reusedCtx.size() || destMax < count) {
+        return HCCL_E_PARA;
+    }
+    if (count > 0) {
+        std::memcpy(dst, resources.reusedCtx.data(), count);
+    }
+    return HCCL_SUCCESS;
 }
 
 HcclResult haclrtMemset(void*, size_t, int32_t, size_t)

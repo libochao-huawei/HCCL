@@ -150,7 +150,10 @@ struct HcclDfxOpInfoCompat {
     uint64_t inputMemSize = 0;
     uint64_t outputMemAddr = 0;
     uint64_t outputMemSize = 0;
-    int8_t reserve[96]; // 预留扩展字段
+    // 算子重执行信息
+    uint8_t opRetryEnable = 0; // 0: 不使能, 1: 使能
+    char opRetryDisableCause[HCCL_OP_RETRY_DISABLE_CAUSE_BUF_LEN] = {};
+    int8_t reserve[63]; // 预留扩展字段
 };
 
 #ifdef __cplusplus

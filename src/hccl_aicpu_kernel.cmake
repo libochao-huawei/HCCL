@@ -37,10 +37,10 @@ add_library(hccl_aicpu_kernel SHARED
     ${CMAKE_CURRENT_SOURCE_DIR}/ops/op_common/algorithm/template/template_utils.cc
     ${CMAKE_CURRENT_SOURCE_DIR}/ops/op_common/algorithm/template/aicpu/kernel_launch.cc
     ${CMAKE_CURRENT_SOURCE_DIR}/ops/op_common/algorithm/template/aicpu/dfx/task_exception_fun.cc
-    ${CMAKE_CURRENT_SOURCE_DIR}/ops/op_common/algorithm/template/aicpu/task_cache/aicpu_task_cache_utils.cc
     ${CMAKE_CURRENT_SOURCE_DIR}/ops/op_common/algorithm/template/aicpu/task_cache/aicpu_task_cache_comm_manager.cc
     ${CMAKE_CURRENT_SOURCE_DIR}/ops/op_common/algorithm/template/aicpu/task_cache/aicpu_task_cache_key.cc
     ${CMAKE_CURRENT_SOURCE_DIR}/ops/op_common/algorithm/template/aicpu/task_cache/aicpu_task_cache_policy.cc
+    ${CMAKE_CURRENT_SOURCE_DIR}/ops/op_common/algorithm/template/aicpu/task_cache/aicpu_task_cache_utils.cc
 
     ${CMAKE_CURRENT_SOURCE_DIR}/ops/op_common/algorithm/template/registry/alg_template_register.cc
     ${CMAKE_CURRENT_SOURCE_DIR}/ops/op_common/algorithm/template/wrapper/alg_data_trans_wrapper.cc

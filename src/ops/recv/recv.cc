@@ -216,11 +216,14 @@ HcclResult RecvExec(
     // Group模式下将Recv算子信息按序加入hcomm任务队列缓存，延迟到HcclGroupEnd时批量执行
     if (isGroupEnabled && opMode == OpMode::OPBASE && HcommIsSupportHcclGroupEnqueueOp()) {
         HcclOpDesc opDesc;
-        s32 memRet = memset_s(&opDesc, sizeof(HcclOpDesc), 0, sizeof(HcclOpDesc));
-        CHK_PRT_RET(
-            memRet != EOK, HCCL_ERROR("[RecvExec][%s] memset opDesc failed, ret[%d].", tagTemp.c_str(), memRet),
-            HcclResult::HCCL_E_INTERNAL);
-        opDesc.opDescType = 1; // 1: P2P算子
+        CHK_RET(HcclOpDescInit(&opDesc));
+
+#ifdef HCCL_OP_RETRY_FEATURE
+        opDesc.opDescType = HCCL_OP_DESC_TYPE_P2P;
+#else
+        opDesc.opDescType = static_cast<decltype(opDesc.opDescType)>(1); // 1: P2P，兼容旧HCOMM头文件
+#endif
+
         s32 nameRet = strncpy_s(opDesc.opName, HCCL_OP_DESC_OP_NAME_MAX_LEN, "HcclRecv", sizeof("HcclRecv") - 1);
         CHK_PRT_RET(
             nameRet != EOK, HCCL_ERROR("[RecvExec][%s] fill opName failed, ret[%d].", tagTemp.c_str(), nameRet),

@@ -38,6 +38,8 @@ typedef HcclOpExpansionMode HcclConfigTypeOpExpansionMode;
 #define HCCL_CONFIG_TYPE_UDI 4
 #define HCCL_CONFIG_TYPE_AICPU_ORDER_LAUNCH_ENABLE 5
 #define HCCL_CONFIG_TYPE_AICPU_TASK_CACHE_ENABLE 6
+#define HCCL_CONFIG_TYPE_OP_RETRY_ENABLE_EFFECTIVE \
+    7 // 综合环境变量、commConfig及通信域约束后的最终生效算子重执行使能状态
 
 // HcclOpExpansionMode兼容处理定义：外部头文件枚举名随版本不一致或暂未收录，统一按数值引用，后续新增取值参照此处定义
 // 命名不得与枚举名重名，故加EXT段区分

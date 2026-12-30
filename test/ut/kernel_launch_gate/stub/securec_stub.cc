@@ -60,7 +60,8 @@ extern "C" errno_t strncpy_s(char* dest, size_t destMax, const char* src, size_t
     if (dest == nullptr || src == nullptr || destMax == 0) {
         return EINVAL;
     }
-    if (count >= destMax) {
+    const size_t length = strnlen(src, count);
+    if (length >= destMax) {
         dest[0] = '\0';
         return ERANGE;
     }
@@ -68,7 +69,6 @@ extern "C" errno_t strncpy_s(char* dest, size_t destMax, const char* src, size_t
         dest[0] = '\0';
         return EOK;
     }
-    const size_t length = strnlen(src, count);
     std::memcpy(dest, src, length);
     dest[length] = '\0';
     return EOK;

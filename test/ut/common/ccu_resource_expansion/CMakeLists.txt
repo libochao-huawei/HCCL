@@ -55,6 +55,7 @@ add_cann_third_party(mockcpp)
 add_executable(ccu_resource_expansion_test
     ccu_resource_expansion_test.cc
     host_dpu_thread_flow_test.cc
+    op_retry_compat_test.cc
     hostdpu_nda_channel_test.cc
     hostdpu_graph_mode_mem_reg_test.cc
     check_hostdpu_only_test.cc
@@ -66,6 +67,7 @@ add_executable(ccu_resource_expansion_test
     stub/hostdpu_feature_negotiation_stub.cc
     ${PROJECT_SOURCE_DIR}/src/ops/all_reduce/all_reduce.cc
     ${PROJECT_SOURCE_DIR}/src/ops/op_common/op_common.cc
+    ${PROJECT_SOURCE_DIR}/src/ops/op_common/selector/alg_attrs_registry.cc
     ${PROJECT_SOURCE_DIR}/src/ops/op_common/topo_info/topo_host.cc
     ${PROJECT_SOURCE_DIR}/src/ops/op_common/topo_info/physical_level_normalize.cc
     ${PROJECT_SOURCE_DIR}/src/ops/op_common/aclgraph_zc_gate.cc

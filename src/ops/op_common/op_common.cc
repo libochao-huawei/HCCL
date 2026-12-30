@@ -39,6 +39,7 @@
 #include "executor_base.h"
 #include "coll_alg_v2_exec_registry.h"
 #include "alg_attrs.h"
+#include "alg_attrs_registry.h"
 #include "alg_env_config.h"
 #include "adapter_acl.h"
 #include "topo_host.h"
@@ -189,8 +190,9 @@ Selector(HcclComm comm, OpParam& param, std::unique_ptr<TopoInfoWithNetLayerDeta
     HcclCommStatus commStatus = HCCL_COMM_STATUS_INVALID;
     if (HcommIsSupportHcclCommGetStatus()) {
         CHK_RET(HcclCommGetStatus(param.commName, &commStatus));
+        // 注意: 即使通信域处于算子重执行状态下, host的通信域状态不会改变, 只修改CollCommAicpu的状态
         if (commStatus != HCCL_COMM_STATUS_READY) {
-            HCCL_ERROR("commStatus is not ready!, commStatus = %d", static_cast<int>(commStatus));
+            HCCL_ERROR("commStatus is not ready or retrying!, commStatus = %d", static_cast<int>(commStatus));
             return HCCL_E_SUSPENDING;
         }
     }
@@ -1579,8 +1581,8 @@ HcclResult HcclExecOp(
         // 根据主流的捕获状态决定展开流的状态
         CHK_RET(CaptureSlaveStreams(comm, param.stream, {mainThread, unfoldThread}, param.isCapture));
         CHK_RET(HcclAicpuKernelEntranceLaunch(
-            comm, param, cpuTsThread, exportedCpuTsThread, notifyNumOnMainThread, resCtxSequence, algName,
-            unfoldThread));
+            comm, param, cpuTsThread, exportedCpuTsThread, notifyNumOnMainThread, resCtxSequence, algName, unfoldThread,
+            *topoInfo, resCtxHost));
         // aclgraph图本轮dispatch已完成：主线程信息ctx是host侧一次性簿记（algTag本轮唯一，
         // launch后不再被读取，重放只消费device侧resCtx），dispatch后即时销毁防止反复重录时
         // host侧条目堆积；device侧resCtx必须保留（kernel参数固化的param.resCtx每次重放都消费）
@@ -1726,9 +1728,253 @@ static HcclResult GetUnfoldStream(HcclComm comm, OpParam& param, ThreadHandle un
     return HCCL_SUCCESS;
 }
 
+HcclResult CalcIsInplace(OpParam& param)
+{
+    // 获取input/output size
+    const u64 inputSize = param.inputSize;
+    const u64 outputSize = param.outputSize;
+
+    // 计算并设置isInplace (用于重执行约束校验以及aicpu task cache约束校验)
+    // 参考AicpuTaskCachePolicy::IsInplaceForCache
+    u64 inputStart = 0;
+    u64 inputEnd = 0;
+    u64 outputStart = 0;
+    u64 outputEnd = 0;
+    if (inputSize == 0 && outputSize == 0) {
+        param.isInplace = true;
+    } else if (inputSize == 0 || outputSize == 0) {
+        param.isInplace = false;
+    } else {
+        inputStart = reinterpret_cast<u64>(param.inputPtr);
+        inputEnd = inputStart + inputSize - 1;
+        outputStart = reinterpret_cast<u64>(param.outputPtr);
+        outputEnd = outputStart + outputSize - 1;
+        if (param.opType == HcclCMDType::HCCL_CMD_BROADCAST) {
+            // IsInplaceForCache treats a valid broadcast input/output pair as outplace.
+            CHK_PRT_RET(
+                inputStart != outputStart || inputSize != outputSize,
+                HCCL_ERROR(
+                    "[CalcIsInplace] broadcast input/output is invalid, "
+                    "input[0x%016llx, size[%llu]], output[0x%016llx, size[%llu]]",
+                    inputStart, inputSize, outputStart, outputSize),
+                HCCL_E_PARA);
+            param.isInplace = false;
+        } else {
+            param.isInplace = inputStart <= outputEnd && outputStart <= inputEnd;
+        }
+    }
+
+    HCCL_DEBUG(
+        "[CalcIsInplace] inputStart[0x%016llx] inputEnd[0x%016llx] inputSize[%llu]; "
+        "outputStart[0x%016llx] outputEnd[0x%016llx] outputSize[%llu] isInplace[%d]",
+        inputStart, inputEnd, inputSize, outputStart, outputEnd, outputSize, param.isInplace);
+
+    return HCCL_SUCCESS;
+}
+
+#ifdef HCCL_OP_RETRY_FEATURE
+static void SetOpRetryDisableCause(OpParam& param, const char* causeStr)
+{
+    s32 sRet = strncpy_s(
+        param.opRetryDisableCause, sizeof(param.opRetryDisableCause), causeStr, sizeof(param.opRetryDisableCause) - 1);
+    if (sRet != EOK) {
+        HCCL_ERROR("[%s] strncpy_s opRetryDisableCause failed, cause[%s], ret[%d]", __func__, causeStr, sRet);
+        param.opRetryDisableCause[0] = '\0';
+    }
+}
+#endif
+
+HcclResult CanSupportOpRetry(
+    HcclComm comm, OpParam& param, const TopoInfoWithNetLayerDetails& topoInfo,
+    const std::unique_ptr<AlgResourceCtxSerializable>& resCtxHost)
+{
+#ifdef HCCL_OP_RETRY_FEATURE
+    auto setResult = [&param](uint8_t enable, const char* cause) {
+        param.opRetryEnable = enable;
+        SetOpRetryDisableCause(param, cause);
+    };
+    setResult(0, "NONE"); // 初始化设置
+
+    // 约束1: 运行时 HCOMM 支持重执行配置查询，且通信域已使能重执行。
+    auto& hcommFunction = ops_hccl::DlHcommFunction::GetInstance();
+    if (!hcommFunction.dlHcclConfigGetInfo) {
+        HCCL_INFO("[CanSupportOpRetry] HcclConfigGetInfo not supported, use original launch process.");
+        setResult(0, "CONFIG_GET_INFO_UNSUPPORTED");
+        return HCCL_SUCCESS;
+    }
+    uint32_t opRetryEnable = 0;
+    uint32_t infoLen = sizeof(uint32_t);
+    HcclResult ret = hcommFunction.dlHcclConfigGetInfo(
+        comm, static_cast<HcclConfigType>(HCCL_CONFIG_TYPE_OP_RETRY_ENABLE_EFFECTIVE), infoLen, &opRetryEnable);
+    if (ret != HCCL_SUCCESS) {
+        // 无法获取HCCL_CONFIG_TYPE_OP_RETRY_ENABLE_EFFECTIVE (例如新hccl旧hcomm);
+        // 为保证兼容性, 回退至原始下发流程, 不走重执行
+        HCCL_WARNING("[CanSupportOpRetry] HcclConfigGetInfo failed, ret[%d], use original launch process.", ret);
+        setResult(0, "CONFIG_GET_INFO_FAILED");
+        return HCCL_SUCCESS;
+    }
+    if (!opRetryEnable) {
+        HCCL_INFO(
+            "[CanSupportOpRetry] HcclConfigGetInfo get opRetryEnable[%u], use original launch process.", opRetryEnable);
+        setResult(0, "COMM_RETRY_DISABLED");
+        return HCCL_SUCCESS;
+    }
+
+    // 约束2: 运行时 HCOMM 提供下发接口；下发时由 HCOMM 校验 ABI。
+    if (!HcommIsSupportHcclAicpuKernelLaunch()) {
+        HCCL_INFO("[CanSupportOpRetry] HcclAicpuKernelLaunch not supported, use original launch process.");
+        setResult(0, "KERNEL_LAUNCH_UNSUPPORTED");
+        return HCCL_SUCCESS;
+    }
+
+    // 约束3: 只支持A5, 因为kernel_launch.cc中的IsOpsV2一定返回true。
+    HcclDevType deviceType = HcclDevType::DEV_TYPE_COUNT;
+    ret = HcclGetDeviceType(deviceType);
+    if (ret != HCCL_SUCCESS) {
+        HCCL_WARNING("[CanSupportOpRetry] HcclGetDeviceType failed, ret[%d].", ret);
+        setResult(0, "DEVICE_QUERY_FAILED");
+        return ret;
+    }
+    if (deviceType != HcclDevType::DEV_TYPE_950) {
+        HCCL_INFO("[CanSupportOpRetry] deviceType is not 950, use original launch process");
+        setResult(0, "DEVICE_UNSUPPORTED");
+        return HCCL_SUCCESS;
+    }
+
+    // 约束4: 算子信息。
+    if (param.isInplace) {
+        HCCL_INFO("[CanSupportOpRetry] inplace case, use original launch process");
+        setResult(0, "INPLACE_UNSUPPORTED");
+        return HCCL_SUCCESS;
+    }
+    if (param.isMc2) {
+        HCCL_INFO("[CanSupportOpRetry] Mc2 op, use original launch process");
+        setResult(0, "MC2_UNSUPPORTED");
+        return HCCL_SUCCESS;
+    }
+    // 仅reduce类算子在零拷贝/ACLGraph捕获/对称内存场景可能直接在用户buffer上完成归约，失败后重执行会重复累加；
+    // 非归约类算子通常为覆盖写，不受该输出污染约束。
+    static const std::unordered_set<HcclCMDType> pollutedOutputOpTypes
+        = {HcclCMDType::HCCL_CMD_ALLREDUCE, HcclCMDType::HCCL_CMD_REDUCE, HcclCMDType::HCCL_CMD_REDUCE_SCATTER,
+           HcclCMDType::HCCL_CMD_REDUCE_SCATTER_V};
+    const bool isPollutedOutputOp = pollutedOutputOpTypes.count(param.opType) != 0;
+    if ((param.isZeroCopy || param.isCapture) && isPollutedOutputOp) {
+        HCCL_INFO(
+            "[CanSupportOpRetry] reduce op[%u] with zerocopy[%d] or aclgraph[%d] may pollute output, "
+            "use original launch process",
+            param.opType, static_cast<int>(param.isZeroCopy), static_cast<int>(param.isCapture));
+        setResult(0, param.isZeroCopy ? "ZERO_COPY_UNSUPPORTED" : "ACLGRAPH_UNSUPPORTED");
+        return HCCL_SUCCESS;
+    }
+    if (param.supportSymmetricMemory && isPollutedOutputOp) {
+        HCCL_INFO(
+            "[CanSupportOpRetry] reduce op[%u] with symmetric memory may pollute output, use original launch process",
+            param.opType);
+        setResult(0, "SYMMETRIC_MEMORY_UNSUPPORTED");
+        return HCCL_SUCCESS;
+    }
+    // host DPU算子
+    const AlgAttrs* algAttrs = AlgAttrsRegistry::Instance().Get(std::string(param.algName));
+    const bool isHostDpuAlg = algAttrs != nullptr && algAttrs->topo.isHostDpuOnly;
+    const bool isHostDpuEngine = param.engine == CommEngine::COMM_ENGINE_CPU;
+    if (topoInfo.hostDpuOnly || isHostDpuAlg || isHostDpuEngine) {
+        // 旧SelectDPUAlgo可能选中未声明isHostDpuOnly的DPU算法，因此该属性仅在true时作为拦截依据。
+        HCCL_INFO(
+            "[CanSupportOpRetry] HostDPU op is unsupported, hostDpuTopo[%d], hostDpuAlg[%d], "
+            "hostDpuEngine[%d], algName[%s], use original launch process",
+            static_cast<int>(topoInfo.hostDpuOnly), static_cast<int>(isHostDpuAlg), static_cast<int>(isHostDpuEngine),
+            param.algName);
+        setResult(0, "HOST_DPU_UNSUPPORTED");
+        return HCCL_SUCCESS;
+    }
+    // 算子类型
+    static const std::unordered_set<HcclCMDType> opRetrySupportType = {
+        HcclCMDType::HCCL_CMD_BROADCAST,        HcclCMDType::HCCL_CMD_ALLREDUCE,   HcclCMDType::HCCL_CMD_REDUCE,
+        HcclCMDType::HCCL_CMD_ALLGATHER,        HcclCMDType::HCCL_CMD_ALLGATHER_V, HcclCMDType::HCCL_CMD_REDUCE_SCATTER,
+        HcclCMDType::HCCL_CMD_REDUCE_SCATTER_V, HcclCMDType::HCCL_CMD_ALLTOALLV,   HcclCMDType::HCCL_CMD_ALLTOALLVC,
+        HcclCMDType::HCCL_CMD_ALLTOALL,         HcclCMDType::HCCL_CMD_SCATTER};
+    if (!opRetrySupportType.count(param.opType)) {
+        HCCL_INFO(
+            "[CanSupportOpRetry] unsupport op type[%d], use original launch process", static_cast<int>(param.opType));
+        setResult(0, "OP_TYPE_UNSUPPORTED");
+        return HCCL_SUCCESS;
+    }
+
+    // 最后校验本算子使用的完整通信通道协议
+    // 注意: 资源复用时新建的resCtxHost不含channels, 必须从device上的EngineCtx恢复原始序列化内容
+    AlgResourceCtxSerializable restoredCtx;
+    std::vector<char> ctxSequence;
+    const std::vector<std::vector<ChannelInfo>>* channels = nullptr;
+    if (param.cacheValid) { // 存在资源复用
+        if (param.resCtx == nullptr || param.ctxSize == 0) {
+            HCCL_WARNING(
+                "[CanSupportOpRetry] reused ctx is invalid, resCtx[%p], ctxSize[%llu], "
+                "use original launch process",
+                param.resCtx, param.ctxSize);
+            setResult(0, "CHANNEL_PROTOCOL_UNSUPPORTED");
+            return HCCL_SUCCESS;
+        }
+        ctxSequence.resize(static_cast<size_t>(param.ctxSize));
+        ret = haclrtMemcpy(
+            ctxSequence.data(), ctxSequence.size(), param.resCtx, static_cast<size_t>(param.ctxSize),
+            ACL_MEMCPY_DEVICE_TO_HOST);
+        if (ret != HCCL_SUCCESS) {
+            HCCL_WARNING(
+                "[CanSupportOpRetry] copy reused ctx to host failed, ret[%d], ctxSize[%llu], "
+                "use original launch process",
+                ret, param.ctxSize);
+            setResult(0, "CHANNEL_PROTOCOL_UNSUPPORTED");
+            return HCCL_SUCCESS;
+        }
+        restoredCtx.DeSerialize(ctxSequence);
+        if (!restoredCtx.deserializeValid) { // 恢复失败时无法确认全部channel，保守禁止重执行
+            HCCL_WARNING(
+                "[CanSupportOpRetry] deserialize reused ctx failed, ctxSize[%llu], use original launch process",
+                param.ctxSize);
+            setResult(0, "CHANNEL_PROTOCOL_UNSUPPORTED");
+            return HCCL_SUCCESS;
+        }
+        channels = &restoredCtx.channels;
+    } else {
+        channels = &resCtxHost->channels;
+    }
+    // 校验channel协议
+    for (const auto& levelChannels : *channels) {
+        for (const auto& channel : levelChannels) {
+            if (!channel.isValid) {
+                continue;
+            }
+
+            // 当前A5 AICPU算子重执行只支持基于UB_CTP的超内跨卡通信 (UBC_TP本身就有端到端可靠性, 不需要重执行)
+            // 暂不支持其他通信方式, 例如基于外置网卡的跨超RDMA, 基于UBOE的跨超通信, 基于PCIe的跨卡P2P等
+            if (channel.protocol != CommProtocol::COMM_PROTOCOL_UB_CTP) {
+                HCCL_INFO(
+                    "[CanSupportOpRetry] found channel protocol[%d] not supported for OpRetry, "
+                    "use original launch process",
+                    static_cast<int>(channel.protocol));
+                setResult(0, "CHANNEL_PROTOCOL_UNSUPPORTED");
+                return HCCL_SUCCESS;
+            }
+        }
+    }
+
+    setResult(1, "NONE");
+    HCCL_INFO("[CanSupportOpRetry] success");
+    return HCCL_SUCCESS;
+#else
+    // 编译时使用的 HCOMM 头文件未声明重执行能力，保持 HCCL 原有下发流程。
+    (void)comm;
+    (void)topoInfo;
+    (void)resCtxHost;
+    param.opRetryEnable = 0;
+    return HCCL_SUCCESS;
+#endif
+}
+
 HcclResult HcclAicpuKernelEntranceLaunch(
     HcclComm comm, OpParam& param, ThreadHandle cpuTsThread, ThreadHandle exportedCpuTsThread,
-    u32 notifyNumOnMainThread, void* resCtxSequence, std::string& algName, ThreadHandle unfoldThread)
+    u32 notifyNumOnMainThread, void* resCtxSequence, std::string& algName, ThreadHandle unfoldThread,
+    const TopoInfoWithNetLayerDetails& topoInfo, const std::unique_ptr<AlgResourceCtxSerializable>& resCtxHost)
 {
     HCCL_DEBUG("[HcclAicpuKernelEntranceLaunch]start to run aicpu kernel");
     (void)algName;
@@ -1757,11 +2003,21 @@ HcclResult HcclAicpuKernelEntranceLaunch(
             "[HcclAicpuKernelEntranceLaunch] P2P opType[%d], use HcclAicpuKernelLaunch",
             static_cast<int>(param.opType));
 
+        // P2P不支持算子重执行，设置明确的禁用原因供device异常日志分类。
+        param.opRetryEnable = 0;
+#ifdef HCCL_OP_RETRY_FEATURE
+        SetOpRetryDisableCause(param, "OP_TYPE_UNSUPPORTED");
+#endif
+
         // 构造 HcclOpDesc
         HcclOpDesc opInfo;
+        CHK_RET(HcclOpDescInit(&opInfo));
 
-        CHK_SAFETY_FUNC_RET(memset_s(&opInfo, sizeof(HcclOpDesc), 0, sizeof(HcclOpDesc)));
-        opInfo.opDescType = 1; // 1: P2P
+#ifdef HCCL_OP_RETRY_FEATURE
+        opInfo.opDescType = HCCL_OP_DESC_TYPE_P2P;
+#else
+        opInfo.opDescType = static_cast<decltype(opInfo.opDescType)>(1); // 1: P2P，兼容旧HCOMM头文件
+#endif
 
         std::string opNameStr = (param.opType == HcclCMDType::HCCL_CMD_SEND) ? "HcclSend" : "HcclRecv";
         CHK_SAFETY_FUNC_RET(
@@ -1796,6 +2052,7 @@ HcclResult HcclAicpuKernelEntranceLaunch(
         funcInfo.argSize = argSize;
 
         HcclKernelLaunchCfg kernelLaunchCfg;
+        CHK_RET(HcclKernelLaunchCfgInit(&kernelLaunchCfg));
         AicpuTimeout timeout = DeriveAicpuTimeout(param.opConfig.execTimeout);
         u16 kernelLaunchTimeout
             = IsHcommDefaultTimeoutSupported() ?
@@ -1833,22 +2090,56 @@ HcclResult HcclAicpuKernelEntranceLaunch(
     CHK_RET(orderLaunch.HcclOrderLaunchPrepare(comm, param, unfoldThread));
     CHK_RET(orderLaunch.HcclOrderLaunchToOrderStream(comm, param, unfoldThread));
 
-    // AicpuKernel report
-    uint64_t beginTime = HcommGetProfilingSysCycleTime();
-    CHK_RET(AicpuKernelLaunch(comm, param, unfoldThread));
-    CHK_PTR_NULL(comm);
+    // 计算是否为inplace模式
+    CHK_RET(CalcIsInplace(param));
 
-    std::string kernelName = "HcclLaunchAicpuKernel";
-    char* kernelNameCStr = const_cast<char*>(kernelName.c_str());
-    HcclResult ret = HcclReportAicpuKernel(comm, beginTime, kernelNameCStr);
-    if (ret != HCCL_SUCCESS) {
-        HCCL_ERROR(
-            "[HcclAicpuKernelEntranceLaunch] HcclReportAicpuKernel failed, beginTime %lu, kernelNameCStr %s, ret %d ",
-            beginTime, kernelNameCStr, ret);
-        return ret;
+    // AicpuKernel launch and report
+    CHK_RET(CanSupportOpRetry(comm, param, topoInfo, resCtxHost));
+
+    // 注意: hcomm接管下发前会校验HcclOpDesc/HcclKernelLaunchCfg的ABI头(version + magicWord);
+    //       版本不匹配时hcomm校验并返回HCCL_E_NOT_SUPPORT,回退到hccl自行下发的旧流程
+    if (param.opRetryEnable == 1) { // A5
+        // hcomm接管aicpu kernel下发
+        HcclResult ret = AicpuKernelLaunchAndReport(comm, param, unfoldThread);
+        if (ret == HCCL_E_NOT_SUPPORT) {
+            // HcclOpDesc/HcclKernelLaunchCfg的版本或魔数不匹配, 回退hccl下发的旧流程
+            param.opRetryEnable = 0;
+#ifdef HCCL_OP_RETRY_FEATURE
+            SetOpRetryDisableCause(param, "VERSION_NOT_MATCH");
+#endif
+            HCCL_WARNING(
+                "[HcclAicpuKernelEntranceLaunch] AicpuKernelLaunchAndReport failed, ret[%d], "
+                "kernel launch ABI version or magicWord not match, opRetryDisableCause[%s], "
+                "fall back to original launch process",
+                ret, param.opRetryDisableCause);
+        } else {
+            CHK_RET(ret);
+        }
+    }
+    if (param.opRetryEnable == 0) {
+        // hccl自行下发aicpu kernel
+        uint64_t beginTime = HcommGetProfilingSysCycleTime();
+        CHK_RET(AicpuKernelLaunch(comm, param, unfoldThread));
+        CHK_PTR_NULL(comm);
+
+        // hccl自行report aicpu kernel
+        // 注意: HcclReportAicpuKernel只关系device侧aicpu下发的task, 不关心host侧的task,
+        //     因此可以在HcclOrderLaunchToKernelStream之前调用
+        std::string kernelName = "HcclLaunchAicpuKernel";
+        char* kernelNameCStr = const_cast<char*>(kernelName.c_str());
+        HcclResult ret = HcclReportAicpuKernel(comm, beginTime, kernelNameCStr);
+        if (ret != HCCL_SUCCESS) {
+            HCCL_ERROR(
+                "[HcclAicpuKernelEntranceLaunch] HcclReportAicpuKernel failed, beginTime %lu, kernelNameCStr %s, ret "
+                "%d ",
+                beginTime, kernelNameCStr, ret);
+            return ret;
+        }
     }
 
     // OrderLaunch第二阶段
+    // 注意: OrderLaunch第二阶段需要在HcclReportAicpuKernel之后, 避免被profiling beingTime到endTime包含,
+    //     否则aicpu kernel profiling会误包含host侧的task
     CHK_RET(orderLaunch.HcclOrderLaunchToKernelStream(comm, HOST_ORDER_THREAD_NOTIFY_IDX));
 
     // Host stream等待Device的通知
@@ -1909,6 +2200,84 @@ HcclResult AicpuKernelLaunch(HcclComm comm, OpParam& param, ThreadHandle unfoldT
         HCCL_E_OPEN_FILE_FAILURE);
     return HCCL_SUCCESS;
 }
+
+#ifdef HCCL_OP_RETRY_FEATURE
+HcclResult AicpuKernelLaunchAndReport(HcclComm comm, OpParam& param, ThreadHandle unfoldThread)
+{
+    // opType to opName
+    // 注意: send/recv不会进入此函数; gather暂不支持aicpu
+    static const std::map<HcclCMDType, std::string> hcclOpTypeMap = {
+        {HcclCMDType::HCCL_CMD_BROADCAST, "broadcast"},
+        {HcclCMDType::HCCL_CMD_ALLREDUCE, "allreduce"},
+        {HcclCMDType::HCCL_CMD_REDUCE, "reduce"},
+        {HcclCMDType::HCCL_CMD_ALLGATHER, "allgather"},
+        {HcclCMDType::HCCL_CMD_ALLGATHER_V, "allgatherv"},
+        {HcclCMDType::HCCL_CMD_REDUCE_SCATTER, "reducescatter"},
+        {HcclCMDType::HCCL_CMD_REDUCE_SCATTER_V, "reducescatterv"},
+        {HcclCMDType::HCCL_CMD_ALLTOALL, "alltoall"},
+        {HcclCMDType::HCCL_CMD_ALLTOALLV, "alltoallv"},
+        {HcclCMDType::HCCL_CMD_ALLTOALLVC, "alltoallvc"},
+        {HcclCMDType::HCCL_CMD_SCATTER, "scatter"},
+    };
+    std::map<HcclCMDType, std::string>::const_iterator mapConstIter = hcclOpTypeMap.find(param.opType);
+    CHK_PRT_RET(
+        mapConstIter == hcclOpTypeMap.end(), HCCL_ERROR("[AicpuKernelLaunch] unsupported opType[%d]", param.opType),
+        HCCL_E_NOT_SUPPORT);
+    const std::string& opNameStr = mapConstIter->second;
+
+    // 构造 HcclOpDesc
+    HcclOpDesc opInfo;
+    CHK_RET(HcclOpDescInit(&opInfo));
+    opInfo.opDescType = HCCL_OP_DESC_TYPE_COLL; // 2: collective communication
+    CHK_SAFETY_FUNC_RET(strncpy_s(opInfo.opName, sizeof(opInfo.opName), opNameStr.c_str(), opNameStr.size()));
+    opInfo.coll.cmdType = param.opType;
+    aclrtStream resolvedStream;
+    CHK_RET(GetUnfoldStream(comm, param, unfoldThread, resolvedStream));
+    HCCL_INFO("unfoldThread[%llu]", unfoldThread);
+    opInfo.coll.unfoldStream = resolvedStream;
+    // 构造 HcclKernelFuncInfo
+    HcclKernelFuncInfo funcInfo{};
+    int soRet = sprintf_s(funcInfo.kernelSoName, sizeof(funcInfo.kernelSoName), "libhccl_aicpu_kernel.so");
+    CHK_PRT_RET(soRet <= 0, HCCL_ERROR("[%s] failed to fill kernelSoName", __func__), HCCL_E_INTERNAL);
+    int funcRet = sprintf_s(funcInfo.kernelFuncName, sizeof(funcInfo.kernelFuncName), "HcclOpUnfoldKernel");
+    CHK_PRT_RET(funcRet <= 0, HCCL_ERROR("[%s] failed to fill kernelFuncName", __func__), HCCL_E_INTERNAL);
+    void* args = &param;
+    uint32_t argSize = sizeof(OpParam) + param.varMemSize;
+    funcInfo.args = args;
+    funcInfo.argSize = argSize;
+
+    // 构造 HcclKernelLaunchCfg
+    HcclKernelLaunchCfg kernelLaunchCfg;
+    CHK_RET(HcclKernelLaunchCfgInit(&kernelLaunchCfg));
+    AicpuTimeout timeout = DeriveAicpuTimeout(param.opConfig.execTimeout);
+    u16 kernelLaunchTimeout
+        = IsHcommDefaultTimeoutSupported() ?
+              timeout.kernelLaunchTimeout :
+              ToKernelLaunchTimeout(AddAicpuTimeoutOffset(param.opConfig.execTimeout, KERNEL_TIMEOUT_OFFSET));
+    kernelLaunchCfg.timeOut = kernelLaunchTimeout;
+    kernelLaunchCfg.execTimeOut = param.opConfig.execTimeout;
+
+    // 获取 aicpu main thread handle
+    ThreadHandle aicpuThreadHandle;
+    u32 mainNotifyNum;
+    CHK_RET(GetMainThreadInfo(comm, param, aicpuThreadHandle, mainNotifyNum));
+
+    // 调用HcclAicpuKernelLaunch, 下发hcomm aicpu kernel并回调hccl指定的kernel function, 同时report kernel profiling
+    // 注意: HcommIsSupportHcclAicpuKernelLaunch在CanSupportOpRetry中已校验
+    CHK_RET(HcclAicpuKernelLaunch(comm, &opInfo, &funcInfo, aicpuThreadHandle, param.stream, &kernelLaunchCfg));
+
+    return HCCL_SUCCESS;
+}
+#else
+HcclResult AicpuKernelLaunchAndReport(HcclComm comm, OpParam& param, ThreadHandle unfoldThread)
+{
+    (void)comm;
+    (void)param;
+    (void)unfoldThread;
+    HCCL_ERROR("[AicpuKernelLaunchAndReport] HCOMM headers do not declare op retry support.");
+    return HCCL_E_NOT_SUPPORT;
+}
+#endif
 
 // A5/950 对称内存：把「对端 output/input 对称 VA 数组」写入 aivCommInfo 空闲区（buffIn）。
 // 对端VA = 对端窗口基址（不含算子内偏移，偏移由 kernel 侧用「本次 buffer 地址 - 本 rank 表项」自补）；

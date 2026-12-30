@@ -29,8 +29,6 @@ public:
     static HcclResult GetRemoteMemInfoForCache(
         const OpParam& param, const AlgResourceCtxSerializable& resCtx, std::vector<void*>& addrs,
         std::vector<uint64_t>& sizes, bool& complete);
-    static HcclResult GetInputOutputInfoForCache(
-        const OpParam& param, const uint32_t rankSize, uint64_t& inputSize, uint64_t& outputSize);
     // 计算 input/output 重叠特征, 供 task cache tag 拼接使用
     // diff: 重叠位置 -- output 起点相对 input 起点的字节偏移(有符号; output 在后为正, 在前为负, 相同为 0)
     // overlapBytes: 重叠宽度 -- 两区间的交叠字节数

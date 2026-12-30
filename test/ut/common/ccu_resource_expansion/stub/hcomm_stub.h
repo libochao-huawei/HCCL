@@ -84,7 +84,12 @@ struct MockResources {
     CcuInsHandle oldKernelOwner = ORIGINAL_INS;
     uint32_t assignCalls = 0;
     uint32_t deviceQueries = 0;
+    bool aicpuKernelLaunchSupported = true;
     uint32_t negotiationCalls = 0;
+    bool memcpyEnabled = false;
+    HcclResult memcpyResult = HCCL_SUCCESS;
+    std::vector<char> reusedCtx;
+    uint32_t memcpyCalls = 0;
     uint32_t memRegCount = 0;
     uint32_t channelAcquireCalls = 0;
     uint32_t acquiredMemHandleNum = 0;              // 最近一次建链请求携带的内存句柄数

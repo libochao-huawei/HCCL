@@ -39,7 +39,10 @@ struct HcclDfxOpInfo {
     uint64_t cpuTsThread;
     uint32_t cpuWaitAicpuNotifyIdx;
     uint32_t cpuWaitAicpuNotifyId;
-    int8_t reserve[128];
+    // 算子重执行信息
+    uint8_t opRetryEnable = 0; // 0: 不使能, 1: 使能
+    char opRetryDisableCause[HCCL_OP_RETRY_DISABLE_CAUSE_BUF_LEN] = {};
+    int8_t reserve[95];
 };
 #endif // CANN_VERSION_NUM < CANN_VERSION(9, 1, 0)
 

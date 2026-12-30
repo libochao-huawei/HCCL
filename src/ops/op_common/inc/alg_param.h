@@ -924,6 +924,10 @@ struct OpParam { // 不申请ctx，每个算子单独下发
     bool isCapture = false;                 // 是否为aclgraph
     ThreadHandle exportHostOrderThread = 0; // host侧保序流映射到device
     ThreadHandle deviceOrderThread = 0;     // device侧保序流
+    bool isInplace = false;
+    uint8_t opRetryEnable{0};                                        // 0: 不使能, 1: 使能
+    char opRetryDisableCause[HCCL_OP_RETRY_DISABLE_CAUSE_BUF_LEN]{}; // 不使能原因的可读字符串,
+                                                                     // 随算子下发到device用于维测
     u64 varMemSize{0};
 /*
  * [HCCL-ALGO-Plugin]

@@ -24,6 +24,7 @@
 #include <sys/syscall.h>
 #include <unistd.h>
 #include "dlog_def.h"
+#include "securec.h"
 
 #include "hccl/hccl_types.h"
 #include "hccl/hccl_comm.h"
@@ -39,11 +40,15 @@
 #if CANN_VERSION_NUM < CANN_VERSION(9, 1, 0, 1)
 typedef enum {
     HCCL_COMM_STATUS_READY = 0,
-    HCCL_COMM_STATUS_SUSPENDING = 1,
+    HCCL_COMM_STATUS_SUSPENDING = 1,  // 通信域挂起 (ns快恢)
+    HCCL_COMM_STATUS_OP_RETRYING = 2, // 正在重新执行故障算子
     HCCL_COMM_STATUS_INVALID = 254,
     HCCL_COMM_STATUS_RESERVED = 255
 } HcclCommStatus;
 #endif
+
+/* opRetryDisableCause以可读字符串形式随算子下发到device, 长度需与HCOMM侧HcclDfxOpInfo保持一致 */
+constexpr uint32_t HCCL_OP_RETRY_DISABLE_CAUSE_BUF_LEN = 32;
 
 /* 9.0.0 起 hccl_types.h 已提供 ThreadHandle，仅 < 9.0.0 (8.5.x) 需要桩 */
 #if CANN_VERSION_NUM < CANN_VERSION(9, 0, 0)
@@ -51,7 +56,6 @@ typedef uint64_t ThreadHandle;
 #endif
 
 #if CANN_VERSION_NUM < CANN_VERSION(9, 1, 0)
-
 const uint32_t P2P_MAX_ARG_SIZE = 8192U;
 typedef struct {
     ThreadHandle sendRecvThread;
@@ -70,18 +74,56 @@ typedef struct {
 
 const uint32_t HCCL_OP_DESC_OP_NAME_MAX_LEN = 256;
 
+typedef enum {
+    HCCL_OP_DESC_TYPE_P2P = 1,
+    HCCL_OP_DESC_TYPE_COLL = 2,
+    HCCL_OP_DESC_TYPE_INVALID = UINT32_MAX
+} HcclOpDescType;
+
 typedef struct {
     CommAbiHeader header;
     uint32_t opDescType;
     char opName[HCCL_OP_DESC_OP_NAME_MAX_LEN];
     union {
-        uint8_t raws[76];
-        HcclOpP2pDesc p2p;
+        uint8_t raws[76];  // 联合体中raws的预留字节, 便于后续扩展
+        HcclOpP2pDesc p2p; // 48 bytes
+        struct {
+            HcclCMDType cmdType;
+            void* unfoldStream;
+        } coll; // 16 bytes
     };
 } HcclOpDesc;
 
 const uint32_t HCCL_OPDESC_MAGIC_WORD = 0x0f0f0f0f;
-const uint32_t HCCL_OPDESC_VERSION = 1;
+const uint32_t HCCL_OPDESC_VERSION = 2; // 如果更新HcclOpDesc, 则增加版本号
+
+/**
+ * @brief 初始化HcclOpDesc结构体
+ *
+ * @param[inout] HcclOpDesc 返回的算子描述参数
+ * @param[in] descNum 描述数量
+ * @return HcclResult 执行结果状态码
+ */
+static inline HcclResult HcclOpDescInit(HcclOpDesc* opDesc)
+{
+    if (opDesc != nullptr) {
+        // 先用0xFF填充整个结构体
+        (void)memset_s(opDesc, sizeof(HcclOpDesc), 0xFF, sizeof(HcclOpDesc));
+
+        // 初始化ABI头信息
+        opDesc->header.version = HCCL_OPDESC_VERSION;
+        opDesc->header.magicWord = HCCL_OPDESC_MAGIC_WORD;
+        opDesc->header.size = sizeof(HcclOpDesc);
+        opDesc->header.reserved = 0;
+
+        // opDescType 默认为 HCCL_OP_DESC_TYPE_INVALID, 便于后续判断是否被正确初始化
+        opDesc->opDescType = HCCL_OP_DESC_TYPE_INVALID;
+    } else {
+        return HCCL_E_PTR;
+    }
+    return HCCL_SUCCESS;
+}
+
 const uint32_t HCCL_KERNEL_SO_NAME_MAX_LEN = 256;
 const uint32_t HCCL_KERNEL_FUNC_NAME_MAX_LEN = 256;
 
@@ -93,13 +135,40 @@ typedef struct {
 } HcclKernelFuncInfo;
 
 const uint32_t HCCL_KERNEL_LAUNCH_CFG_MAGIC_WORD = 0x0f0f0f0f;
-const uint32_t HCCL_KERNEL_LAUNCH_CFG_VERSION = 1;
+const uint32_t HCCL_KERNEL_LAUNCH_CFG_VERSION = 2; // 如果更新HcclKernelLaunchCfg, 则增加版本号
 
 typedef struct {
-    CommAbiHeader header;
-    uint64_t timeOut;
-    uint8_t reserved[104];
+    CommAbiHeader header; // 16 bytes
+    // 传给aclrtLaunchKernelWithConfig的kernel下发/调度等待超时，单位为秒
+    uint64_t timeOut; // 8 bytes
+    // 用户配置的算子基础执行超时，单位为秒；用于派生设备侧软件/重执行等待超时，0表示不启用设备侧软件超时
+    uint32_t execTimeOut;  // 4 bytes
+    uint8_t reserved[100]; // padding至128 bytes
 } HcclKernelLaunchCfg;
+
+/**
+ * @brief 初始化HcclKernelLaunchCfg结构体
+ *
+ * @param[inout] HcclKernelLaunchCfg 返回的KernelLaunch配置参数
+ * @return HcclResult 执行结果状态码
+ */
+static inline HcclResult HcclKernelLaunchCfgInit(HcclKernelLaunchCfg* kernelLaunchCfg)
+{
+    if (kernelLaunchCfg != nullptr) {
+        // 先用0xFF填充整个结构体
+        (void)memset_s(kernelLaunchCfg, sizeof(HcclKernelLaunchCfg), 0xFF, sizeof(HcclKernelLaunchCfg));
+
+        // 初始化ABI头信息
+        kernelLaunchCfg->header.version = HCCL_KERNEL_LAUNCH_CFG_VERSION;
+        kernelLaunchCfg->header.magicWord = HCCL_KERNEL_LAUNCH_CFG_MAGIC_WORD;
+        kernelLaunchCfg->header.size = sizeof(HcclKernelLaunchCfg);
+        kernelLaunchCfg->execTimeOut = 0; // 设备侧软件超时未设置默认为0
+        kernelLaunchCfg->header.reserved = 0;
+    } else {
+        return HCCL_E_PTR;
+    }
+    return HCCL_SUCCESS;
+}
 
 typedef enum {
     HCCL_COMM_STATE_PHASE_INVALID = -1,

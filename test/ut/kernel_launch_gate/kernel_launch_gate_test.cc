@@ -206,3 +206,124 @@ TEST_F(KernelLaunchGateTest, guardCommitIsIdempotent)
     }
     EXPECT_EQ(GateStubGetNotifyRecordCnt(), 1u);
 }
+
+#ifdef UT_WITH_CPU_CTRL_STUB
+namespace {
+HcclCommStatus retryTestStatus = HCCL_COMM_STATUS_READY;
+HcclResult cacheClearResult = HCCL_SUCCESS;
+std::vector<std::string> clearedTags;
+uint32_t waitCalls = 0;
+} // namespace
+
+extern "C" bool __wrap_HcommIsSupportHcclCommGetStatus() { return true; }
+extern "C" HcclResult __wrap_HcclCommGetStatus(const char*, HcclCommStatus* status)
+{
+    *status = retryTestStatus;
+    return HCCL_SUCCESS;
+}
+extern "C" bool __wrap_HcommIsSupportHcommAicpuTsTaskCacheLookup() { return true; }
+extern "C" bool __wrap_HcommIsSupportHcommAicpuTsTaskCacheClear() { return true; }
+extern "C" int32_t __wrap_HcommAicpuTsTaskCacheClear(const char* tag)
+{
+    clearedTags.emplace_back(tag);
+    return cacheClearResult;
+}
+extern "C" HcclResult __wrap_HcclDfxRegOpInfoByCommId(char*, void*) { return HCCL_SUCCESS; }
+extern "C" HcclResult __wrap_HcommProfilingReportKernelStartTask(uint64_t, const char*) { return HCCL_SUCCESS; }
+extern "C" HcclResult __wrap_HcclThreadNotifyWaitOnThreadDefault(ThreadHandle, uint32_t, uint32_t)
+{
+    ++waitCalls;
+    return HCCL_E_TIMEOUT;
+}
+
+class KernelRetryTest : public KernelLaunchGateTest {
+protected:
+    void SetUp() override
+    {
+        KernelLaunchGateTest::SetUp();
+        retryTestStatus = HCCL_COMM_STATUS_READY;
+        cacheClearResult = HCCL_SUCCESS;
+        clearedTags.clear();
+        waitCalls = 0;
+        param_.opType = HCCL_CMD_ALLREDUCE;
+        param_.deviceType = HcclDevType::DEV_TYPE_950;
+        param_.opMode = OpMode::OPBASE;
+        param_.DataDes.dataType = HCCL_DATA_TYPE_UINT32;
+        param_.reduceType = HCCL_REDUCE_SUM;
+        param_.inputPtr = &input_;
+        param_.outputPtr = &output_;
+        param_.inputSize = param_.outputSize = sizeof(uint32_t);
+        param_.hcclComm = &param_;
+        param_.cacheValid = true;
+        ASSERT_EQ(strcpy_s(param_.commName, sizeof(param_.commName), "retryUT"), EOK);
+        ASSERT_EQ(strcpy_s(param_.algTag, sizeof(param_.algTag), "retryUT"), EOK);
+        AlgResourceCtxSerializable ctx{};
+        ctx.threads.push_back(1);
+        ctx.commInfoPtr = param_.hcclComm;
+        g_cacheManager.Put(param_.algTag, ctx, param_.commName);
+    }
+
+    void TearDown() override
+    {
+        cacheClearResult = HCCL_SUCCESS;
+        (void)AicpuTaskCacheCommManager::Instance().EvictTaskCache(param_.hcclComm);
+        g_cacheManager.ReleaseComm(param_.commName);
+    }
+
+    uint32_t input_ = 0;
+    uint32_t output_ = 0;
+    OpParam param_ = MakeParam(VALID_HOST_ORDER_THREAD, VALID_DEVICE_ORDER_THREAD);
+};
+
+TEST_F(KernelRetryTest, ReadyCallbackRecordsOrderAndWaitsBeforeOrchestration)
+{
+    param_.aicpuCacheEnable = false;
+    EXPECT_EQ(HcclOpUnfoldKernel(&param_), static_cast<unsigned>(HCCL_E_TIMEOUT));
+    EXPECT_EQ(GateStubGetNotifyRecordCnt(), 1U);
+    EXPECT_EQ(waitCalls, 1U);
+    EXPECT_TRUE(clearedTags.empty());
+}
+
+#ifdef HCCL_OP_RETRY_FEATURE
+TEST_F(KernelRetryTest, RetryingStatusRequiresRetryCapableEntry)
+{
+    retryTestStatus = HCCL_COMM_STATUS_OP_RETRYING;
+    EXPECT_EQ(CheckCommStatus(&param_, false), 1U);
+    EXPECT_EQ(CheckCommStatus(&param_, true), 0U);
+}
+
+TEST_F(KernelRetryTest, CallbackSkipsNotificationsAndRemovesOnlyClearedTag)
+{
+    retryTestStatus = HCCL_COMM_STATUS_OP_RETRYING;
+    param_.aicpuCacheEnable = true;
+    std::string tag;
+    ASSERT_EQ(AicpuTaskCacheKey::GetAicpuTaskCacheTag(param_, param_.inputSize, 0, 0, tag), HCCL_SUCCESS);
+    auto& manager = AicpuTaskCacheCommManager::Instance();
+    manager.AddCommTagMap(param_.hcclComm, tag);
+    manager.AddCommTagMap(param_.hcclComm, "unrelated");
+    // No executor is registered in this fixture. Reaching its lookup exercises the retry path through orchestration.
+    EXPECT_EQ(HcclOpUnfoldKernel(&param_), static_cast<unsigned>(HCCL_E_INTERNAL));
+    EXPECT_EQ(waitCalls, 0U);
+    EXPECT_EQ(GateStubGetNotifyRecordCnt(), 0U);
+    EXPECT_EQ(clearedTags, std::vector<std::string>{tag});
+    ASSERT_EQ(manager.EvictTaskCache(param_.hcclComm), HCCL_SUCCESS);
+    EXPECT_EQ(clearedTags, (std::vector<std::string>{tag, "unrelated"}));
+}
+
+TEST_F(KernelRetryTest, CacheClearFailurePropagatesAndPreservesTagForEviction)
+{
+    retryTestStatus = HCCL_COMM_STATUS_OP_RETRYING;
+    param_.aicpuCacheEnable = true;
+    std::string tag;
+    ASSERT_EQ(AicpuTaskCacheKey::GetAicpuTaskCacheTag(param_, param_.inputSize, 0, 0, tag), HCCL_SUCCESS);
+    auto& manager = AicpuTaskCacheCommManager::Instance();
+    manager.AddCommTagMap(param_.hcclComm, tag);
+    cacheClearResult = HCCL_E_RUNTIME;
+    EXPECT_EQ(HcclOpUnfoldKernel(&param_), static_cast<unsigned>(HCCL_E_RUNTIME));
+    EXPECT_EQ(clearedTags, std::vector<std::string>{tag});
+    cacheClearResult = HCCL_SUCCESS;
+    ASSERT_EQ(manager.EvictTaskCache(param_.hcclComm), HCCL_SUCCESS);
+    EXPECT_EQ(clearedTags, (std::vector<std::string>{tag, tag}));
+}
+#endif
+#endif

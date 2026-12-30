@@ -76,17 +76,8 @@ HcclResult AicpuTaskCachePolicy::IsAicpuTaskCacheEnable(
     }
 
     // inplace 场景放行(task cache 支持 inplace 准入): 重叠特征(位置+宽度)由 tag 区分(见 GetAicpuTaskCacheTag)
-    bool isInplace = false;
-    bool isEmptyInOut = false;
-    const HcclResult inplaceRet = IsInplaceForCache(param, resCtx.topoInfo.userRankSize, isInplace, isEmptyInOut);
-    if (inplaceRet != HCCL_SUCCESS) {
-        // Cache admission is optional. Leave validation of the actual operation to normal unfolding.
-        HCCL_WARNING(
-            "[AicpuTaskCachePolicy] cannot determine input/output layout, disable cache and fallback to normal "
-            "unfold, comm[%s] opType[%u] ret[%d].",
-            param.commName, static_cast<uint32_t>(param.opType), inplaceRet);
-        return HCCL_SUCCESS;
-    }
+    bool isInplace = param.isInplace; // 注意: op_common.cc中CalcIsInplace已经计算, 这里不再重复计算
+    bool isEmptyInOut = param.inputSize == 0 && param.outputSize == 0;
     // A3 场景: tinySendRecvMem 顶替建链, cache 无法区分地址类型, 维持屏蔽
     if (isEmptyInOut) {
         HCCL_INFO("[AicpuTaskCachePolicy][IsAicpuTaskCacheEnable] empty input/output case is not supported for "
@@ -116,81 +107,6 @@ HcclResult AicpuTaskCachePolicy::IsAicpuTaskCacheEnable(
 
     // 所有使能判断都通过是返回true
     isCacheEnable = true;
-    return HCCL_SUCCESS;
-}
-
-HcclResult AicpuTaskCachePolicy::IsInplaceForCache(
-    const OpParam& param, const uint32_t rankSize, bool& isInplace, bool& isEmptyInOut)
-{
-    isInplace = false;
-    isEmptyInOut = false;
-
-    // 准备input/output size
-    uint64_t inputSize = 0;
-    uint64_t outputSize = 0;
-
-    CHK_RET(AicpuTaskCacheUtils::GetInputOutputInfoForCache(param, rankSize, inputSize, outputSize));
-
-    // 注意: A3下alltoall/alltoallv/alltoallvc可能存在inputSize/outputSize为0的情况, 导致不分配user input/output
-    //     但会使用tinySendRecvMem_更新algResource.paramInput/OutputMem用于建链, 导致cache无法区分给定地址字段的地址类型
-    //     参考aicpu_communicator.cc中的SetAlltoAllInputAndOutPutMem
-    // 注意: 这里继承A3, 不支持同时为0的场景
-    if (inputSize == 0 && outputSize == 0) {
-        isInplace = true;
-        isEmptyInOut = true; // A3 场景: 标记由调用方维持屏蔽
-        HCCL_INFO(
-            "[AicpuTaskCachePolicy][IsInplace] inputSize[%llu] is overlapping with outputSize[%llu] -> isInplace[%d]",
-            inputSize, outputSize, isInplace);
-        return HCCL_SUCCESS;
-    }
-
-    // 注意: 如果inputSize和outputSize只有一个为0, 则一定是outplace场景
-    if (inputSize == 0 || outputSize == 0) {
-        isInplace = false;
-        HCCL_INFO(
-            "[AicpuTaskCachePolicy][IsInplace] inputSize[%llu] is not overlapping with outputSize[%llu] -> "
-            "isInplace[%d]",
-            inputSize, outputSize, isInplace);
-        return HCCL_SUCCESS;
-    }
-
-    const uint64_t inputStart = reinterpret_cast<uint64_t>(param.inputPtr);
-    const uint64_t inputEnd = inputStart + inputSize - 1;
-    const uint64_t outputStart = reinterpret_cast<uint64_t>(param.outputPtr);
-    const uint64_t outputEnd = outputStart + outputSize - 1;
-
-    // Broadcast按接口语义共用同一块input/output buffer，布局固定，豁免通用inplace准入限制。
-    // 此处isInplace=false仅表示准入豁免，并非内存无重叠；CalcInplaceDiff仍为tag记录真实布局
-    // (diff=0, overlapBytes=inputSize)。不能直接按overlapBytes>0判定，否则会拦截图模式Broadcast。
-    if (param.opType == HcclCMDType::HCCL_CMD_BROADCAST) {
-        CHK_PRT_RET(
-            !(inputStart == outputStart && inputSize == outputSize),
-            HCCL_ERROR(
-                "[AicpuTaskCachePolicy][IsInplace] broadcast should input==output[0x%016llx, 0x%016llx] "
-                "inputSize==outputSize[%llu,%llu]",
-                inputStart, outputStart, inputSize, outputSize),
-            HCCL_E_PARA);
-        isInplace = false;
-        HCCL_INFO(
-            "[AicpuTaskCachePolicy][IsInplace] input==output[0x%016llx, 0x%016llx] for opType[%d] -> isInplace[%d]",
-            inputStart, outputStart, param.opType, isInplace);
-        return HCCL_SUCCESS;
-    }
-
-    if (inputStart <= outputEnd && outputStart <= inputEnd) {
-        isInplace = true;
-        HCCL_INFO(
-            "[AicpuTaskCachePolicy][IsInplace] input[0x%016llx, 0x%016llx] is overlapping with output[0x%016llx, "
-            "0x%016llx] -> isInplace[%d]",
-            inputStart, inputEnd, outputStart, outputEnd, isInplace);
-    } else {
-        isInplace = false;
-        HCCL_INFO(
-            "[AicpuTaskCachePolicy][IsInplace] input[0x%016llx, 0x%016llx] is not overlapping with "
-            "output[0x%016llx, 0x%016llx] -> isInplace[%d]",
-            inputStart, inputEnd, outputStart, outputEnd, isInplace);
-    }
-
     return HCCL_SUCCESS;
 }
 
