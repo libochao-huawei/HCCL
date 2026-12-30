@@ -741,10 +741,14 @@ HcclResult ReduceSequenceExecutorAicpu3Level<
     }
     tempResource.channels = remoteRankToChannelInfo_[channelLevelIdx];
     tempResource.threads.assign(resCtx.threads.begin(), resCtx.threads.begin() + 1 + req.slaveThreadNum);
-    // host-DPU 模板（RHD DPU inter）经共享内存下发 DPURunInfo/等待回执，shmem 双字段须显式
-    // 透传（AICPU 侧无 dlsym 查版本能力，漏传退化为 Fence；对齐 AllReduce DPU 三级 executor）
+    // host-DPU RHD 模板按 isDpuThreadEnabled 分流：新路径用 DPU 线程四字段握手驱动搬运，
+    // 老路径经共享内存收发 DPURunInfo，两类字段均须透传
     tempResource.npu2DpuShmemPtr = resCtx.npu2DpuShmemPtr;
     tempResource.dpu2NpuShmemPtr = resCtx.dpu2NpuShmemPtr;
+    tempResource.isDpuThreadEnabled = resCtx.isDpuThreadEnabled;
+    tempResource.dpuThread = resCtx.dpuThread;
+    tempResource.dpuThreadNotifyIdxOnMain = resCtx.notifyNumOnMainThread + 1;
+    tempResource.isHcommChannelDrainSupported = resCtx.isHcommChannelDrainSupported;
     return HCCL_SUCCESS;
 }
 
@@ -1086,7 +1090,7 @@ REGISTER_ALG_ATTRS(
 // RHD 三级（Dpu 引擎）：L0 绕路 + L1 框间 AICPU RHD 相位模板 + L2 跨超节点 host DPU RHD inter
 // 模板，模板链形态对齐 DpuAllReduceSequenceMeshConcurNHRMesh（RS 下沉链 L0/L1/L2 + Gather
 // 回升链 L2/L1/L0）；RS_L2/GA_L2 为 allRank* 变长契约（GenTempAlgParamsRSL2/AGL2 需补填），
-// DPU 模板经共享内存下发 DPURunInfo（GenTempResource 需透传 shmem 双字段）。
+// DPU 模板按 isDpuThreadEnabled 走 DPU 线程或共享内存路径（GenTempResource 透传两类字段）。
 REGISTER_EXEC_V2_MULTI(
     HcclCMDType::HCCL_CMD_REDUCE, DpuReduceSequenceMeshConcurRHDRHD, ReduceSequenceExecutorAicpu3Level,
     TopoMatchThreeLevel, InsTempReduceScatterMesh1DZAxisDetour, InsTempReduceScatterRHD,

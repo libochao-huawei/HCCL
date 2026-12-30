@@ -12,6 +12,7 @@
 #define INS_TEMP_BARRIER_RHD_DPU_H
 
 #include "alg_v2_template_base.h"
+#include "barrier_rhd_utils.h"
 
 namespace ops_hccl {
 class InsTempBarrierRhdDpu : public InsAlgTemplateBase {
@@ -35,6 +36,11 @@ public:
 private:
     HcclResult
     SendPlanRequest(const OpParam& param, const TemplateDataParams& tempAlgParams, const TemplateResource& resource);
+    // 步骤循环：每个对端一次空载荷收发握手。
+    // DPU 线程新路径由 KernelRun 以 thread=dpuThread 调用；共享内存老路径由 DPUKernelRun 以默认参数调用
+    HcclResult RunRhdSteps(
+        const std::vector<BarrierRhdStep>& steps, const std::map<u32, std::vector<ChannelInfo>>& channels,
+        ThreadHandle thread = 0, bool isDrainSupported = false) const;
 };
 } // namespace ops_hccl
 

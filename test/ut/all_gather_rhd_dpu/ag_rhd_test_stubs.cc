@@ -12,11 +12,17 @@
 
 #include "alg_data_trans_wrapper.h"
 #include "channel.h"
+#include "dpu_alg_nhr_opt_wrapper.h"
 
 namespace {
 
 std::vector<ag_rhd_ut::CopyCall> g_copyCalls;
 ag_rhd_ut::BatchModeStats g_batchModeStats;
+std::vector<ag_rhd_ut::NotifyRecordCall> g_notifyRecordCalls;
+std::vector<ag_rhd_ut::NotifyWaitCall> g_notifyWaitCalls;
+std::vector<ag_rhd_ut::DpuTransferCall> g_dpuTransferCalls;
+std::vector<ag_rhd_ut::DpuThreadEvent> g_dpuThreadEvents;
+bool g_shmemForbidden = false;
 
 s32 g_batchModeStartResult = 0;
 s32 g_batchModeEndResult = 0;
@@ -33,6 +39,18 @@ namespace ag_rhd_ut {
 std::vector<CopyCall>& CopyCalls() { return g_copyCalls; }
 
 BatchModeStats& BatchModeCounts() { return g_batchModeStats; }
+
+std::vector<NotifyRecordCall>& NotifyRecordCalls() { return g_notifyRecordCalls; }
+
+std::vector<NotifyWaitCall>& NotifyWaitCalls() { return g_notifyWaitCalls; }
+
+std::vector<DpuTransferCall>& DpuTransferCalls() { return g_dpuTransferCalls; }
+
+std::vector<DpuThreadEvent>& DpuThreadEvents() { return g_dpuThreadEvents; }
+
+void ArmShmemForbidden() { g_shmemForbidden = true; }
+
+void DisarmShmemForbidden() { g_shmemForbidden = false; }
 
 void SetBatchModeStartResult(s32 result) { g_batchModeStartResult = result; }
 
@@ -52,6 +70,11 @@ void ResetStubState()
 {
     g_copyCalls.clear();
     g_batchModeStats = BatchModeStats{};
+    g_notifyRecordCalls.clear();
+    g_notifyWaitCalls.clear();
+    g_dpuTransferCalls.clear();
+    g_dpuThreadEvents.clear();
+    g_shmemForbidden = false;
     g_batchModeStartResult = 0;
     g_batchModeEndResult = 0;
     g_threadSyncResult = 0;
@@ -78,6 +101,29 @@ HcclResult LocalCopy(const ThreadHandle& thread, const DataSlice& srcSlice, cons
     call.dstOffset = dstSlice.offset_;
     call.dstSize = dstSlice.size_;
     ag_rhd_ut::CopyCalls().push_back(call);
+    ag_rhd_ut::DpuThreadEvents().push_back(ag_rhd_ut::DpuThreadEvent::kLocalCopy);
+    return HCCL_SUCCESS;
+}
+
+// DpuBatchTransfer 桩：记录 thread / isDrainSupported 与四张切片表的 (size_, count_)，恒返回成功
+HcclResult DpuBatchTransfer(std::vector<DpuTransferCtx>& pairs, ThreadHandle thread, bool isDrainSupported)
+{
+    auto recordSlices = [](const std::vector<DataSlice>& slices, std::vector<ag_rhd_ut::TransferSlice>& out) {
+        for (const DataSlice& slice : slices) {
+            out.push_back(ag_rhd_ut::TransferSlice{slice.size_, slice.count_});
+        }
+    };
+    for (const DpuTransferCtx& ctx : pairs) {
+        ag_rhd_ut::DpuTransferCall call;
+        call.thread = thread;
+        call.isDrainSupported = isDrainSupported;
+        recordSlices(ctx.txSrcSlices, call.txSrcSlices);
+        recordSlices(ctx.txDstSlices, call.txDstSlices);
+        recordSlices(ctx.rxSrcSlices, call.rxSrcSlices);
+        recordSlices(ctx.rxDstSlices, call.rxDstSlices);
+        ag_rhd_ut::DpuTransferCalls().push_back(call);
+    }
+    ag_rhd_ut::DpuThreadEvents().push_back(ag_rhd_ut::DpuThreadEvent::kDpuTransfer);
     return HCCL_SUCCESS;
 }
 
@@ -147,6 +193,7 @@ HcclResult SendRecvBatchWrite(const SendRecvInfo& sendRecvInfo, const ThreadHand
 
 // 与 hcomm_primitives.h（extern "C"）/hcomm_primitives_dl.h（extern "C" 弱声明）保持同签名；
 // UT 强符号定义覆盖弱声明。Start/End 计数供守卫断言，其余按 g_*Result 透传注入值。
+// ArmShmemForbidden 置位期间，HcommBatchModeEnd / HcommThreadSynchronize / HcommSendRequest 被调用即 ADD_FAILURE。
 extern "C" {
 
 int32_t HcommBatchModeStart(const char* batchTag)
@@ -159,6 +206,10 @@ int32_t HcommBatchModeStart(const char* batchTag)
 int32_t HcommBatchModeEnd(const char* batchTag)
 {
     (void)batchTag;
+    if (g_shmemForbidden) {
+        ADD_FAILURE() << "HcommBatchModeEnd must not be called on the DPU thread path "
+                         "(eager switch belongs to the shared-memory path)";
+    }
     ag_rhd_ut::BatchModeCounts().endCount++;
     return g_batchModeEndResult;
 }
@@ -166,7 +217,34 @@ int32_t HcommBatchModeEnd(const char* batchTag)
 int32_t HcommThreadSynchronize(ThreadHandle thread)
 {
     (void)thread;
+    if (g_shmemForbidden) {
+        ADD_FAILURE() << "HcommThreadSynchronize must not be called on the DPU thread path";
+    }
     return g_threadSyncResult;
+}
+
+// 记录 (thread, dstThread, notifyIdx)，供 DPU 线程新路径断言握手顺序与句柄透传。
+int32_t HcommThreadNotifyRecordOnThread(ThreadHandle thread, ThreadHandle dstThread, uint32_t dstNotifyIdx)
+{
+    ag_rhd_ut::NotifyRecordCall call;
+    call.thread = thread;
+    call.dstThread = dstThread;
+    call.notifyIdx = dstNotifyIdx;
+    ag_rhd_ut::NotifyRecordCalls().push_back(call);
+    ag_rhd_ut::DpuThreadEvents().push_back(ag_rhd_ut::DpuThreadEvent::kNotifyRecord);
+    return 0;
+}
+
+// 记录 (thread, notifyIdx, timeOut)，供 DPU 线程新路径断言握手顺序与超时来源。
+int32_t HcommThreadNotifyWaitOnThread(ThreadHandle thread, uint32_t notifyIdx, uint32_t timeOut)
+{
+    ag_rhd_ut::NotifyWaitCall call;
+    call.thread = thread;
+    call.notifyIdx = notifyIdx;
+    call.timeOut = timeOut;
+    ag_rhd_ut::NotifyWaitCalls().push_back(call);
+    ag_rhd_ut::DpuThreadEvents().push_back(ag_rhd_ut::DpuThreadEvent::kNotifyWait);
+    return 0;
 }
 
 int32_t HcommSendRequest(uint64_t handle, const char* msgTag, const void* src, size_t sizeByte, uint32_t* msgId)
@@ -175,6 +253,10 @@ int32_t HcommSendRequest(uint64_t handle, const char* msgTag, const void* src, s
     (void)msgTag;
     (void)src;
     (void)sizeByte;
+    if (g_shmemForbidden) {
+        ADD_FAILURE() << "HcommSendRequest must not be called on the DPU thread path "
+                         "(DPURunInfo offload belongs to the shared-memory path)";
+    }
     if (msgId != nullptr) {
         *msgId = g_sendMsgId;
     }

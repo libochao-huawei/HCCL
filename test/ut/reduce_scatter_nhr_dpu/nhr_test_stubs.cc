@@ -28,6 +28,10 @@ std::vector<nhr_ut::HandshakeEvent> g_handshakeEvents;
 std::vector<nhr_ut::NdaWriteCall> g_ndaWriteCalls;
 std::vector<nhr_ut::ReduceCall> g_reduceCalls;
 HcclResult g_sendRecvWriteResult = HCCL_SUCCESS;
+std::vector<nhr_ut::DpuBatchTransferCall> g_dpuBatchTransferCalls;
+std::vector<nhr_ut::QueueCommand> g_queueCommands;
+nhr_ut::ShmemPathCallCounts g_shmemPathCallCounts;
+bool g_shmemPathForbidden = false;
 
 s32 g_batchModeStartResult = 0;
 s32 g_batchModeEndResult = 0;
@@ -64,6 +68,14 @@ std::vector<ReduceCall>& ReduceCalls() { return g_reduceCalls; }
 
 void SetSendRecvWriteResult(HcclResult result) { g_sendRecvWriteResult = result; }
 
+std::vector<DpuBatchTransferCall>& DpuBatchTransferCalls() { return g_dpuBatchTransferCalls; }
+
+std::vector<QueueCommand>& QueueCommands() { return g_queueCommands; }
+
+ShmemPathCallCounts& ShmemPathCalls() { return g_shmemPathCallCounts; }
+
+void SetShmemPathForbidden(bool forbidden) { g_shmemPathForbidden = forbidden; }
+
 void SetBatchModeStartResult(s32 result) { g_batchModeStartResult = result; }
 
 void SetBatchModeEndResult(s32 result) { g_batchModeEndResult = result; }
@@ -96,6 +108,10 @@ void ResetStubState()
     g_ndaWriteCalls.clear();
     g_reduceCalls.clear();
     g_sendRecvWriteResult = HCCL_SUCCESS;
+    g_dpuBatchTransferCalls.clear();
+    g_queueCommands.clear();
+    g_shmemPathCallCounts = ShmemPathCallCounts{};
+    g_shmemPathForbidden = false;
     g_batchModeStartResult = 0;
     g_batchModeEndResult = 0;
     g_threadSyncResult = 0;
@@ -127,10 +143,11 @@ HcclResult LocalCopy(const ThreadHandle& thread, const DataSlice& srcSlice, cons
     call.dstCount = dstSlice.count_;
     nhr_ut::CopyCalls().push_back(call);
     nhr_ut::HandshakeEvents().push_back(nhr_ut::HandshakeEvent::kLocalCopy);
+    nhr_ut::QueueCommands().push_back(nhr_ut::QueueCommand{thread, nhr_ut::QueueCmd::kLocalCopy});
     return HCCL_SUCCESS;
 }
 
-// 记录 NHR NDA 本地规约调用。
+// 记录本地规约调用及其所在线程，新路径用例据此断言归约排在每步完工等待之后
 HcclResult LocalReduce(
     const ThreadHandle& thread, const DataSlice& srcSlice, const DataSlice& dstSlice, const HcclDataType dataType,
     const HcclReduceOp reduceOp)
@@ -142,6 +159,7 @@ HcclResult LocalReduce(
     call.dataType = dataType;
     call.reduceOp = reduceOp;
     nhr_ut::ReduceCalls().push_back(call);
+    nhr_ut::QueueCommands().push_back(nhr_ut::QueueCommand{thread, nhr_ut::QueueCmd::kLocalReduce});
     return HCCL_SUCCESS;
 }
 
@@ -248,6 +266,29 @@ HcclResult DpuBatchWriteReduceTransferNHR(
     return static_cast<HcclResult>(g_dpuTransferResult);
 }
 
+// DpuBatchTransfer 桩：记录下发线程、drain 支持标志与切片数，恒返回成功
+HcclResult DpuBatchTransfer(std::vector<DpuTransferCtx>& pairs, ThreadHandle thread, bool isDrainSupported)
+{
+    for (const DpuTransferCtx& ctx : pairs) {
+        nhr_ut::DpuBatchTransferCall call;
+        call.thread = thread;
+        call.isDrainSupported = isDrainSupported;
+        call.txSliceNum = ctx.txSrcSlices.size();
+        call.rxSliceNum = ctx.rxSrcSlices.size();
+        if (!ctx.txSrcSlices.empty()) {
+            call.txSrcSize = ctx.txSrcSlices[0].size_;
+            call.txSrcCount = ctx.txSrcSlices[0].count_;
+        }
+        if (!ctx.rxSrcSlices.empty()) {
+            call.rxSrcSize = ctx.rxSrcSlices[0].size_;
+            call.rxSrcCount = ctx.rxSrcSlices[0].count_;
+        }
+        nhr_ut::DpuBatchTransferCalls().push_back(call);
+        nhr_ut::QueueCommands().push_back(nhr_ut::QueueCommand{thread, nhr_ut::QueueCmd::kDpuTransfer});
+    }
+    return HCCL_SUCCESS;
+}
+
 CostModelManager* CostModelManager::Global()
 {
     static CostModelManager instance;
@@ -290,12 +331,21 @@ void CostModelManager::CalcDpuLatencyParams(int stepNum, int syncNum, int channe
 } // namespace ops_hccl
 
 // 与 hcomm_primitives_dl.h 中 extern "C" 的 DECL_WEAK_FUNC 声明保持同签名
+// 禁令置位期间，共享内存老路径的原语被调用即判用例失败
+static void UtReportShmemPathCall(const char* primitive)
+{
+    if (g_shmemPathForbidden) {
+        ADD_FAILURE() << primitive << " must not be called on the DPU thread path";
+    }
+}
+
 extern "C" {
 
 int32_t HcommBatchModeStart(const char* batchTag)
 {
     (void)batchTag;
     nhr_ut::BatchModeCounts().startCount++;
+    UtReportShmemPathCall("HcommBatchModeStart");
     return g_batchModeStartResult;
 }
 
@@ -303,12 +353,15 @@ int32_t HcommBatchModeEnd(const char* batchTag)
 {
     (void)batchTag;
     nhr_ut::BatchModeCounts().endCount++;
+    UtReportShmemPathCall("HcommBatchModeEnd");
     return g_batchModeEndResult;
 }
 
 int32_t HcommThreadSynchronize(ThreadHandle thread)
 {
     (void)thread;
+    nhr_ut::ShmemPathCalls().threadSynchronize++;
+    UtReportShmemPathCall("HcommThreadSynchronize");
     return g_threadSyncResult;
 }
 
@@ -321,6 +374,7 @@ int32_t HcommThreadNotifyRecordOnThread(ThreadHandle thread, ThreadHandle dstThr
     call.notifyIdx = dstNotifyIdx;
     nhr_ut::NotifyRecordCalls().push_back(call);
     nhr_ut::HandshakeEvents().push_back(nhr_ut::HandshakeEvent::kNotifyRecord);
+    nhr_ut::QueueCommands().push_back(nhr_ut::QueueCommand{thread, nhr_ut::QueueCmd::kNotifyRecord});
     return g_notifyRecordResult;
 }
 
@@ -332,6 +386,7 @@ int32_t HcommThreadNotifyWaitOnThread(ThreadHandle thread, uint32_t notifyIdx, u
     call.timeOut = timeOut;
     nhr_ut::NotifyWaitCalls().push_back(call);
     nhr_ut::HandshakeEvents().push_back(nhr_ut::HandshakeEvent::kNotifyWait);
+    nhr_ut::QueueCommands().push_back(nhr_ut::QueueCommand{thread, nhr_ut::QueueCmd::kNotifyWait});
     return g_notifyWaitResult;
 }
 
@@ -348,6 +403,8 @@ int32_t HcommSendRequest(uint64_t handle, const char* msgTag, const void* src, s
     (void)msgTag;
     (void)src;
     (void)sizeByte;
+    nhr_ut::ShmemPathCalls().sendRequest++;
+    UtReportShmemPathCall("HcommSendRequest");
     if (msgId != nullptr) {
         *msgId = g_sendMsgId;
     }
@@ -359,6 +416,8 @@ int32_t HcommWaitResponse(uint64_t handle, void* dst, size_t sizeByte, uint32_t*
     (void)handle;
     (void)dst;
     (void)sizeByte;
+    nhr_ut::ShmemPathCalls().waitResponse++;
+    UtReportShmemPathCall("HcommWaitResponse");
     if (msgId != nullptr) {
         *msgId = g_waitResponseMsgId;
     }

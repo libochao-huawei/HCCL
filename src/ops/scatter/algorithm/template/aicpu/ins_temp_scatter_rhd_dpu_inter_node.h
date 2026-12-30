@@ -22,9 +22,9 @@
 
 namespace ops_hccl {
 
-// Scatter RHD DPU 模板（host RoCE 老路径：单次 DPURunInfo 共享内存请求 + DpuBatchTransfer
-// 合并段；PR 3461 DPU Thread 新路径合入前先行）。数据面循环收敛在 RunRhdSteps，
-// 届时只改控制面分支。参数契约 allRank*（allRankSliceSize/allRankDispls/
+// Scatter RHD DPU 模板（host RoCE）：KernelRun 按 isDpuThreadEnabled 分流——DPU 线程新路径以四步握手
+// 驱动 RunRhdSteps，老路径为单次 DPURunInfo 共享内存请求；两条路径共用这一份数据面循环。
+// 参数契约 allRank*（allRankSliceSize/allRankDispls/
 // allRankProcessedDataCount；均匀分片为退化情形，不消费 stride/sliceSize 计算位移）。
 // 步骤生成消费 rhd_scatter_step 骨架（GenRhdScatterSteps），区段字节换算消费公共函数
 // template_utils（RhdSegToBytesAllRank / RhdBuildUnitSizes / RhdUnitStartOfRank）。
@@ -66,15 +66,17 @@ public:
 
 private:
     // 非 2^N 多级流输入桥：交换 root（唯一持有数据方）的 ccl 由上游自然布局原地置换为 σ 布局
-    // （跨层契约经 RhdUnitStartOfRank 换算；环循环节约一个元素暂存）。置换入队于 eager 舞步
-    // 之前，由 KernelRun 的 BatchModeEnd + HcommThreadSynchronize 排空。暂存优先使用 executor
+    // （跨层契约经 RhdUnitStartOfRank 换算；环循环节约一个元素暂存）。置换先于两条路径入队：
+    // 老路径由 eager 舞步排空，新路径由排在它之后的开工信号保序。暂存优先使用 executor
     // 传入的当前 loop 安全区，未设置时回退接收缓冲尾段（见 RearrangeToSigma），无堆生命周期问题。
     // 2^N（σ=恒等）零开销跳过。
     HcclResult RearrangeToSigma(
         const OpParam& param, const TemplateDataParams& tempAlgParams, const std::vector<ThreadHandle>& threads) const;
     HcclResult PostLocalCopy(const TemplateDataParams& tempAlgParams, const TemplateResource& templateResource);
-    HcclResult
-    RunRhdSteps(const std::map<u32, std::vector<ChannelInfo>>& channels, const TemplateDataParams& tempAlgParams);
+    // 数据面步骤循环，两条路径共用：DPU 线程新路径传入 DPU 线程句柄，共享内存老路径取默认值
+    HcclResult RunRhdSteps(
+        const std::map<u32, std::vector<ChannelInfo>>& channels, const TemplateDataParams& tempAlgParams,
+        ThreadHandle thread = 0, bool isDrainSupported = false);
 
     u64 count_{0};
     u64 dataTypeSize_{0};

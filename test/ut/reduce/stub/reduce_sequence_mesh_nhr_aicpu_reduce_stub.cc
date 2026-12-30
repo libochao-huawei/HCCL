@@ -30,6 +30,7 @@
 #include "template_utils.h"
 #include "alg_v2_template_register.h"
 #include "dpu_alg_nhr_opt_wrapper.h"
+#include "exec_timeout_manager.h"
 
 // ==== 数据面调用记录：LocalCopy/LocalReduce 逐次记录缓冲基址，
 // 用例按 userBuf/cclMem 基址区分读写归属，断言段序与 in-place 时序 ====
@@ -896,6 +897,19 @@ HcclResult DpuBatchTransfer(std::vector<DpuTransferCtx>& pairs, ThreadHandle thr
     return HCCL_SUCCESS;
 }
 
+// ExecTimeoutManager 桩：AllGather RHD DPU 模板的 DPU 线程新路径引用该单例，本目标用例不触达
+ExecTimeoutManager::ExecTimeoutManager() : execTimeout_(CUSTOM_TIMEOUT), timeoutSet_(false) {}
+
+ExecTimeoutManager::~ExecTimeoutManager() {}
+
+ExecTimeoutManager& ExecTimeoutManager::Instance()
+{
+    static ExecTimeoutManager instance;
+    return instance;
+}
+
+u32 ExecTimeoutManager::GetExecTimeout() { return CUSTOM_TIMEOUT; }
+
 } // namespace ops_hccl
 
 // HCOMM 线程 join 桩：部分模板的 KernelRun 会调用它等待本流任务排空。
@@ -920,6 +934,23 @@ int32_t HcommBatchModeStart(const char* batchTag)
 int32_t HcommBatchModeEnd(const char* batchTag)
 {
     (void)batchTag;
+    return 0;
+}
+
+// 线程通知原语桩：AllGather RHD DPU 模板的 DPU 线程新路径引用，本目标用例不触达，恒返回成功
+int32_t HcommThreadNotifyRecordOnThread(ThreadHandle thread, ThreadHandle dstThread, uint32_t dstNotifyIdx)
+{
+    (void)thread;
+    (void)dstThread;
+    (void)dstNotifyIdx;
+    return 0;
+}
+
+int32_t HcommThreadNotifyWaitOnThread(ThreadHandle thread, uint32_t notifyIdx, uint32_t timeOut)
+{
+    (void)thread;
+    (void)notifyIdx;
+    (void)timeOut;
     return 0;
 }
 

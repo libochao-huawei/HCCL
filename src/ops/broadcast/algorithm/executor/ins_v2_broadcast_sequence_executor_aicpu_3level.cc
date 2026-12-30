@@ -101,9 +101,14 @@ HcclResult BroadcastSequenceMesh1dNHRNHRExecutor<
     }
     tempResource.channels = remoteRankToChannelInfo_[channelLevelIdx];
     tempResource.threads.assign(resCtx.threads.begin(), resCtx.threads.begin() + 1 + req.slaveThreadNum);
-    // host-DPU RHD 模板通过请求/响应共享内存下发任务；设备模板不读这两个指针。
+    // host-DPU RHD 模板按 isDpuThreadEnabled 分流：新路径用 DPU 线程四字段握手驱动搬运，老路径经
+    // 共享内存收发任务，两类字段均须透传
     tempResource.npu2DpuShmemPtr = resCtx.npu2DpuShmemPtr;
     tempResource.dpu2NpuShmemPtr = resCtx.dpu2NpuShmemPtr;
+    tempResource.isDpuThreadEnabled = resCtx.isDpuThreadEnabled;
+    tempResource.dpuThread = resCtx.dpuThread;
+    tempResource.dpuThreadNotifyIdxOnMain = resCtx.notifyNumOnMainThread + 1;
+    tempResource.isHcommChannelDrainSupported = resCtx.isHcommChannelDrainSupported;
     return HCCL_SUCCESS;
 }
 

@@ -10,7 +10,6 @@
 
 #include <algorithm>
 #include <cmath>
-#include <cctype>
 #include <numeric>
 #include <future>
 #include <map>
@@ -93,11 +92,6 @@ constexpr u32 HOST_WAIT_AICPU_NOTIFYIDX = 0;   // host主流wait aicpu流的noti
 constexpr u32 HOST_NOTIFY_TIMEOUT_OFFSET = 27; // host等待Device通知的超时时间偏移量
 constexpr u32 KERNEL_TIMEOUT_OFFSET = 25;      // kernel启动超时时间偏移量
 constexpr u32 CPU_TS_NOTIFY_NUM = 3;           // CPU TS thread notify数量
-// IsHostDpuThreadNewFlowEnabled 按通信域首读冻结的接口判定结果ctx tag（COMM_ENGINE_CPU域，存bool）
-constexpr char HOST_DPU_FROZEN_NEW_FLOW_TAG[] = "HostDpuFrozenNewFlow";
-// 命中读者与写者共持：ctx 在 Create 后、写值前已可被并发 Get 命中（窗口内为清零默认值），
-// 共持锁保证并发首读全部拿到首个写者落盘的冻结值（口径同 hostdpu_inline_reduce 能力缓存）
-std::mutex g_hostDpuFrozenNewFlowMutex;
 
 bool IsHostDpuThreadNewFlowEnabled(HcclComm comm)
 {
@@ -105,43 +99,9 @@ bool IsHostDpuThreadNewFlowEnabled(HcclComm comm)
     if (GetHcommVersion(&hcommVersion) != HCCL_SUCCESS || hcommVersion < CANN_VERSION(9, 3, 0)) {
         return false;
     }
-    // 判定按通信域首读冻结，与选路 costmodel 的按域冻结口径对齐：hcomm 一个通信域只支持一条通道，
-    // 环境变量中途变化不得翻转已定接口。结果存通信域 ctx，随域销毁自动清理。
-    std::lock_guard<std::mutex> lock(g_hostDpuFrozenNewFlowMutex);
-    void* frozenNewFlow = nullptr;
-    uint64_t ctxSize = 0;
-    if (HcclEngineCtxGet(comm, HOST_DPU_FROZEN_NEW_FLOW_TAG, CommEngine::COMM_ENGINE_CPU, &frozenNewFlow, &ctxSize)
-            == HCCL_SUCCESS
-        && frozenNewFlow != nullptr) {
-        return *static_cast<bool*>(frozenNewFlow);
-    }
-    std::string algoConfig;
-    if (HcclGetHcclAlgo(comm, algoConfig) != HCCL_SUCCESS) {
-        algoConfig.clear();
-    }
-    // 与算法选路保持相同优先级：通信域非空配置覆盖环境变量，空值才继承环境变量。
-    const bool useCommConfig = !algoConfig.empty();
-    if (!useCommConfig) {
-        algoConfig = GetEnv("HCCL_ALGO");
-    }
-    std::transform(algoConfig.begin(), algoConfig.end(), algoConfig.begin(), [](unsigned char c) {
-        return static_cast<char>(std::tolower(c));
-    });
-    const bool newFlow = algoConfig.find("rhd") == std::string::npos;
-    HCCL_INFO(
-        "[HostDPUFlow] comm[%p] HCCL_ALGO source[%s] config[%s] newFlow[%u], frozen per comm at first read.", comm,
-        useCommConfig ? "communicator" : "environment", algoConfig.c_str(), static_cast<u32>(newFlow));
-    void* frozenNewFlowCtx = nullptr;
-    if (HcclEngineCtxCreate(
-            comm, HOST_DPU_FROZEN_NEW_FLOW_TAG, CommEngine::COMM_ENGINE_CPU, sizeof(bool), &frozenNewFlowCtx)
-            == HCCL_SUCCESS
-        && frozenNewFlowCtx != nullptr) {
-        *static_cast<bool*>(frozenNewFlowCtx) = newFlow;
-    } else {
-        // 冻结不生效（如ctx创建异常），退化逐次现判，单次判定仍正确
-        HCCL_WARNING("[HostDPUFlow] comm[%p] freeze ctx create failed, fallback to per-call decision.", comm);
-    }
-    return newFlow;
+    // 判定只取决于 hcomm 版本（运行期不变），每次调用直接给出结果，不做缓存
+    HCCL_INFO("[HostDPUFlow] comm[%p] newFlow[%u].", comm, 1U);
+    return true;
 }
 
 void UpdateAicpuTimeoutCtx(const OpParam& param, AlgResourceCtxSerializable& resCtx)

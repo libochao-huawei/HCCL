@@ -13,6 +13,7 @@ set(_repo_root ${CMAKE_CURRENT_SOURCE_DIR}/../../..)
 add_executable(all_gather_rhd_dpu_test
     ag_rhd_test_stubs.cc
     log_stub.cc
+    ${_repo_root}/src/ops/op_common/exec_timeout_manager.cc
     ${_repo_root}/src/ops/op_common/algorithm/template/template_utils.cc
     ${_repo_root}/src/ops/op_common/algorithm/template/alg_v2_template_base.cc
 )
@@ -24,9 +25,7 @@ target_compile_options(all_gather_rhd_dpu_test PRIVATE
     -fno-access-control
 )
 
-# 与 reduce_scatter_nhr_dpu 同款口径：AICPU_COMPILE 裁掉 DPU 侧下发段
-# （RunAllGatherRHDDpu/RunStepDpu/BuildStepSlicesDpu），host 侧 KernelRun 完整保留，
-# 本 UT 即以真实 KernelRun 驱动 batch 守卫窗口的全部错误出口。
+# 与生产 AICPU 侧同口径定义 AICPU_COMPILE；数据面不再被裁掉，DpuBatchTransfer / 线程通知原语由桩满足
 target_compile_definitions(all_gather_rhd_dpu_test PRIVATE AICPU_COMPILE)
 
 target_include_directories(all_gather_rhd_dpu_test PRIVATE
@@ -78,9 +77,11 @@ endforeach()
 # 故 alg_v2_template_register.cc 须一并编入；InsTempAllGatherRHD 基类（vtable/析构/
 # SetchannelsPerRank/CalcScratchMultiple 等非覆写虚函数落盘于该 .cc）亦须编入，
 # 其对外部原语的引用由 ag_rhd_test_stubs.cc 桩满足。
+# test_dpu_thread_path.cc 驱动真实 KernelRun 的 DPU 线程新路径（四步握手），同样依赖生产源。
 if(_UT_CANN_VERSION_NUM GREATER_EQUAL 90000000)
     target_sources(all_gather_rhd_dpu_test PRIVATE
         test_batch_mode_guard.cc
+        test_dpu_thread_path.cc
         ${_repo_root}/src/ops/op_common/algorithm/template/registry/alg_v2_template_register.cc
         ${_repo_root}/src/ops/all_gather/algorithm/template/aicpu/ins_temp_all_gather_rhd.cc
         ${_repo_root}/src/ops/all_gather/algorithm/template/aicpu/ins_temp_all_gather_rhd_dpu.cc

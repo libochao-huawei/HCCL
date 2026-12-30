@@ -44,7 +44,9 @@ struct DpuStepCtxParam {
 // 跳过通信（零字节段不产 WQE，握手仍完成）。
 // 交换机制——DPU 只搬数：scratch 为 acc+recv 双区（2×Σunit），PRE/MAIN 对端 plain write 落 recv、
 // 每步后 AICPU LocalReduce 累加进 acc；POST 例外：代表覆盖写直达被合并方 acc shareSlot。
-// 老路径步进协议（新路径 DPU Thread 四步握手预留门控分支位，待 hcomm 线程级 notify 原语）：
+// 新路径（TemplateResource.isDpuThreadEnabled）：镜像 → 每步【开工握手 → DPU 线程 DpuBatchTransfer →
+// 完工握手 → LocalReduce】→ 终态回搬（rpt 递减序），不做 batch/eager 切换、不经共享内存。
+// 老路径步进协议：
 // 镜像 → batch 切换（End+Sync）→ 每步【DPURunInfo 序列化（携步骤游标）→ HcommSendRequest → DPU 侧
 // 按名分发重算步骤表并校验 → DpuBatchTransfer（STEP_SYNC → 单条大块写 + DATA_SIGNAL → Drain/Fence）
 // → HcommWaitResponse → LocalReduce → 完成屏障】→ 终态回搬（rpt 递减序）→ 回 batch。
@@ -101,6 +103,12 @@ private:
     HcclResult MirrorToScratch(const std::vector<ThreadHandle>& threads); // 阶段一：全量镜像（σ 布局，升序）
     HcclResult
     RunStepsOldPath(const OpParam& param, const TemplateResource& templateResource); // 阶段二~四：老路径步进交替
+    // 阶段二~四：新路径，每步四步握手驱动 DPU 线程搬运后再做本地归约
+    HcclResult RunStepsNewPath(const TemplateDataParams& tempAlgParams, const TemplateResource& templateResource);
+    // DPU 单步搬运（新老路径共用）：按步骤下标重算步骤表并投递到线程 thread，零字节步跳过搬运
+    HcclResult RunStepTransfer(
+        u32 stepIdx, const TemplateDataParams& tempAlgParams, const std::map<u32, std::vector<ChannelInfo>>& channels,
+        ThreadHandle thread, bool isDrainSupported);
     HcclResult
     StepLocalReduce(const std::vector<ThreadHandle>& threads, const RhdStepInfo& step); // 步间 AICPU 归约（recv → acc）
     HcclResult PostLocalCopy(const std::vector<ThreadHandle>& threads); // 阶段五：终态回搬（rpt 递减序）

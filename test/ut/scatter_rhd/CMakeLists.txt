@@ -29,7 +29,7 @@ set(SOURCE_FILES
     ${PROJECT_SOURCE_DIR}/src/ops/scatter/algorithm/template/aicpu/ins_temp_scatter_rhd_dpu_inter_node.cc
     # master e9bd3c0a 新增 NDA 模板：被本 UT 链接的 executor 注册闭包引用
     ${PROJECT_SOURCE_DIR}/src/ops/scatter/algorithm/template/aicpu/ins_temp_scatter_nhr_nda.cc
-    ${PROJECT_SOURCE_DIR}/src/ops/op_common/algorithm/template/wrapper/dpu_alg_nhr_opt_wrapper.cc
+    # DPU 数据面入口（DpuBatchTransfer / BatchTransferNHR）由 rhd_ut_stub.cc 的录制桩提供，不编译真实 wrapper
     ${PROJECT_SOURCE_DIR}/src/ops/op_common/algorithm/template/wrapper/dpu_alg_data_trans_wrapper.cc
     ${PROJECT_SOURCE_DIR}/src/ops/op_common/algorithm/template/registry/alg_v2_template_register.cc
     ${PROJECT_SOURCE_DIR}/src/ops/scatter/algorithm/template/aicpu/ins_temp_scatter_mesh_1D.cc

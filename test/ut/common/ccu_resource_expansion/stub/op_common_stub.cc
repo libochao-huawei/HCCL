@@ -70,7 +70,5 @@ HcclResult hcalrtGetDeviceInfo(u32 deviceId, aclrtDevAttr devAttr, s64& val, boo
     return HCCL_E_NOT_SUPPORT;
 }
 
-std::string GetEnv(std::string name) { return name == "HCCL_ALGO" ? ut_stub::g_resources.algoEnv : "EmptyString"; }
-
 HcclResult InitEnvConfig() { return HCCL_SUCCESS; }
 } // namespace ops_hccl

@@ -13,6 +13,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <limits>
@@ -67,6 +68,48 @@ struct DpuTransferCall {
 };
 
 std::vector<DpuTransferCall>& DpuTransferCalls();
+
+// DpuBatchTransfer 桩记录的一次调用：下发线程、drain 支持标志与首对 tx/rx 切片的字节数和元素数
+struct DpuBatchTransferCall {
+    u64 thread = 0;
+    bool isDrainSupported = false;
+    size_t txSliceNum = 0;
+    size_t rxSliceNum = 0;
+    u64 txSrcSize = 0;
+    u64 txSrcCount = 0;
+    u64 rxSrcSize = 0;
+    u64 rxSrcCount = 0;
+};
+
+std::vector<DpuBatchTransferCall>& DpuBatchTransferCalls();
+
+// 线程队列命令：按发生顺序记录命令类型与所在线程，供按线程拆出主流队列与 DPU 线程队列的命令序列
+enum class QueueCmd {
+    kLocalCopy,
+    kLocalReduce,
+    kNotifyRecord,
+    kNotifyWait,
+    kDpuTransfer,
+};
+
+struct QueueCommand {
+    u64 thread = 0;
+    QueueCmd cmd = QueueCmd::kLocalCopy;
+};
+
+std::vector<QueueCommand>& QueueCommands();
+
+// 共享内存老路径原语的调用次数
+struct ShmemPathCallCounts {
+    u32 sendRequest = 0;
+    u32 waitResponse = 0;
+    u32 threadSynchronize = 0;
+};
+
+ShmemPathCallCounts& ShmemPathCalls();
+
+// 置位期间，共享内存老路径的原语被调用即判用例失败
+void SetShmemPathForbidden(bool forbidden);
 
 // 跨桩事件序列：用于断言 DPU 线程路径的整体握手时序
 enum class HandshakeEvent {

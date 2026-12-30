@@ -506,9 +506,8 @@ TEST_F(ST_ALL_GATHER_DPU_3LEVEL_SEQ_TEST, sequence_dpu_3level_2x4x1_fp32)
 // 验证范围（如实登记）：本组用例验证 preferred 选路收敛 + AICPU 侧编排面（KernelRun 协议序
 // LocalDataCopy→HcommBatchModeEnd→HcommThreadSynchronize→DPURunInfo 序列化→HcommSendRequest→
 // HcommWaitResponse→HcommBatchModeStart→PostLocalCopy，及二级 intra ZAxisDetour 数据面）；DPU
-// 数据面 RunAllGatherRHDDpu 因 ST 仿真库以 -DAICPU_COMPILE 编入 rhd_dpu.cc 而 #ifndef 编空
-// （nhr_dpu.cc:241 同构先例，HcommSendRequest 桩同步回调 HcclLaunchDPUKernel 后数据面为空转），
-// 跨 rank 搬运不随本组用例真实执行。
+// 数据面 RunAllGatherRHDDpu 不再被 AICPU_COMPILE 编空，随用例真实执行；未设 ST_HCOMM_VERSION 时
+// 由 HcommSendRequest 桩的同步回调 HcclLaunchDPUKernel 触发。
 // 本组 4 条用例 RunAllGatherDPUA5 后经 ExpectAlgoHit 断言选路真实命中（PR#3933 评审
 // 21ec67：防静默回退——dev-r13 pow2 组网误写实证）。
 

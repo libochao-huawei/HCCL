@@ -17,6 +17,7 @@
 #include "channel.h"
 #include "alg_data_trans_wrapper.h"
 #include "dpu_alg_data_trans_wrapper.h"
+#include "exec_timeout_manager.h"
 #include "barrier_rhd_sync_stub.h"
 #include "template_utils_log_stub.h"
 
@@ -77,6 +78,21 @@ int32_t HcommWaitResponse(uint64_t, void*, size_t, uint32_t* msgId)
 {
     barrier_rhd_sync_ut::calls.push_back("response");
     *msgId = barrier_rhd_sync_ut::responseMsgId;
+    return HCCL_SUCCESS;
+}
+
+// 线程通知原语桩：记录 DPU 线程新路径的四步握手（发信号记 thread:dstThread:idx，等待记 thread:idx:timeout）
+int32_t HcommThreadNotifyRecordOnThread(ThreadHandle thread, ThreadHandle dstThread, uint32_t dstNotifyIdx)
+{
+    barrier_rhd_sync_ut::calls.push_back(
+        "record:" + std::to_string(thread) + ":" + std::to_string(dstThread) + ":" + std::to_string(dstNotifyIdx));
+    return HCCL_SUCCESS;
+}
+
+int32_t HcommThreadNotifyWaitOnThread(ThreadHandle thread, uint32_t notifyIdx, uint32_t timeOut)
+{
+    barrier_rhd_sync_ut::calls.push_back(
+        "wait:" + std::to_string(thread) + ":" + std::to_string(notifyIdx) + ":" + std::to_string(timeOut));
     return HCCL_SUCCESS;
 }
 } // extern "C"
@@ -207,4 +223,17 @@ HcclResult CalcChannelRequestMesh1DHighestHostRoce(
     }
     return HCCL_SUCCESS;
 }
+
+// ExecTimeoutManager 桩：Barrier RHD DPU 模板的 DPU 线程新路径用其默认超时做握手等待
+ExecTimeoutManager::ExecTimeoutManager() : execTimeout_(CUSTOM_TIMEOUT), timeoutSet_(false) {}
+
+ExecTimeoutManager::~ExecTimeoutManager() {}
+
+ExecTimeoutManager& ExecTimeoutManager::Instance()
+{
+    static ExecTimeoutManager instance;
+    return instance;
+}
+
+u32 ExecTimeoutManager::GetExecTimeout() { return CUSTOM_TIMEOUT; }
 } // namespace ops_hccl

@@ -12,6 +12,7 @@
 #include "barrier_rhd_utils.h"
 #include "dpu_alg_data_trans_wrapper.h"
 #include "alg_v2_template_register.h"
+#include "exec_timeout_manager.h"
 
 namespace ops_hccl {
 InsTempBarrierRhdDpu::InsTempBarrierRhdDpu(
@@ -35,27 +36,43 @@ HcclResult InsTempBarrierRhdDpu::KernelRun(
         return HCCL_SUCCESS;
     }
     CHK_PRT_RET(
-        resource.isDpuThreadEnabled,
-        HCCL_ERROR("[BarrierRHD] HostDPU requires the shared-memory request path, rank[%u].", myRank_),
-        HCCL_E_NOT_SUPPORT);
-    CHK_PRT_RET(
         resource.threads.empty(), HCCL_ERROR("[BarrierRHD] missing main thread for rank[%u].", myRank_),
         HCCL_E_INTERNAL);
-    CHK_PRT_RET(
-        resource.npu2DpuShmemPtr == nullptr || resource.dpu2NpuShmemPtr == nullptr,
-        HCCL_ERROR("[BarrierRHD] missing request/response resources for rank[%u].", myRank_), HCCL_E_INTERNAL);
     CHK_RET(CheckBarrierRhdChannels(steps, resource.channels, ENDPOINT_LOC_TYPE_HOST));
-    CHK_RET(static_cast<HcclResult>(HcommBatchModeEnd(param.algTag)));
-    HcclResult ret = static_cast<HcclResult>(HcommThreadSynchronize(resource.threads[0]));
-    if (ret == HCCL_SUCCESS) {
-        ret = SendPlanRequest(param, tempAlgParams, resource);
+    if (resource.isDpuThreadEnabled) {
+        // DPU 线程新路径：不切 batch/eager、不经共享内存，只以四步握手驱动 DPU 线程搬运
+        ThreadHandle main = resource.threads[0];
+        ThreadHandle dpuThread = resource.dpuThread;
+        u32 execTimeout = ExecTimeoutManager::Instance().GetExecTimeout();
+        // ① 开工信号：投递到主流队列，主流执行到此处才向 DPU 线程 notify 索引 0 发信号
+        CHK_RET(static_cast<HcclResult>(HcommThreadNotifyRecordOnThread(main, dpuThread, HOST_DPU_THREAD_NOTIFY_IDX)));
+        // ② 就位等待：投递到 DPU 线程队列，DPU 线程阻塞至 ① 真正执行
+        CHK_RET(
+            static_cast<HcclResult>(HcommThreadNotifyWaitOnThread(dpuThread, HOST_DPU_THREAD_NOTIFY_IDX, execTimeout)));
+        // ③ 搬运：步骤循环以 thread = dpuThread 投递到 DPU 线程队列
+        CHK_RET(RunRhdSteps(steps, resource.channels, dpuThread, resource.isHcommChannelDrainSupported));
+        // ④ 完工信号：DPU 执行完搬运后向主流的预留索引发信号，主流在该索引上等待
+        CHK_RET(static_cast<HcclResult>(
+            HcommThreadNotifyRecordOnThread(dpuThread, main, resource.dpuThreadNotifyIdxOnMain)));
+        CHK_RET(static_cast<HcclResult>(
+            HcommThreadNotifyWaitOnThread(main, resource.dpuThreadNotifyIdxOnMain, execTimeout)));
+        return HCCL_SUCCESS;
+    } else {
+        CHK_PRT_RET(
+            resource.npu2DpuShmemPtr == nullptr || resource.dpu2NpuShmemPtr == nullptr,
+            HCCL_ERROR("[BarrierRHD] missing request/response resources for rank[%u].", myRank_), HCCL_E_INTERNAL);
+        CHK_RET(static_cast<HcclResult>(HcommBatchModeEnd(param.algTag)));
+        HcclResult ret = static_cast<HcclResult>(HcommThreadSynchronize(resource.threads[0]));
+        if (ret == HCCL_SUCCESS) {
+            ret = SendPlanRequest(param, tempAlgParams, resource);
+        }
+        // 共享内存请求接口在即时模式下完成请求和响应，再恢复批量模式。
+        const HcclResult restoreRet = static_cast<HcclResult>(HcommBatchModeStart(param.algTag));
+        if (restoreRet != HCCL_SUCCESS) {
+            HCCL_ERROR("[BarrierRHD] failed to restore batch mode, rank[%u], ret[%d].", myRank_, restoreRet);
+        }
+        return ret != HCCL_SUCCESS ? ret : restoreRet;
     }
-    // 共享内存请求接口在即时模式下完成请求和响应，再恢复批量模式。
-    const HcclResult restoreRet = static_cast<HcclResult>(HcommBatchModeStart(param.algTag));
-    if (restoreRet != HCCL_SUCCESS) {
-        HCCL_ERROR("[BarrierRHD] failed to restore batch mode, rank[%u], ret[%d].", myRank_, restoreRet);
-    }
-    return ret != HCCL_SUCCESS ? ret : restoreRet;
 }
 
 HcclResult InsTempBarrierRhdDpu::SendPlanRequest(
@@ -92,11 +109,19 @@ HcclResult InsTempBarrierRhdDpu::DPUKernelRun(
     const TemplateDataParams& tempAlgParams, const std::map<u32, std::vector<ChannelInfo>>& channels, u32 myRank,
     const std::vector<std::vector<u32>>& subCommRanks)
 {
-#ifndef AICPU_COMPILE
     (void)tempAlgParams;
+    // 实例由注册表无参构造，rank 按本次请求回填，供步骤日志使用
+    myRank_ = myRank;
     std::vector<BarrierRhdStep> steps;
     CHK_RET(BuildBarrierRhdSteps(myRank, subCommRanks, steps));
     CHK_RET(CheckBarrierRhdChannels(steps, channels, ENDPOINT_LOC_TYPE_HOST));
+    return RunRhdSteps(steps, channels);
+}
+
+HcclResult InsTempBarrierRhdDpu::RunRhdSteps(
+    const std::vector<BarrierRhdStep>& steps, const std::map<u32, std::vector<ChannelInfo>>& channels,
+    ThreadHandle thread, bool isDrainSupported) const
+{
     const std::vector<DataSlice> emptySlices;
     for (const auto& step : steps) {
         const auto& channel = channels.at(step.peerRank)[0];
@@ -107,19 +132,16 @@ HcclResult InsTempBarrierRhdDpu::DPUKernelRun(
             HCCL_DEBUG(
                 "[BarrierRHD][HostDPU] rank[%u] phase[%u] step[%u] peer[%u] virtualPeer[%u] algRank[%u] "
                 "userRank[%u] payloadBytes=0.",
-                myRank, static_cast<u32>(step.phase), step.step, step.peerRank, step.virtualPeer, step.algPeer,
+                myRank_, static_cast<u32>(step.phase), step.step, step.peerRank, step.virtualPeer, step.algPeer,
                 step.peerRank);
         } else {
             HCCL_DEBUG(
-                "[BarrierRHD][HostDPU] rank[%u] phase[%u] step[%u] peer[%u] payloadBytes=0.", myRank,
+                "[BarrierRHD][HostDPU] rank[%u] phase[%u] step[%u] peer[%u] payloadBytes=0.", myRank_,
                 static_cast<u32>(step.phase), step.step, step.peerRank);
         }
-        CHK_RET(DpuSendRecvWrite(info));
+        CHK_RET(DpuSendRecvWrite(info, thread, isDrainSupported));
     }
     return HCCL_SUCCESS;
-#else
-    return HCCL_E_NOT_SUPPORT;
-#endif
 }
 
 REGISTER_TEMPLATE_V2("InsTempBarrierRhdDpu", InsTempBarrierRhdDpu);

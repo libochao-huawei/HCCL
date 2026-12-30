@@ -58,7 +58,6 @@ struct Descriptor {
 struct MockResources {
     int hcommVersion = CANN_VERSION_NUM;
     std::string commName = "commA";
-    std::string algoEnv = "EmptyString";
     HcclDevType device = HcclDevType::DEV_TYPE_950;
     uint32_t remain = DEVICE_REMAIN;
     HcclResult callbackRegistrationResult = HCCL_SUCCESS;
@@ -104,7 +103,7 @@ struct MockResources {
     uint32_t endpointDieId = 0;
 };
 
-extern MockResources g_resources;
+extern thread_local MockResources g_resources;
 
 ResourceNumbers KernelNumbers();
 ContextKey MakeKey(HcclComm comm, const char* tag, CommEngine engine);

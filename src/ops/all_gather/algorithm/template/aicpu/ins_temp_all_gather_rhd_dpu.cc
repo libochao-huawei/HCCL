@@ -15,6 +15,7 @@
 #include "alg_v2_template_register.h"
 #include "channel.h"
 #include "dpu_alg_data_trans_wrapper.h"
+#include "exec_timeout_manager.h"
 #include "template_utils.h"
 
 namespace ops_hccl {
@@ -142,67 +143,91 @@ HcclResult InsTempAllGatherRHDDPU::KernelRun(
 
     CHK_RET(LocalDataCopy(tempAlgParams, templateResource));
 
-    // eager 窗口守卫：构造前置于 End 调用，接管 End 调用至显式恢复之间的全部 5 个中间错误
-    // 出口（End/HcommThreadSynchronize/HcommSendRequest/HcommWaitResponse 失败、recvMsgId
-    // 不一致），提前 return 时由析构兜底恢复 batch；成功路径构造/Dismiss 零副作用，行为不变
-    BatchModeGuard batchGuard(param.algTag);
+    if (templateResource.isDpuThreadEnabled) {
+        // DPU 线程新路径：不切 batch/eager、不经共享内存，只以四步握手驱动 DPU 线程搬运
+        // 回填真实 dtype：tempAlgParams.dataType 停留默认 INT8，切片元素数须按 param.DataDes.dataType 折算
+        TemplateDataParams dpuAlgParams = tempAlgParams;
+        dpuAlgParams.dataType = param.DataDes.dataType;
+        ThreadHandle main = templateResource.threads[0];
+        ThreadHandle dpuThread = templateResource.dpuThread;
+        u32 execTimeout = ExecTimeoutManager::Instance().GetExecTimeout();
+        // ① 开工信号：投递到主流队列，主流执行到此处才向 DPU 线程 notify 索引 0 发信号
+        CHK_RET(static_cast<HcclResult>(HcommThreadNotifyRecordOnThread(main, dpuThread, HOST_DPU_THREAD_NOTIFY_IDX)));
+        // ② 就位等待：投递到 DPU 线程队列，DPU 线程阻塞至 ① 真正执行
+        CHK_RET(
+            static_cast<HcclResult>(HcommThreadNotifyWaitOnThread(dpuThread, HOST_DPU_THREAD_NOTIFY_IDX, execTimeout)));
+        // ③ 搬运：三相位数据面循环以 thread = dpuThread 投递到 DPU 线程队列
+        CHK_RET(RunAllGatherRHDDpu(
+            dpuAlgParams, templateResource.channels, dpuThread, templateResource.isHcommChannelDrainSupported));
+        // ④ 完工信号：DPU 执行完搬运后向主流的预留索引发信号，主流在该索引上等待
+        CHK_RET(static_cast<HcclResult>(
+            HcommThreadNotifyRecordOnThread(dpuThread, main, templateResource.dpuThreadNotifyIdxOnMain)));
+        CHK_RET(static_cast<HcclResult>(
+            HcommThreadNotifyWaitOnThread(main, templateResource.dpuThreadNotifyIdxOnMain, execTimeout)));
+    } else {
+        // eager 窗口守卫：构造前置于 End 调用，接管 End 调用至显式恢复之间的全部 5 个中间错误
+        // 出口（End/HcommThreadSynchronize/HcommSendRequest/HcommWaitResponse 失败、recvMsgId
+        // 不一致），提前 return 时由析构兜底恢复 batch；成功路径构造/Dismiss 零副作用，行为不变
+        BatchModeGuard batchGuard(param.algTag);
 
-    // 转换成eager-mode，保障AICPU指令下发执行完成
-    if (HcommBatchModeEnd(param.algTag) != HCCL_SUCCESS) {
-        HCCL_ERROR("[InsTempAllGatherRHDDPU] failed set eager mode, tag is %s.", param.algTag);
-        return HCCL_E_INTERNAL;
-    }
+        // 转换成eager-mode，保障AICPU指令下发执行完成
+        if (HcommBatchModeEnd(param.algTag) != HCCL_SUCCESS) {
+            HCCL_ERROR("[InsTempAllGatherRHDDPU] failed set eager mode, tag is %s.", param.algTag);
+            return HCCL_E_INTERNAL;
+        }
 
-    if (HcommThreadSynchronize(templateResource.threads[0]) != 0) {
-        HCCL_ERROR("[InsTempAllGatherRHDDPU] HcommThreadSynchronize failed");
-        return HCCL_E_INTERNAL;
-    }
+        if (HcommThreadSynchronize(templateResource.threads[0]) != 0) {
+            HCCL_ERROR("[InsTempAllGatherRHDDPU] HcommThreadSynchronize failed");
+            return HCCL_E_INTERNAL;
+        }
 
-    DPURunInfo dpuRunInfo;
-    dpuRunInfo.execTimeout = param.opConfig.execTimeout;
-    dpuRunInfo.templateName = "InsTempAllGatherRHDDPU";
-    dpuRunInfo.tempAlgParams = tempAlgParams;
-    // 回填真实 dtype（对齐 ins_temp_reduce_scatter_nhr_dpu.cc 先例）：两绑定 executor 不显式赋值
-    // TemplateDataParams.dataType，基类口径为 param.DataDes.dataType——序列化前回填对齐口径，
-    // DPU 侧 dataType_ 与 count_ 折算随之回到真实元素数语义；dataType 本就在序列化字段清单
-    // （template_utils.h 读写对），流格式零变化
-    dpuRunInfo.tempAlgParams.dataType = param.DataDes.dataType;
-    dpuRunInfo.channels = templateResource.channels;
-    dpuRunInfo.myRank = myRank_;
-    dpuRunInfo.subCommRanks = subCommRanks_;
-    auto dpuRunInfoSeqData = dpuRunInfo.Serialize();
+        DPURunInfo dpuRunInfo;
+        dpuRunInfo.execTimeout = param.opConfig.execTimeout;
+        dpuRunInfo.templateName = "InsTempAllGatherRHDDPU";
+        dpuRunInfo.tempAlgParams = tempAlgParams;
+        // 回填真实 dtype（对齐 ins_temp_reduce_scatter_nhr_dpu.cc 先例）：两绑定 executor 不显式赋值
+        // TemplateDataParams.dataType，基类口径为 param.DataDes.dataType——序列化前回填对齐口径，
+        // DPU 侧 dataType_ 与 count_ 折算随之回到真实元素数语义；dataType 本就在序列化字段清单
+        // （template_utils.h 读写对），流格式零变化
+        dpuRunInfo.tempAlgParams.dataType = param.DataDes.dataType;
+        dpuRunInfo.channels = templateResource.channels;
+        dpuRunInfo.myRank = myRank_;
+        dpuRunInfo.subCommRanks = subCommRanks_;
+        auto dpuRunInfoSeqData = dpuRunInfo.Serialize();
 
-    u32 sendMsgId = 0;
-    if (HcommSendRequest(
-            reinterpret_cast<uint64_t>(templateResource.npu2DpuShmemPtr), param.algTag,
-            static_cast<void*>(dpuRunInfoSeqData.data()), dpuRunInfoSeqData.size(), &sendMsgId)
-        != 0) {
-        HCCL_ERROR("[InsTempAllGatherRHDDPU] HcommSendRequest failed");
-        return HCCL_E_INTERNAL;
-    }
-    HCCL_INFO("[InsTempAllGatherRHDDPU] HcommSendRequest run over, sendMsgId[%u]", sendMsgId);
+        u32 sendMsgId = 0;
+        if (HcommSendRequest(
+                reinterpret_cast<uint64_t>(templateResource.npu2DpuShmemPtr), param.algTag,
+                static_cast<void*>(dpuRunInfoSeqData.data()), dpuRunInfoSeqData.size(), &sendMsgId)
+            != 0) {
+            HCCL_ERROR("[InsTempAllGatherRHDDPU] HcommSendRequest failed");
+            return HCCL_E_INTERNAL;
+        }
+        HCCL_INFO("[InsTempAllGatherRHDDPU] HcommSendRequest run over, sendMsgId[%u]", sendMsgId);
 
-    // 等待DPU数据传输，然后回写结果回来
-    void* recvData = nullptr;
-    u32 recvMsgId = 0;
-    if (HcommWaitResponse(reinterpret_cast<uint64_t>(templateResource.dpu2NpuShmemPtr), recvData, 0, &recvMsgId) != 0) {
-        HCCL_ERROR("[InsTempAllGatherRHDDPU] HcommWaitResponse failed");
-        return HCCL_E_INTERNAL;
-    }
-    HCCL_INFO("[InsTempAllGatherRHDDPU] HcommWaitResponse run over, recvMsgId[%u]", recvMsgId);
+        // 等待DPU数据传输，然后回写结果回来
+        void* recvData = nullptr;
+        u32 recvMsgId = 0;
+        if (HcommWaitResponse(reinterpret_cast<uint64_t>(templateResource.dpu2NpuShmemPtr), recvData, 0, &recvMsgId)
+            != 0) {
+            HCCL_ERROR("[InsTempAllGatherRHDDPU] HcommWaitResponse failed");
+            return HCCL_E_INTERNAL;
+        }
+        HCCL_INFO("[InsTempAllGatherRHDDPU] HcommWaitResponse run over, recvMsgId[%u]", recvMsgId);
 
-    if (recvMsgId != sendMsgId) {
-        HCCL_ERROR("[InsTempAllGatherRHDDPU] recvMsgId[%u] not equal to sendMsgId[%u]", recvMsgId, sendMsgId);
-        return HCCL_E_INTERNAL;
-    }
+        if (recvMsgId != sendMsgId) {
+            HCCL_ERROR("[InsTempAllGatherRHDDPU] recvMsgId[%u] not equal to sendMsgId[%u]", recvMsgId, sendMsgId);
+            return HCCL_E_INTERNAL;
+        }
 
-    // 将执行模式转换回到batch
-    // 先 Dismiss 再显式恢复：显式恢复失败时不做二次重试；恢复成功后 PostLocalCopy 的错误
-    // 出口不再触发重复 Start（模式已回 batch，重复 Start 会破坏 Start/End 配对）
-    batchGuard.Dismiss();
-    if (HcommBatchModeStart(param.algTag) != HCCL_SUCCESS) {
-        HCCL_ERROR("[InsTempAllGatherRHDDPU] failed set batch mode, tag is %s.", param.algTag);
-        return HCCL_E_INTERNAL;
+        // 将执行模式转换回到batch
+        // 先 Dismiss 再显式恢复：显式恢复失败时不做二次重试；恢复成功后 PostLocalCopy 的错误
+        // 出口不再触发重复 Start（模式已回 batch，重复 Start 会破坏 Start/End 配对）
+        batchGuard.Dismiss();
+        if (HcommBatchModeStart(param.algTag) != HCCL_SUCCESS) {
+            HCCL_ERROR("[InsTempAllGatherRHDDPU] failed set batch mode, tag is %s.", param.algTag);
+            return HCCL_E_INTERNAL;
+        }
     }
 
     CHK_RET(PostLocalCopy(tempAlgParams, templateResource));
@@ -291,18 +316,15 @@ InsTempAllGatherRHDDPU::PostLocalCopy(const TemplateDataParams& tempAlgParams, c
 }
 
 HcclResult InsTempAllGatherRHDDPU::RunAllGatherRHDDpu(
-    const TemplateDataParams& tempAlgParams, const std::map<u32, std::vector<ChannelInfo>>& channels)
+    const TemplateDataParams& tempAlgParams, const std::map<u32, std::vector<ChannelInfo>>& channels,
+    ThreadHandle thread, bool isDrainSupported)
 {
-#ifndef AICPU_COMPILE
-    // 域信息重建（镜像基类 PrepareKernelRun；DPU 侧实例无参构造，按本次卸载请求重建，无实例级
-    // 状态残留）：remote 分支不可达（AICPU 侧 KernelRun 已拒绝）、isDmaRead_ 恒 false（DPU 数据面
-    // 恒写模式，host-DPU 链路非 PCIE）
+    // 按本次请求重建域信息（remote 分支不可达、isDmaRead_ 恒 false）；新路径在 AICPU 侧实例上执行，
+    // 对成员的写入不影响其后的 PostLocalCopy
     tempAlgParams_ = tempAlgParams;
     dataType_ = tempAlgParams.dataType;
     isOutputCclBuff_ = (tempAlgParams.buffInfo.outBuffType == BufferType::HCCL_BUFFER);
-    // 显式置否（而非沿袭默认值）：remote 直写分支不接入 DPU 路径（AICPU 侧 KernelRun 已拒绝，
-    // 卸载请求不可能携带 remote=true），RhdSlotOffset 恒走非 remote 分支——基类同款
-    // PrepareKernelRun 重建语义的 DPU 侧收窄
+    // remote 直写分支不接入 DPU 路径，这里显式置否
     enableRemoteMemAccess_ = false;
     scopeRankSize_ = static_cast<u32>(subCommRanks_[0].size());
     u32 myAlgRank = 0;
@@ -324,28 +346,28 @@ HcclResult InsTempAllGatherRHDDPU::RunAllGatherRHDDpu(
     // 口径契约：① RPT 不计入——单份口径，只在 rpt==0 份累计（每 rpt 份独立同构，rpt>1 时
     // 打印为单份数）；② skipPrePhase=true 时 PRE 段未执行故计 0（与实际执行面一致）；
     // ③ 空步骤/空 tx 段计 0（空 tx 段不产生 slice）；④ 汇总打印 rankSize 用域内口径
-    // scopeRankSize_、stepNum 用 GetRhdStepNum(part1Info_.effectiveRankSize)。状态归属：
-    // DPU 侧实例无参构造、每次卸载请求重建域信息、无实例级状态残留（本函数域重建段注释
-    // 明示设计原则）——计数用本函数局部变量+RunStepDpu 出参传递，不加实例成员（与 AICPU 款
-    // totalWqeNum_ 成员形式的刻意差异，口径一致；且该成员为 private，DPU 子类本就不可达）
+    // scopeRankSize_、stepNum 用 GetRhdStepNum(part1Info_.effectiveRankSize)。状态归属：共享内存
+    // 老路径的实例由 DPU 侧无参构造、每次卸载请求重建域信息、无实例级状态残留——计数用本函数
+    // 局部变量+RunStepDpu 出参传递，不加实例成员（与 AICPU 款 totalWqeNum_ 成员形式的刻意差异，
+    // 口径一致；且该成员为 private，DPU 子类本就不可达）
     u32 totalWqeNum = 0;
     // 三相位（每 rpt 份独立；与基类 RunAllGatherRHD 镜像）：skipPrePhase 只跳 PRE——POST 恒执行
     // （被合并方须靠 POST 取回全量）；域内一致性契约由调用方保证，本任务两绑定恒 false
     for (u64 rpt = 0; rpt < tempAlgParams_.repeatNum; ++rpt) {
         u32 wqeCnt = 0; // 本步发送 WQE 数（RunStepDpu 出参，每步覆写）
         if (!tempAlgParams_.skipPrePhase) {
-            CHK_RET(RunStepDpu(preStep_, rpt, channels, wqeCnt));
+            CHK_RET(RunStepDpu(preStep_, rpt, channels, wqeCnt, thread, isDrainSupported));
             if (rpt == 0) {
                 totalWqeNum += wqeCnt; // 单份口径：只在 rpt==0 份累计（RPT 不计入）
             }
         }
         for (const RhdStepInfo& step : mainSteps_) {
-            CHK_RET(RunStepDpu(step, rpt, channels, wqeCnt));
+            CHK_RET(RunStepDpu(step, rpt, channels, wqeCnt, thread, isDrainSupported));
             if (rpt == 0) {
                 totalWqeNum += wqeCnt;
             }
         }
-        CHK_RET(RunStepDpu(postStep_, rpt, channels, wqeCnt));
+        CHK_RET(RunStepDpu(postStep_, rpt, channels, wqeCnt, thread, isDrainSupported));
         if (rpt == 0) {
             totalWqeNum += wqeCnt;
         }
@@ -355,14 +377,13 @@ HcclResult InsTempAllGatherRHDDPU::RunAllGatherRHDDpu(
         "totalWqeNum[%u]",
         myRank_, scopeRankSize_, GetRhdStepNum(part1Info_.effectiveRankSize),
         static_cast<u32>(tempAlgParams_.skipPrePhase), totalWqeNum);
-#endif
     return HCCL_SUCCESS;
 }
 
 HcclResult InsTempAllGatherRHDDPU::RunStepDpu(
-    const RhdStepInfo& step, const u64 rpt, const std::map<u32, std::vector<ChannelInfo>>& channels, u32& wqeCnt)
+    const RhdStepInfo& step, const u64 rpt, const std::map<u32, std::vector<ChannelInfo>>& channels, u32& wqeCnt,
+    ThreadHandle thread, bool isDrainSupported)
 {
-#ifndef AICPU_COMPILE
     // 出参全路径定值：空步骤（peer=INVALID 早退）计 0（口径契约：空段/未执行相位计 0）——
     // 覆写语义下防止调用方累加到上一步的陈旧值（block rank 的 PRE/POST 为空步骤路径）
     wqeCnt = 0;
@@ -412,15 +433,13 @@ HcclResult InsTempAllGatherRHDDPU::RunStepDpu(
     pairs.push_back(ctx);
     // 三阶段批量传输（空 tx 侧接收方仍 Record/NotifyWait、空 rx 侧发送方仍 Wait——wrapper 语义
     // 保证步骤级握手对称；空-空边已在上文 INVALID 拦截）
-    CHK_RET(DpuBatchTransfer(pairs));
-#endif
+    CHK_RET(DpuBatchTransfer(pairs, thread, isDrainSupported));
     return HCCL_SUCCESS;
 }
 
 HcclResult InsTempAllGatherRHDDPU::BuildStepSlicesDpu(
     const ChannelInfo& peerChannel, const RhdStepInfo& step, const u64 rpt, DpuTransferCtx& ctx)
 {
-#ifndef AICPU_COMPILE
     const u32 dataTypeSize = DATATYPE_SIZE_TABLE[dataType_];
     void* remoteBuff = peerChannel.remoteCclMem.addr; // remote 分支不可达（AICPU 侧已拒绝）
     void* localBuff = tempAlgParams_.buffInfo.hcclBuff.addr;
@@ -452,7 +471,6 @@ HcclResult InsTempAllGatherRHDDPU::BuildStepSlicesDpu(
         ctx.rxSrcSlices.emplace_back(remoteBuff, run.first, run.second, run.second / dataTypeSize);
         ctx.rxDstSlices.emplace_back(localBuff, run.first, run.second, run.second / dataTypeSize);
     }
-#endif
     return HCCL_SUCCESS;
 }
 

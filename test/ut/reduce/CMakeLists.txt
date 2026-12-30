@@ -142,9 +142,7 @@ target_compile_options(reduce_sequence_mesh_nhr_aicpu_reduce_test PRIVATE
 )
 
 target_compile_definitions(reduce_sequence_mesh_nhr_aicpu_reduce_test PRIVATE CANN_VERSION_NUM=${_UT_CANN_VERSION_NUM})
-# 仅对 4 个 RHD 模板实现源开 AICPU_COMPILE（host 侧重符号编译排除，链接闭包只剩
-# device 壳与 CalcCostCoeff/构造）；不用目标级定义——会把既有 NHR 注册的
-# REGISTER_ALG_ATTRS 也退化成空宏（attrs 注册查询返回空）
+# AICPU_COMPILE 只加在 4 个 RHD 模板源上，只跳过其中的 REGISTER_TEMPLATE_V2 注册
 set_source_files_properties(
     ${PROJECT_SOURCE_DIR}/src/ops/reduce_scatter/algorithm/template/aicpu/ins_temp_reduce_scatter_rhd.cc
     ${PROJECT_SOURCE_DIR}/src/ops/reduce_scatter/algorithm/template/aicpu/ins_temp_reduce_scatter_rhd_dpu_inter.cc

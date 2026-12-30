@@ -10,6 +10,7 @@
 
 #include "ins_temp_scatter_rhd_dpu_inter_node.h"
 #include "dpu_alg_nhr_opt_wrapper.h"
+#include "exec_timeout_manager.h"
 
 namespace ops_hccl {
 InsTempScatterRhdDpuInterNode::InsTempScatterRhdDpuInterNode(
@@ -105,73 +106,96 @@ HcclResult InsTempScatterRhdDpuInterNode::KernelRun(
         return HCCL_E_INTERNAL;
     }
 
-    // 非 2^N 多级流输入桥：置换入队于 eager 舞步之前，由其排空（暂存借用见 RearrangeToSigma）
+    // 非 2^N 多级流输入桥：置换先于两条路径入队（暂存借用见 RearrangeToSigma）
     CHK_RET(RearrangeToSigma(param, tempAlgParams, templateResource.threads));
 
-    // 转换成eager-mode，保障AICPU指令下发执行完成
-    if (HcommBatchModeEnd(param.algTag) != HCCL_SUCCESS) {
-        HCCL_ERROR("[InsTempScatterRhdDpuInterNode] failed set eager mode, tag is %s.", param.algTag);
-        return HCCL_E_INTERNAL;
+    if (templateResource.isDpuThreadEnabled) {
+        // DPU 线程新路径：不切 batch/eager、不经共享内存，只以四步握手驱动 DPU 线程搬运
+        // 回填真实 dtype：tempAlgParams.dataType 停留默认 INT8，切片元素数须按 param.DataDes.dataType 折算
+        TemplateDataParams dpuAlgParams = tempAlgParams;
+        dpuAlgParams.dataType = param.DataDes.dataType;
+        ThreadHandle main = templateResource.threads[0];
+        ThreadHandle dpuThread = templateResource.dpuThread;
+        u32 execTimeout = ExecTimeoutManager::Instance().GetExecTimeout();
+        // ① 开工信号：投递到主流队列，主流执行到此处才向 DPU 线程 notify 索引 0 发信号
+        CHK_RET(static_cast<HcclResult>(HcommThreadNotifyRecordOnThread(main, dpuThread, HOST_DPU_THREAD_NOTIFY_IDX)));
+        // ② 就位等待：投递到 DPU 线程队列，DPU 线程阻塞至 ① 真正执行
+        CHK_RET(
+            static_cast<HcclResult>(HcommThreadNotifyWaitOnThread(dpuThread, HOST_DPU_THREAD_NOTIFY_IDX, execTimeout)));
+        // ③ 搬运：数据面循环以 thread = dpuThread 投递到 DPU 线程队列
+        CHK_RET(RunRhdSteps(
+            templateResource.channels, dpuAlgParams, dpuThread, templateResource.isHcommChannelDrainSupported));
+        // ④ 完工信号：DPU 执行完搬运后向主流的预留索引发信号，主流在该索引上等待
+        CHK_RET(static_cast<HcclResult>(
+            HcommThreadNotifyRecordOnThread(dpuThread, main, templateResource.dpuThreadNotifyIdxOnMain)));
+        CHK_RET(static_cast<HcclResult>(
+            HcommThreadNotifyWaitOnThread(main, templateResource.dpuThreadNotifyIdxOnMain, execTimeout)));
+    } else {
+        // 转换成eager-mode，保障AICPU指令下发执行完成
+        if (HcommBatchModeEnd(param.algTag) != HCCL_SUCCESS) {
+            HCCL_ERROR("[InsTempScatterRhdDpuInterNode] failed set eager mode, tag is %s.", param.algTag);
+            return HCCL_E_INTERNAL;
+        }
+
+        // eager 窗口内的失败路径统一走单出口，确保 BatchModeStart 无条件恢复——
+        // 否则 algTag 停留在 eager 模式，后续同 tag 算子的 batch 语义被破坏
+        HcclResult eagerRet = HCCL_SUCCESS;
+        do {
+            if (HcommThreadSynchronize(templateResource.threads[0]) != 0) {
+                HCCL_ERROR("[InsTempScatterRhdDpuInterNode] HcommThreadSynchronize failed");
+                eagerRet = HCCL_E_INTERNAL;
+                break;
+            }
+
+            // 单 request 覆盖全部步骤：Scatter 为搬运型无步间交替，与既有 NHR DPU 模式一致
+            DPURunInfo dpuRunInfo;
+            dpuRunInfo.execTimeout = param.opConfig.execTimeout;
+            dpuRunInfo.templateName = "InsTempScatterRhdDpuInterNode";
+            dpuRunInfo.tempAlgParams = tempAlgParams;
+            // sequence 执行器不赋 dataType（默认 INT8），序列化前按 param 口径回填，device 侧 count 折算不失准
+            dpuRunInfo.tempAlgParams.dataType = param.DataDes.dataType;
+            dpuRunInfo.channels = templateResource.channels;
+            dpuRunInfo.myRank = myRank_;
+            dpuRunInfo.subCommRanks = subCommRanks_;
+            auto dpuRunInfoSeqData = dpuRunInfo.Serialize();
+
+            u32 sendMsgId = 0;
+            if (HcommSendRequest(
+                    reinterpret_cast<uint64_t>(templateResource.npu2DpuShmemPtr), param.algTag,
+                    static_cast<void*>(dpuRunInfoSeqData.data()), dpuRunInfoSeqData.size(), &sendMsgId)
+                != 0) {
+                HCCL_ERROR("[InsTempScatterRhdDpuInterNode] HcommSendRequest failed");
+                eagerRet = HCCL_E_INTERNAL;
+                break;
+            }
+            HCCL_INFO("[InsTempScatterRhdDpuInterNode] HcommSendRequest run over, sendMsgId[%u]", sendMsgId);
+
+            // 等待DPU数据传输，然后回写结果回来
+            void* recvData = nullptr;
+            u32 recvMsgId = 0;
+            if (HcommWaitResponse(reinterpret_cast<uint64_t>(templateResource.dpu2NpuShmemPtr), recvData, 0, &recvMsgId)
+                != 0) {
+                HCCL_ERROR("[InsTempScatterRhdDpuInterNode] HcommWaitResponse failed");
+                eagerRet = HCCL_E_INTERNAL;
+                break;
+            }
+            HCCL_INFO("[InsTempScatterRhdDpuInterNode] HcommWaitResponse run over, recvMsgId[%u]", recvMsgId);
+
+            if (recvMsgId != sendMsgId) {
+                HCCL_ERROR(
+                    "[InsTempScatterRhdDpuInterNode] recvMsgId[%u] not equal to sendMsgId[%u]", recvMsgId, sendMsgId);
+                eagerRet = HCCL_E_INTERNAL;
+                break;
+            }
+        } while (false);
+
+        // 将执行模式转换回到batch（无条件——eager 窗口内任一失败也须恢复）
+        if (HcommBatchModeStart(param.algTag) != HCCL_SUCCESS) {
+            HCCL_ERROR("[InsTempScatterRhdDpuInterNode] failed set batch mode, tag is %s.", param.algTag);
+            return HCCL_E_INTERNAL;
+        }
+        CHK_RET(eagerRet);
     }
-
-    // eager 窗口内的失败路径统一走单出口，确保 BatchModeStart 无条件恢复——
-    // 否则 algTag 停留在 eager 模式，后续同 tag 算子的 batch 语义被破坏
-    HcclResult eagerRet = HCCL_SUCCESS;
-    do {
-        if (HcommThreadSynchronize(templateResource.threads[0]) != 0) {
-            HCCL_ERROR("[InsTempScatterRhdDpuInterNode] HcommThreadSynchronize failed");
-            eagerRet = HCCL_E_INTERNAL;
-            break;
-        }
-
-        // 单 request 覆盖全部步骤：Scatter 为搬运型无步间交替，与既有 NHR DPU 模式一致
-        DPURunInfo dpuRunInfo;
-        dpuRunInfo.execTimeout = param.opConfig.execTimeout;
-        dpuRunInfo.templateName = "InsTempScatterRhdDpuInterNode";
-        dpuRunInfo.tempAlgParams = tempAlgParams;
-        // sequence 执行器不赋 dataType（默认 INT8），序列化前按 param 口径回填，device 侧 count 折算不失准
-        dpuRunInfo.tempAlgParams.dataType = param.DataDes.dataType;
-        dpuRunInfo.channels = templateResource.channels;
-        dpuRunInfo.myRank = myRank_;
-        dpuRunInfo.subCommRanks = subCommRanks_;
-        auto dpuRunInfoSeqData = dpuRunInfo.Serialize();
-
-        u32 sendMsgId = 0;
-        if (HcommSendRequest(
-                reinterpret_cast<uint64_t>(templateResource.npu2DpuShmemPtr), param.algTag,
-                static_cast<void*>(dpuRunInfoSeqData.data()), dpuRunInfoSeqData.size(), &sendMsgId)
-            != 0) {
-            HCCL_ERROR("[InsTempScatterRhdDpuInterNode] HcommSendRequest failed");
-            eagerRet = HCCL_E_INTERNAL;
-            break;
-        }
-        HCCL_INFO("[InsTempScatterRhdDpuInterNode] HcommSendRequest run over, sendMsgId[%u]", sendMsgId);
-
-        // 等待DPU数据传输，然后回写结果回来
-        void* recvData = nullptr;
-        u32 recvMsgId = 0;
-        if (HcommWaitResponse(reinterpret_cast<uint64_t>(templateResource.dpu2NpuShmemPtr), recvData, 0, &recvMsgId)
-            != 0) {
-            HCCL_ERROR("[InsTempScatterRhdDpuInterNode] HcommWaitResponse failed");
-            eagerRet = HCCL_E_INTERNAL;
-            break;
-        }
-        HCCL_INFO("[InsTempScatterRhdDpuInterNode] HcommWaitResponse run over, recvMsgId[%u]", recvMsgId);
-
-        if (recvMsgId != sendMsgId) {
-            HCCL_ERROR(
-                "[InsTempScatterRhdDpuInterNode] recvMsgId[%u] not equal to sendMsgId[%u]", recvMsgId, sendMsgId);
-            eagerRet = HCCL_E_INTERNAL;
-            break;
-        }
-    } while (false);
-
-    // 将执行模式转换回到batch（无条件——eager 窗口内任一失败也须恢复）
-    if (HcommBatchModeStart(param.algTag) != HCCL_SUCCESS) {
-        HCCL_ERROR("[InsTempScatterRhdDpuInterNode] failed set batch mode, tag is %s.", param.algTag);
-        return HCCL_E_INTERNAL;
-    }
-    CHK_RET(eagerRet);
 
     // 融合直通（fusedWithNextAgPhase，载体 localCopyFlag bit1）：跳过 PostLocalCopy——
     // 代表的 σ 双份布局留在 ccl 里给相邻 AG 续跑；不跳则被合并方读到未写入的 ccl
@@ -293,12 +317,10 @@ HcclResult InsTempScatterRhdDpuInterNode::DPUKernelRun(
     const TemplateDataParams& tempAlgParams, const std::map<u32, std::vector<ChannelInfo>>& channels, const u32 myRank,
     const std::vector<std::vector<uint32_t>>& subCommRanks)
 {
-#ifndef AICPU_COMPILE
     myRank_ = myRank;
     templateRankSize_ = subCommRanks[0].size();
     subCommRanks_ = subCommRanks;
     CHK_RET(RunRhdSteps(channels, tempAlgParams));
-#endif
     return HcclResult::HCCL_SUCCESS;
 }
 
@@ -348,9 +370,9 @@ HcclResult InsTempScatterRhdDpuInterNode::PostLocalCopy(
 }
 
 HcclResult InsTempScatterRhdDpuInterNode::RunRhdSteps(
-    const std::map<u32, std::vector<ChannelInfo>>& channels, const TemplateDataParams& tempAlgParams)
+    const std::map<u32, std::vector<ChannelInfo>>& channels, const TemplateDataParams& tempAlgParams,
+    ThreadHandle thread, bool isDrainSupported)
 {
-#ifndef AICPU_COMPILE
     SetRoot(tempAlgParams.root);
     u32 myAlgRank = 0;
     CHK_RET(GetAlgRank(myRank_, subCommRanks_[0], myAlgRank));
@@ -429,9 +451,8 @@ HcclResult InsTempScatterRhdDpuInterNode::RunRhdSteps(
             static_cast<u32>(step.phase), step.peerAlgRank, step.segStartUnit, step.segEndUnit, seg.offset, seg.len,
             ctx.txSrcSlices.size() + ctx.rxSrcSlices.size());
         std::vector<DpuTransferCtx> pairs = {ctx};
-        CHK_RET(DpuBatchTransfer(pairs));
+        CHK_RET(DpuBatchTransfer(pairs, thread, isDrainSupported));
     }
-#endif
     return HcclResult::HCCL_SUCCESS;
 }
 

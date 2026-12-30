@@ -71,7 +71,7 @@ TEST_F(ST_SCATTER_DPU_TEST, test_aicpu_scatter_mesh1dnhr_success_2x8_root0_int8_
 
 // ===== Scatter RHD（DPU 二级/三级，preferred-only：HCCL_ALGO 显式配置选路）=====
 // host-DPU 形态（ENABLE_HOSTDPU_FOR_LLT）下二级链式形态选中 DpuScatterSequenceMeshConcurRHD
-// （老路径：单次 DPURunInfo 共享内存请求 + DpuBatchTransfer 合并段）。
+// （模板按 isDpuThreadEnabled 分流，未设 ST_HCOMM_VERSION 时走老接口：单次 DPURunInfo 共享内存请求）。
 class ST_SCATTER_RHD_DPU_TEST : public ::testing::Test {
 protected:
     void SetUp() override

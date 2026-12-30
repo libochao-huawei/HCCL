@@ -44,6 +44,44 @@ struct BatchModeStats {
 
 BatchModeStats& BatchModeCounts();
 
+// 线程通知原语记录：用于断言 DPU 线程新路径的四步握手顺序、句柄与 notify 索引透传
+struct NotifyRecordCall {
+    ThreadHandle thread = 0;
+    ThreadHandle dstThread = 0;
+    u32 notifyIdx = 0;
+};
+
+struct NotifyWaitCall {
+    ThreadHandle thread = 0;
+    u32 notifyIdx = 0;
+    u32 timeOut = 0;
+};
+
+std::vector<NotifyRecordCall>& NotifyRecordCalls();
+std::vector<NotifyWaitCall>& NotifyWaitCalls();
+
+// DpuBatchTransfer 桩记录的一次传输：下发线程句柄、drain 支持标志与四张切片表的 (size_, count_)
+struct TransferSlice {
+    u64 size = 0;
+    u64 count = 0;
+};
+
+struct DpuTransferCall {
+    ThreadHandle thread = 0;
+    bool isDrainSupported = false;
+    std::vector<TransferSlice> txSrcSlices;
+    std::vector<TransferSlice> txDstSlices;
+    std::vector<TransferSlice> rxSrcSlices;
+    std::vector<TransferSlice> rxDstSlices;
+};
+
+std::vector<DpuTransferCall>& DpuTransferCalls();
+
+// 跨桩事件序列：按调用顺序记录 LocalCopy / 线程通知 / DPU 传输，断言握手与拷贝的相对时序
+enum class DpuThreadEvent { kLocalCopy, kNotifyRecord, kNotifyWait, kDpuTransfer };
+
+std::vector<DpuThreadEvent>& DpuThreadEvents();
+
 // HCOMM 原语返回值注入：覆盖 KernelRun 的 5 个中间错误出口
 void SetBatchModeStartResult(s32 result);
 void SetBatchModeEndResult(s32 result);
@@ -52,6 +90,10 @@ void SetSendRequestResult(s32 result);
 void SetWaitResponseResult(s32 result);
 void SetSendMsgId(u32 msgId);
 void SetWaitResponseMsgId(u32 msgId);
+// 共享内存老路径禁入开关：置位期间 HcommBatchModeEnd / HcommThreadSynchronize / HcommSendRequest
+// 的桩被调用即 ADD_FAILURE；DisarmShmemForbidden / ResetStubState 复位
+void ArmShmemForbidden();
+void DisarmShmemForbidden();
 void ResetStubState();
 
 // 构造最小被测实例：默认构造（注册表路径同款）+ 直写域成员（对齐 nhr UT 的 SetupTemplate 手法）

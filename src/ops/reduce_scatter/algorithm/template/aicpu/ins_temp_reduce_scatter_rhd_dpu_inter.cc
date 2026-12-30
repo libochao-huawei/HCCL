@@ -11,6 +11,7 @@
 #include "ins_temp_reduce_scatter_rhd_dpu_inter.h"
 #include "dpu_alg_nhr_opt_wrapper.h"
 #include "channel.h"
+#include "exec_timeout_manager.h"
 
 namespace ops_hccl {
 
@@ -109,15 +110,6 @@ HcclResult InsTempReduceScatterRhdDpuInter::KernelRun(
 {
     HCCL_INFO("[InsTempReduceScatterRhdDpuInter] KernelRun start");
 
-    // DPU Thread 四步握手新路径未在本迭代实现（见下方门控注释），框架置
-    // isDpuThreadEnabled 时快速失败——避免静默落老路径导致运行期挂起（新路径需线程级 notify 原语
-    // 与 DPU 线程句柄透传，非本迭代交付范围）
-    CHK_PRT_RET(
-        templateResource.isDpuThreadEnabled,
-        HCCL_ERROR("[InsTempReduceScatterRhdDpuInter][KernelRun] isDpuThreadEnabled DPU thread path not supported "
-                   "in this iteration."),
-        HcclResult::HCCL_E_NOT_SUPPORT);
-
     tempAlgParams_ = tempAlgParams;
     channels_ = templateResource.channels;
     dataType_ = param.DataDes.dataType;
@@ -189,47 +181,55 @@ HcclResult InsTempReduceScatterRhdDpuInter::KernelRun(
         static_cast<u32>(part1Info_.inPart1), static_cast<u32>(part1Info_.isRepresentative), part1Info_.pairedAlgRank,
         part1Info_.unitStart, flatSteps_.size(), 2 * static_cast<u64>(templateRankSize_));
 
-    // 新路径（DPU Thread 四步握手）门控分支位预留：本迭代按需求仅交付老路径，DPU Thread 四步
-    // 握手新路径未实现（后续阶段）；框架置 isDpuThreadEnabled 时由 KernelRun 入口快速失败守卫
-    // 拦截，置 false（本迭代现状）则按老路径执行。后续以 TemplateResource.isDpuThreadEnabled 门控
-    // 字段切换（需求 SD §2.2 双路径结构）。
-
     // 阶段一：全量镜像（rpt 升序：σ(i)·SS 恒落后于输入游标 (i+1)·ISS，三级位输入区与 scratch
     // 同块复用无读后写冲突——继承 device 基线已验证结论）
     CHK_RET(MirrorToScratch(templateResource.threads));
 
-    // 交换段前一次 batch 切换：镜像落地 + 保持 eager 至交换段结束（老路径无开工握手，步间定序
-    // 由每步完成屏障保证，DESIGN §3-D4）。切换后各错误返回前恢复 batch 模式
-    // （对齐 ins_temp_scatter_omnipipe_nhr_dpu.cc:166 先例——eager 泄漏影响后续算子批量提交性能）
-    if (HcommBatchModeEnd(param.algTag) != HCCL_SUCCESS) {
-        HCCL_ERROR("[InsTempReduceScatterRhdDpuInter] failed set eager mode, tag is %s.", param.algTag);
-        return HcclResult::HCCL_E_INTERNAL;
-    }
-    if (HcommThreadSynchronize(templateResource.threads[0]) != 0) {
-        HCCL_ERROR("[InsTempReduceScatterRhdDpuInter] HcommThreadSynchronize failed");
-        (void)HcommBatchModeStart(param.algTag);
-        return HcclResult::HCCL_E_INTERNAL;
-    }
+    if (templateResource.isDpuThreadEnabled) {
+        // 新路径：DPU 线程逐步握手搬运，不做 batch/eager 切换。dataType 回填真实类型：executor 不填该
+        // 字段，DPU 侧按它折算切片元素数
+        TemplateDataParams dpuAlgParams = tempAlgParams_;
+        dpuAlgParams.dataType = param.DataDes.dataType;
+        CHK_RET(RunStepsNewPath(dpuAlgParams, templateResource));
+    } else {
+        // 交换段前一次 batch 切换：镜像落地 + 保持 eager 至交换段结束（老路径无开工握手，步间定序
+        // 由每步完成屏障保证，DESIGN §3-D4）。切换后各错误返回前恢复 batch 模式
+        // （对齐 ins_temp_scatter_omnipipe_nhr_dpu.cc:166 先例——eager 泄漏影响后续算子批量提交性能）
+        if (HcommBatchModeEnd(param.algTag) != HCCL_SUCCESS) {
+            HCCL_ERROR("[InsTempReduceScatterRhdDpuInter] failed set eager mode, tag is %s.", param.algTag);
+            return HcclResult::HCCL_E_INTERNAL;
+        }
+        if (HcommThreadSynchronize(templateResource.threads[0]) != 0) {
+            HCCL_ERROR("[InsTempReduceScatterRhdDpuInter] HcommThreadSynchronize failed");
+            (void)HcommBatchModeStart(param.algTag);
+            return HcclResult::HCCL_E_INTERNAL;
+        }
 
-    // 阶段二~四：步进交替（每步「DPU 单条连续大块搬运 → 请求/响应握手 → AICPU LocalReduce → 完成屏障」；
-    // PRE/MAIN 落 recv 区后归约、POST 代表整块覆盖写直达被合并方 acc 槽）
-    if (RunStepsOldPath(param, templateResource) != HcclResult::HCCL_SUCCESS) {
-        (void)HcommBatchModeStart(param.algTag);
-        return HcclResult::HCCL_E_INTERNAL;
+        // 阶段二~四：步进交替（每步「DPU 单条连续大块搬运 → 请求/响应握手 → AICPU LocalReduce → 完成屏障」；
+        // PRE/MAIN 落 recv 区后归约、POST 代表整块覆盖写直达被合并方 acc 槽）
+        if (RunStepsOldPath(param, templateResource) != HcclResult::HCCL_SUCCESS) {
+            (void)HcommBatchModeStart(param.algTag);
+            return HcclResult::HCCL_E_INTERNAL;
+        }
     }
 
     // 阶段五：终态回搬（所有 rpt 统一在步进后递减序回搬——交叠证明继承 device 基线：输出区
     // output(A) ≥ j + r1·m0 + A·m0·m1 ≥ (2B+2)·m1 对 B ≤ A-1（需 m0 ≥ 2，框内 ≥ 2 rank 恒真），
     // recv 区扩张 2× 后证明仍成立；镜像升序 + 回搬递减两序不可混用）
     if (PostLocalCopy(templateResource.threads) != HcclResult::HCCL_SUCCESS) {
-        (void)HcommBatchModeStart(param.algTag);
+        // 只有老路径处于 eager 模式，返回前须恢复 batch
+        if (!templateResource.isDpuThreadEnabled) {
+            (void)HcommBatchModeStart(param.algTag);
+        }
         return HcclResult::HCCL_E_INTERNAL;
     }
 
-    // 交换段结束，回到 batch 模式（回搬已入队；后续算子任务由队列 FIFO 保序）
-    if (HcommBatchModeStart(param.algTag) != HCCL_SUCCESS) {
-        HCCL_ERROR("[InsTempReduceScatterRhdDpuInter] failed set batch mode, tag is %s.", param.algTag);
-        return HcclResult::HCCL_E_INTERNAL;
+    // 交换段结束，回到 batch 模式（回搬已入队；后续算子任务由队列 FIFO 保序）；新路径未切换过模式
+    if (!templateResource.isDpuThreadEnabled) {
+        if (HcommBatchModeStart(param.algTag) != HCCL_SUCCESS) {
+            HCCL_ERROR("[InsTempReduceScatterRhdDpuInter] failed set batch mode, tag is %s.", param.algTag);
+            return HcclResult::HCCL_E_INTERNAL;
+        }
     }
 
     HCCL_INFO("[InsTempReduceScatterRhdDpuInter] KernelRun end");
@@ -446,6 +446,55 @@ InsTempReduceScatterRhdDpuInter::RunStepsOldPath(const OpParam& param, const Tem
     return HcclResult::HCCL_SUCCESS;
 }
 
+// 新路径：每步以四步握手驱动 DPU 线程搬运，主流在完工等待之后再做本地归约
+HcclResult InsTempReduceScatterRhdDpuInter::RunStepsNewPath(
+    const TemplateDataParams& tempAlgParams, const TemplateResource& templateResource)
+{
+    const u32 stepCnt = static_cast<u32>(flatSteps_.size());
+    CHK_PRT_RET(
+        stepCnt == 0, HCCL_ERROR("[InsTempReduceScatterRhdDpuInter][RunStepsNewPath] empty flat steps."),
+        HcclResult::HCCL_E_INTERNAL);
+
+    ThreadHandle main = templateResource.threads[0];
+    ThreadHandle dpuThread = templateResource.dpuThread;
+    u32 execTimeout = ExecTimeoutManager::Instance().GetExecTimeout();
+    for (u32 idx = 0; idx < stepCnt; idx++) {
+        const RhdStepInfo& step = flatSteps_[idx];
+        u32 peerAlgRank = INVALID_VALUE_RANKID;
+        CHK_RET(ResolveStepPeer(templateRankSize_, part1Info_, step, peerAlgRank));
+        const u32 peerUserRank = subCommRanks_[0].at(peerAlgRank);
+        // 段字节经 σ unit 前缀推导，仅用于下方 DFX 日志
+        RhdSegBytes txSeg;
+        RhdSegBytes rxSeg;
+        CHK_RET(SegBytesOfUnits(step.txSegStart, step.txSegEnd, txSeg));
+        CHK_RET(SegBytesOfUnits(step.rxSegStart, step.rxSegEnd, rxSeg));
+
+        // DFX 步骤表日志（AC-4 任务数口径：每相位每对端 1 条 WQE，单条长度 = 段字节数）
+        HCCL_INFO(
+            "[InsTempReduceScatterRhdDpuInter][RunStep] step[%u/%u] phase[%u] peerAlgRank[%u] peerUserRank[%u] "
+            "txSeg[%u,%u) rxSeg[%u,%u) txLen[%llu] rxLen[%llu] wqeNum[1/peer].",
+            idx + 1, stepCnt, static_cast<u32>(step.phase), peerAlgRank, peerUserRank, step.txSegStart, step.txSegEnd,
+            step.rxSegStart, step.rxSegEnd, txSeg.len, rxSeg.len);
+
+        // ① 开工信号：投递到主流队列，主流执行到此处才向 DPU 线程 notify 索引 0 发信号
+        CHK_RET(static_cast<HcclResult>(HcommThreadNotifyRecordOnThread(main, dpuThread, HOST_DPU_THREAD_NOTIFY_IDX)));
+        // ② 就位等待：投递到 DPU 线程队列，DPU 线程阻塞至 ① 真正执行
+        CHK_RET(
+            static_cast<HcclResult>(HcommThreadNotifyWaitOnThread(dpuThread, HOST_DPU_THREAD_NOTIFY_IDX, execTimeout)));
+        // ③ 搬运：本步数据面投递到 DPU 线程队列
+        CHK_RET(RunStepTransfer(
+            idx, tempAlgParams, templateResource.channels, dpuThread, templateResource.isHcommChannelDrainSupported));
+        // ④ 完工信号：DPU 执行完搬运后向主流的预留索引发信号，主流在该索引上等待
+        CHK_RET(static_cast<HcclResult>(
+            HcommThreadNotifyRecordOnThread(dpuThread, main, templateResource.dpuThreadNotifyIdxOnMain)));
+        CHK_RET(static_cast<HcclResult>(
+            HcommThreadNotifyWaitOnThread(main, templateResource.dpuThreadNotifyIdxOnMain, execTimeout)));
+        // 完工等待之后归约：此时本步 recv 区的数据已由 DPU 线程搬运完成
+        CHK_RET(StepLocalReduce(templateResource.threads, step));
+    }
+    return HcclResult::HCCL_SUCCESS;
+}
+
 HcclResult
 InsTempReduceScatterRhdDpuInter::StepLocalReduce(const std::vector<ThreadHandle>& threads, const RhdStepInfo& step)
 {
@@ -542,16 +591,13 @@ HcclResult InsTempReduceScatterRhdDpuInter::PostLocalCopy(const std::vector<Thre
     return HcclResult::HCCL_SUCCESS;
 }
 
-// DPU 侧单步执行（host 进程内按名分发：HcclLaunchDPUKernel → REGISTER_TEMPLATE_V2 实例）。
-// 校验步骤游标后与本端同源重算步骤表，构造单对端 DpuTransferCtx（单条连续大块 = 1 条 WQE），
-// 委托 DpuBatchTransfer 三阶段协议（STEP_SYNC 前同步 → 写 + DATA_SIGNAL notify → Drain/Fence + 完工等待）。
+// 共享内存老路径的 DPU 侧入口（host 进程内按名分发：HcclLaunchDPUKernel → REGISTER_TEMPLATE_V2 实例）；
+// DPU 线程新路径不经过本函数，直接调用 RunStepTransfer。
 HcclResult InsTempReduceScatterRhdDpuInter::DPUKernelRun(
     const TemplateDataParams& tempAlgParams, const std::map<u32, std::vector<ChannelInfo>>& channels, const u32 myRank,
     const std::vector<std::vector<uint32_t>>& subCommRanks)
 {
-    // 防御校验置于 AICPU_COMPILE 守卫之外（不依赖 DPU 传输上下文，仅消费 template_utils RHD
-    // 函数族与下发参数，对齐 NhrDpu::DPUKernelRun 的入口校验位置）：host 侧单测可经
-    // AICPU_COMPILE 编译本模板并直接覆盖游标/步骤表防御路径；主机侧行为不变（校验恒执行）。
+    // 入口防御校验：子组与 rankSize、步骤游标、allRank* 三表长度、dataType 合法性，非法即显式报错
     CHK_PRT_RET(
         subCommRanks.empty() || subCommRanks[0].empty(),
         HCCL_ERROR("[InsTempReduceScatterRhdDpuInter][DPUKernelRun] subCommRanks is empty."), HcclResult::HCCL_E_PARA);
@@ -582,10 +628,7 @@ HcclResult InsTempReduceScatterRhdDpuInter::DPUKernelRun(
             tempAlgParams.allRankSliceSize.size(), tempAlgParams.allRankDispls.size(),
             tempAlgParams.allRankProcessedDataCount.size(), rankSize),
         HcclResult::HCCL_E_PARA);
-    // 元素字节数直接查表（dataType 由模板在序列化前补填——见
-    // RunStepsOldPath 组装 stepParams 时置 stepParams.dataType = param.DataDes.dataType，随
-    // tempAlgParams 序列化下发，非 executor 填），与 device 侧取值同源——避免从 allRank 份额除法
-    // 反推（变长份额带对齐填充时商≠真实宽度，静默错）
+    // dataType 随序列化请求下发（老路径由 RunStepsOldPath 回填），这里直接查表取元素字节数
     // 越界前置校验：DATATYPE_SIZE_TABLE 定长于 HCCL_DATA_TYPE_RESERVED，缺位时裸查表为数组越界读
     // （默认构造的 dataType 即 RESERVED）；HcclDataType 为有符号底层枚举，反序列化裸读可落入负值
     // 区间，经无符号化后一并落入拦截（同时封住上下界两个方向）
@@ -614,43 +657,81 @@ HcclResult InsTempReduceScatterRhdDpuInter::DPUKernelRun(
             flatSteps.size(), tempAlgParams.rhdStepCnt),
         HcclResult::HCCL_E_INTERNAL);
 
-#ifndef AICPU_COMPILE
-    const RhdStepInfo& step = flatSteps[tempAlgParams.rhdStepIdx];
+    // 老路径按默认线程句柄 0、不支持 drain 调用单步搬运；rank 信息存入成员，供其重算步骤表
+    myRank_ = myRank;
+    subCommRanks_ = subCommRanks;
+    return RunStepTransfer(tempAlgParams.rhdStepIdx, tempAlgParams, channels, 0, false);
+}
+
+// DPU 单步搬运（新老路径共用）：重算步骤表取第 stepIdx 步，构造单对端 DpuTransferCtx（单条连续大块 =
+// 1 条 WQE）并投递到线程 thread。三阶段协议：STEP_SYNC 前同步 → 写 + DATA_SIGNAL notify → Drain/Fence + 完工等待。
+HcclResult InsTempReduceScatterRhdDpuInter::RunStepTransfer(
+    u32 stepIdx, const TemplateDataParams& tempAlgParams, const std::map<u32, std::vector<ChannelInfo>>& channels,
+    ThreadHandle thread, bool isDrainSupported)
+{
+    const u32 rankSize = static_cast<u32>(subCommRanks_[0].size());
+    u32 myAlgRank = 0;
+    CHK_RET(GetAlgRank(myRank_, subCommRanks_[0], myAlgRank));
+    // 步骤表重算：与 KernelRun 的步骤表同源，下标即其在扁平步骤表中的位置
+    std::vector<RhdStepInfo> flatSteps;
+    CHK_RET(BuildRhdFlatSteps(rankSize, myAlgRank, tempAlgParams.rhdSkipPost, flatSteps));
+    CHK_PRT_RET(
+        static_cast<size_t>(stepIdx) >= flatSteps.size(),
+        HCCL_ERROR(
+            "[InsTempReduceScatterRhdDpuInter][RunStepTransfer] stepIdx[%u] out of range, stepCnt[%zu].", stepIdx,
+            flatSteps.size()),
+        HcclResult::HCCL_E_PARA);
+    const RhdStepInfo& step = flatSteps[stepIdx];
+
+    // 元素字节数查表前先校验下标：表定长于 HCCL_DATA_TYPE_RESERVED，越界下标会读到表外
+    CHK_PRT_RET(
+        static_cast<u32>(tempAlgParams.dataType) >= HCCL_DATA_TYPE_RESERVED,
+        HCCL_ERROR(
+            "[InsTempReduceScatterRhdDpuInter][RunStepTransfer] dataType[%d] out of range.",
+            static_cast<int>(tempAlgParams.dataType)),
+        HcclResult::HCCL_E_PARA);
+    const u64 dataTypeSize = DATATYPE_SIZE_TABLE[tempAlgParams.dataType];
+    CHK_PRT_RET(
+        dataTypeSize == 0,
+        HCCL_ERROR(
+            "[InsTempReduceScatterRhdDpuInter][RunStepTransfer] dataTypeSize is 0, dataType[%d].",
+            static_cast<int>(tempAlgParams.dataType)),
+        HcclResult::HCCL_E_PARA);
 
     // 角色与对端解析（与 AICPU 侧共用 ResolveStepPeer）
     RhdPart1Info info;
     CHK_RET(CalcRhdPart1Info(rankSize, myAlgRank, INVALID_VALUE_RANKID, info));
     u32 peerAlgRank = INVALID_VALUE_RANKID;
     CHK_RET(ResolveStepPeer(rankSize, info, step, peerAlgRank));
-    const u32 peerUserRank = subCommRanks[0].at(peerAlgRank);
+    const u32 peerUserRank = subCommRanks_[0].at(peerAlgRank);
 
     // 链路校验 + 取每对端首通道（host RoCE 只认 ROCE+HOST，对齐 Mesh DPU inter 模板链路校验式；
     // 标准 hostdpu 组网每对端 1 通道，多通道 DPU 切分为非目标）
     auto channelIt = channels.find(peerUserRank);
     CHK_PRT_RET(
         channelIt == channels.end() || channelIt->second.empty(),
-        HCCL_ERROR("[InsTempReduceScatterRhdDpuInter][DPUKernelRun] channel to rank[%u] is missing.", peerUserRank),
+        HCCL_ERROR("[InsTempReduceScatterRhdDpuInter][RunStepTransfer] channel to rank[%u] is missing.", peerUserRank),
         HcclResult::HCCL_E_INTERNAL);
     const ChannelInfo& link = channelIt->second[0];
     CHK_PRT_RET(
         !link.isValid || link.handle == 0 || link.locationType != EndpointLocType::ENDPOINT_LOC_TYPE_HOST
             || link.protocol != CommProtocol::COMM_PROTOCOL_ROCE,
         HCCL_ERROR(
-            "[InsTempReduceScatterRhdDpuInter][DPUKernelRun] invalid DPU channel to rank[%u], isValid[%d], "
+            "[InsTempReduceScatterRhdDpuInter][RunStepTransfer] invalid DPU channel to rank[%u], isValid[%d], "
             "handle[0x%llx], locationType[%d], protocol[%d].",
             peerUserRank, link.isValid, link.handle, link.locationType, link.protocol),
         HcclResult::HCCL_E_INTERNAL);
     CHK_PRT_RET(
         link.remoteCclMem.addr == nullptr,
         HCCL_ERROR(
-            "[InsTempReduceScatterRhdDpuInter][DPUKernelRun] remote CCL buffer of rank[%u] is null.", peerUserRank),
+            "[InsTempReduceScatterRhdDpuInter][RunStepTransfer] remote CCL buffer of rank[%u] is null.", peerUserRank),
         HcclResult::HCCL_E_INTERNAL);
 
     // 单步传输段构造（每步每对端单条连续大块 = 1 条 WQE，合并发送硬约束）；段偏移/长度经 σ unit
     // 前缀推导（RhdBuildUnitSizes/RhdSegToBytesAllRank，需求 5.1.1/5.2——不消费 sliceSize 寻址；
     // 均匀退化 = 段槽数·SS 与 stride 契约一致）；双端同号槽位对称：tx 落对端 recv 同号槽段，POST
     // 例外直达对端 acc shareSlot 覆盖写。零字节段（count==0 对端语义）不产 WQE。
-    // 五个相位分支抽为 BuildDpuStepCtx，DPUKernelRun 保留校验/解析/分派
+    // 五个相位分支抽为 BuildDpuStepCtx，本函数负责校验/解析/分派
     std::vector<u64> unitSizes;
     CHK_RET(RhdBuildUnitSizes(rankSize, tempAlgParams.allRankSliceSize, unitSizes));
     RhdSegBytes totalSeg;
@@ -674,29 +755,28 @@ HcclResult InsTempReduceScatterRhdDpuInter::DPUKernelRun(
     // STEP_SYNC 配对不破坏——段字节由全 rank 一致的 allRankSliceSize 推导，双端同值）
     if (ctx.txSrcSlices.empty() && ctx.rxSrcSlices.empty()) {
         HCCL_INFO(
-            "[InsTempReduceScatterRhdDpuInter][DPUKernelRun] step[%u/%u] all segments are zero bytes, skip transfer.",
-            tempAlgParams.rhdStepIdx + 1, tempAlgParams.rhdStepCnt);
+            "[InsTempReduceScatterRhdDpuInter][RunStepTransfer] step[%u/%u] all segments are zero bytes, skip "
+            "transfer.",
+            stepIdx + 1, static_cast<u32>(flatSteps.size()));
         return HcclResult::HCCL_SUCCESS;
     }
 
     // DFX 单步传输日志（AC-4 口径：每相位每对端 1 条 WQE、单条长度 = 段槽数·SS）
     HCCL_INFO(
-        "[InsTempReduceScatterRhdDpuInter][DPUKernelRun] step[%u/%u] myAlgRank[%u] peerAlgRank[%u] "
+        "[InsTempReduceScatterRhdDpuInter][RunStepTransfer] step[%u/%u] myAlgRank[%u] peerAlgRank[%u] "
         "peerUserRank[%u] txSeg[%u,%u) rxSeg[%u,%u) txSlices[%zu] rxSlices[%zu] singleLen[%llu].",
-        tempAlgParams.rhdStepIdx + 1, tempAlgParams.rhdStepCnt, myAlgRank, peerAlgRank, peerUserRank, step.txSegStart,
+        stepIdx + 1, static_cast<u32>(flatSteps.size()), myAlgRank, peerAlgRank, peerUserRank, step.txSegStart,
         step.txSegEnd, step.rxSegStart, step.rxSegEnd, ctx.txSrcSlices.size(), ctx.rxSrcSlices.size(),
         (ctx.txSrcSlices.empty() ? ctx.rxSrcSlices[0].size_ : ctx.txSrcSlices[0].size_));
 
     std::vector<DpuTransferCtx> pairs = {ctx};
-    CHK_RET(DpuBatchTransfer(pairs));
-#endif
+    CHK_RET(DpuBatchTransfer(pairs, thread, isDrainSupported));
     return HcclResult::HCCL_SUCCESS;
 }
 
 // 五相位切片构造（每相位每 rpt 至多各一条 tx/rx 大块；零字节段不产 WQE）
 HcclResult InsTempReduceScatterRhdDpuInter::BuildDpuStepCtx(DpuTransferCtx& ctx, const DpuStepCtxParam& p)
 {
-#ifndef AICPU_COMPILE
     const RhdStepInfo& step = *p.step;
     const RhdPart1Info& info = *p.info;
     const std::vector<u64>& unitSizes = *p.unitSizes;
@@ -779,7 +859,6 @@ HcclResult InsTempReduceScatterRhdDpuInter::BuildDpuStepCtx(DpuTransferCtx& ctx,
                 HcclResult::HCCL_E_INTERNAL);
         }
     }
-#endif
     return HcclResult::HCCL_SUCCESS;
 }
 

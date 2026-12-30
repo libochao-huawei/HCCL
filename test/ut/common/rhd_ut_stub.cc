@@ -19,12 +19,14 @@
 #include <map>
 #include <string>
 #include <vector>
+#include <gtest/gtest.h>
 #include "log.h"
 #include "hccl_sym_win_dl.h"
 #include "hcomm_primitives_dl.h"
 #include "alg_parse.h"
 #include "sal.h"
 #include "topo.h"
+#include "dpu_alg_nhr_opt_wrapper.h"
 
 // ============ log 门控 ============
 
@@ -174,7 +176,102 @@ struct UtChannelNotifyCall {
 };
 std::vector<UtChannelNotifyCall> g_utChannelNotifyCalls;
 
+// ============ DPU 线程新路径录制口：host 拷贝、线程 notify 原语与 DpuBatchTransfer 按发生顺序记入事件表，
+// ============ 供 RHD DPU 模板 KernelRun 新路径的用例断言握手时序、下发线程与 drain 标志。单线程 UT 无需加锁。
+enum class UtDpuThreadEvent {
+    kLocalCopy,
+    kNotifyRecord,
+    kNotifyWait,
+    kDpuTransfer,
+};
+std::vector<UtDpuThreadEvent> g_utDpuThreadEvents;
+
+// 线程 notify 原语录制口：isRecord 区分发信号与等待；等待不消费 dstThread，发信号不消费 timeOut
+struct UtThreadNotifyCall {
+    bool isRecord;
+    ThreadHandle thread;
+    ThreadHandle dstThread;
+    uint32_t notifyIdx;
+    uint32_t timeOut;
+};
+std::vector<UtThreadNotifyCall> g_utThreadNotifyCalls;
+
+struct UtDpuTransferSlice {
+    uint64_t size;
+    uint64_t count;
+};
+
+// DpuBatchTransfer 桩的一次调用：下发线程、drain 支持标志与四张切片表的 (size_, count_)
+struct UtDpuBatchTransferCall {
+    ThreadHandle thread;
+    bool isDrainSupported;
+    std::vector<UtDpuTransferSlice> txSrcSlices;
+    std::vector<UtDpuTransferSlice> txDstSlices;
+    std::vector<UtDpuTransferSlice> rxSrcSlices;
+    std::vector<UtDpuTransferSlice> rxDstSlices;
+};
+std::vector<UtDpuBatchTransferCall> g_utDpuBatchTransferCalls;
+
+// 共享内存老路径原语的调用计数；g_utShmemPathForbidden 置位期间这些原语与 HcommSendRequest
+// 被调用即判用例失败
+struct UtShmemPathCallCounts {
+    uint32_t batchModeStart = 0;
+    uint32_t batchModeEnd = 0;
+    uint32_t threadSynchronize = 0;
+};
+UtShmemPathCallCounts g_utShmemPathCallCounts;
+bool g_utShmemPathForbidden = false;
+
+namespace ops_hccl {
+
+// DpuBatchTransfer 桩：记录 thread / isDrainSupported 与四张切片表的 (size_, count_)，恒返回成功。
+// 使用本桩的目标不再编译 dpu_alg_nhr_opt_wrapper.cc，否则与真实定义冲突
+HcclResult DpuBatchTransfer(std::vector<DpuTransferCtx>& pairs, ThreadHandle thread, bool isDrainSupported)
+{
+    auto recordSlices = [](const std::vector<DataSlice>& slices, std::vector<UtDpuTransferSlice>& out) {
+        for (const DataSlice& slice : slices) {
+            out.push_back(UtDpuTransferSlice{slice.size_, slice.count_});
+        }
+    };
+    for (const DpuTransferCtx& ctx : pairs) {
+        UtDpuBatchTransferCall call;
+        call.thread = thread;
+        call.isDrainSupported = isDrainSupported;
+        recordSlices(ctx.txSrcSlices, call.txSrcSlices);
+        recordSlices(ctx.txDstSlices, call.txDstSlices);
+        recordSlices(ctx.rxSrcSlices, call.rxSrcSlices);
+        recordSlices(ctx.rxDstSlices, call.rxDstSlices);
+        g_utDpuBatchTransferCalls.push_back(call);
+        g_utDpuThreadEvents.push_back(UtDpuThreadEvent::kDpuTransfer);
+    }
+    return HCCL_SUCCESS;
+}
+
+// BatchTransferNHR 桩：仅满足 NHR DPU 模板的链接，恒返回成功
+HcclResult BatchTransferNHR(
+    const AicpuNHRStepInfo& stepInfo, const std::map<u32, std::vector<ChannelInfo>>& channels,
+    const TemplateDataParams& tempAlgParam, u32 templateRankSize, ThreadHandle thread, bool isDrainSupported)
+{
+    (void)stepInfo;
+    (void)channels;
+    (void)tempAlgParam;
+    (void)templateRankSize;
+    (void)thread;
+    (void)isDrainSupported;
+    return HCCL_SUCCESS;
+}
+
+} // namespace ops_hccl
+
 // ============ 外部 C 接口（设备类型 / batch 模式切换 / 批量传输原语） ============
+
+// 禁令置位期间，共享内存老路径的原语被调用即判用例失败
+static void UtReportShmemPathCall(const char* primitive)
+{
+    if (g_utShmemPathForbidden) {
+        ADD_FAILURE() << primitive << " must not be called on the DPU thread path";
+    }
+}
 
 extern "C" {
 HcclResult HcclGetDeviceType(HcclDevType& devType)
@@ -208,12 +305,16 @@ HcclResult HcclEngineCtxCreate(HcclComm comm, const char* ctxTag, CommEngine eng
 int32_t HcommBatchModeEnd(const char* tag)
 {
     (void)tag;
+    g_utShmemPathCallCounts.batchModeEnd++;
+    UtReportShmemPathCall("HcommBatchModeEnd");
     return 0;
 }
 
 int32_t HcommBatchModeStart(const char* tag)
 {
     (void)tag;
+    g_utShmemPathCallCounts.batchModeStart++;
+    UtReportShmemPathCall("HcommBatchModeStart");
     return 0;
 }
 
@@ -222,6 +323,8 @@ int32_t HcommBatchModeStart(const char* tag)
 int32_t HcommThreadSynchronize(ThreadHandle thread)
 {
     (void)thread;
+    g_utShmemPathCallCounts.threadSynchronize++;
+    UtReportShmemPathCall("HcommThreadSynchronize");
     return 0;
 }
 
@@ -231,6 +334,7 @@ int32_t HcommSendRequest(uint64_t handle, const char* msgTag, const void* src, s
     (void)msgTag;
     (void)src;
     (void)sizeByte;
+    UtReportShmemPathCall("HcommSendRequest");
     if (msgId != nullptr) {
         *msgId = 42u;
     }
@@ -315,7 +419,7 @@ int32_t HcommWriteWithNotifyNbiOnThread(
 }
 
 // LocalCopy 实参录制口（wrapper 层已合成 addr+offset）：供 PostLocalCopy 契约 UT 反推
-// DataSlice 偏移。单线程 UT 无需加锁。定义与测试文件中的声明保持一致（ODR）。
+// DataSlice 偏移，并按发生顺序记入事件表。单线程 UT 无需加锁。定义与测试文件中的声明保持一致（ODR）。
 struct UtLocalCopyCall {
     const void* src;
     void* dst;
@@ -327,6 +431,7 @@ int32_t HcommLocalCopyOnThread(ThreadHandle thread, void* dst, const void* src, 
 {
     (void)thread;
     g_utLocalCopyCalls.push_back(UtLocalCopyCall{src, dst, len});
+    g_utDpuThreadEvents.push_back(UtDpuThreadEvent::kLocalCopy);
     return 0;
 }
 
@@ -342,21 +447,18 @@ int32_t HcommLocalReduceOnThread(
     return 0;
 }
 
+// 线程 notify 原语：按调用顺序记录实参并记入事件表，恒返回成功
 int32_t HcommThreadNotifyRecordOnThread(ThreadHandle thread, ThreadHandle dstThread, uint32_t dstNotifyIdx)
 {
-    (void)thread;
-    (void)dstThread;
-    (void)dstNotifyIdx;
+    g_utThreadNotifyCalls.push_back(UtThreadNotifyCall{true, thread, dstThread, dstNotifyIdx, 0});
+    g_utDpuThreadEvents.push_back(UtDpuThreadEvent::kNotifyRecord);
     return 0;
 }
 
-// master HostDpu 新方案重构（4dbf9150）在 NHR DPU inter-node 的 isDpuThreadEnabled 分支引入
-// 的线程 notify 原语；UT 闭包链接该模板但选路断言不触达数据面，桩为立即成功
 int32_t HcommThreadNotifyWaitOnThread(ThreadHandle thread, uint32_t notifyIdx, uint32_t timeOut)
 {
-    (void)thread;
-    (void)notifyIdx;
-    (void)timeOut;
+    g_utThreadNotifyCalls.push_back(UtThreadNotifyCall{false, thread, 0, notifyIdx, timeOut});
+    g_utDpuThreadEvents.push_back(UtDpuThreadEvent::kNotifyWait);
     return 0;
 }
 

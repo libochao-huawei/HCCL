@@ -18,8 +18,8 @@
 
 namespace ops_hccl {
 
-// all_gather RHD 递归折半倍增的 host-DPU 版：AICPU 侧装载/卸载与协议交互，网络三相位
-// （PRE 合并、MAIN 倍增、POST 回填）经共享内存卸载到 DPU 逐 run 直写对端 CCL 网格。
+// all_gather RHD 递归折半倍增的 host-DPU 版：AICPU 侧装载/卸载，网络三相位（PRE 合并、MAIN 倍增、POST 回填）
+// 由 DPU 搬运——isDpuThreadEnabled 时经 DPU 线程握手驱动，否则经共享内存卸载。
 // 公有继承 InsTempAllGatherRHD 复用其全部同源数学（upstream 脚手架步骤表/σ 交错 owner 槽位
 // 公式/装载与卸载），仅覆写资源面与执行面：
 //   - CalcRes：CalcChannelRequestMesh1DHighestHostRoce 全互连申请（对域内全部 rank 申请最高
@@ -27,9 +27,9 @@ namespace ops_hccl {
 //     phys(v⊕2^k) 均为域内 rank）；
 //   - 资源面：单线程、无从流、无主从 notify（DPU 数据面同步 = DpuBatchTransfer 三阶段
 //     STEP_SYNC/DATA_SIGNAL）；
-//   - KernelRun：AICPU 侧 LocalDataCopy → eager 切换 → HcommSendRequest 卸载 DPURunInfo →
-//     HcommWaitResponse → HcommBatchModeStart → PostLocalCopy；enableRemoteMemAccess=true
-//     防御性拒绝（remote 直写分支不接入 DPU 路径）；
+//   - KernelRun：AICPU 侧 LocalDataCopy 后按 isDpuThreadEnabled 分流——DPU 线程新路径以四步握手
+//     驱动 DPU 线程搬运，共享内存老路径经 DPURunInfo 卸载——再 PostLocalCopy；
+//     enableRemoteMemAccess=true 防御性拒绝（remote 直写分支不接入 DPU 路径）；
 //   - DPUKernelRun：按域重建 RHD 步骤表后执行三相位循环（skipPrePhase 与基类 RunAllGatherRHD
 //     镜像门控），每步单对端 channels.at(peer)[0]、按步骤表展开 tx/rx 区段为 owner 槽位 run 表
 //     （公式与基类 BuildStepSlice 逐字节同源），每步一次 DpuBatchTransfer。
@@ -73,17 +73,16 @@ private:
     HcclResult LocalDataCopy(const TemplateDataParams& tempAlgParams, const TemplateResource& templateResource);
     // AICPU 侧卸载（CCL 别名跳过；真拷贝恒等回搬，公式与基类 PostLocalCopy 同源、NCH=1 退化）
     HcclResult PostLocalCopy(const TemplateDataParams& tempAlgParams, const TemplateResource& templateResource);
-    // DPU 侧三相位循环：按域重建 part1Info_/mainSteps_/preStep_/postStep_（镜像基类
-    // PrepareKernelRun），rpt → PRE（skipPrePhase 镜像门控）→ MAIN → POST；收尾汇总打印本 rank
-    // 发送 WQE 总数（局部变量+RunStepDpu 出参传递，不加实例成员——DPU 侧无实例级状态残留）
+    // 三相位循环：按域重建域信息与步骤表，rpt → PRE → MAIN → POST，收尾打印发送 WQE 总数。
+    // DPU 线程新路径由 KernelRun 以 thread=dpuThread 调用；共享内存老路径由 DPUKernelRun 以默认参数调用
     HcclResult RunAllGatherRHDDpu(
-        const TemplateDataParams& tempAlgParams, const std::map<u32, std::vector<ChannelInfo>>& channels);
-    // DPU 侧单步：对端换算（MAIN=虚拟序映射，PRE/POST=物理配对端）→ channels.at(peer)[0] →
-    // 步骤表区段展开为 DpuTransferCtx → DpuBatchTransfer（空步骤全跳过）。wqeCnt 出参=本步
-    // 发送 WQE 数（=txSrcSlices 条数，每 run 恰 1 条 DataSlice→1 条 WQE；对齐基类 RunStepRHD
-    // 的 wqeCntTotal 出参签名模式；空步骤/空 tx 段计 0——函数入口清零，全路径定值）
+        const TemplateDataParams& tempAlgParams, const std::map<u32, std::vector<ChannelInfo>>& channels,
+        ThreadHandle thread = 0, bool isDrainSupported = false);
+    // 单步：对端换算 → channels.at(peer)[0] → 步骤表区段展开为 DpuTransferCtx → DpuBatchTransfer
+    // （空步骤跳过，wqeCnt 计 0）；wqeCnt 出参=本步发送 WQE 数；thread / isDrainSupported 原样透传
     HcclResult RunStepDpu(
-        const RhdStepInfo& step, const u64 rpt, const std::map<u32, std::vector<ChannelInfo>>& channels, u32& wqeCnt);
+        const RhdStepInfo& step, const u64 rpt, const std::map<u32, std::vector<ChannelInfo>>& channels, u32& wqeCnt,
+        ThreadHandle thread, bool isDrainSupported);
     // 步骤表 tx/rx 区段 → owner 槽位 run 表 → DataSlice 列表（run 划分公式与基类
     // BuildStepSlice 的 buildRuns 逐字节同源；NCH=1 无多通道切分，每 run 恰 1 条 slice）
     HcclResult

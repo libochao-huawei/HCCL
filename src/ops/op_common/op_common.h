@@ -281,8 +281,8 @@ bool IsHostDpu(HcclComm comm);
 
 bool IsBarrierHostDpu(HcclComm comm);
 
-// 通信域非空配置优先，空值继承环境变量。
-// 生效配置含RHD或HCOMM版本不满足条件时使用共享内存请求接口，否则使用DPU线程接口。
+// RHD与其他DPU算子一致，仅由HCOMM版本门控，算法配置不参与判定。
+// HCOMM版本满足条件时使用DPU线程接口，否则使用共享内存请求接口。
 bool IsHostDpuThreadNewFlowEnabled(HcclComm comm);
 
 void CheckAndSetSymmetricMemory(OpParam& param);

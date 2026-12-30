@@ -73,16 +73,14 @@ static void RecordSelectedAlgo(const char* logBuffer)
 }
 
 // ---- HostDPU 新流程命中记录器（dpu thread）----
-// IsHostDpuThreadNewFlowEnabled（src/ops/op_common/op_common.cc）每次门控判定经 HCCL_INFO 打印
-// "[HostDPUFlow] comm[%p] HCCL_ALGO source[%s] config[%s] newFlow[%u]."。DlogInner/DlogRecord
-// 是 ST 全部日志的打印门禁前汇聚点，在门禁前轻量提取 "newFlow[1" 命中标记存入进程级布尔，
-// 供 testcase 断言 DPU 线程新流程真实生效.
+// IsHostDpuThreadNewFlowEnabled 的门控命中行 "[HostDPUFlow] comm[%p] newFlow[%u]." 经 DlogInner/DlogRecord
+// 打印；在日志门禁前提取 "newFlow[1" 标记存入进程级布尔，供 testcase 断言 DPU 线程新流程生效
 static std::mutex g_hostDpuFlowMutex;
 static bool g_hostDpuNewFlowHit = false;
 
 static void RecordHostDpuFlow(const char* logBuffer)
 {
-    // 门控命中日志："[HostDPUFlow] comm[%p] HCCL_ALGO source[%s] config[%s] newFlow[%u]."
+    // 门控命中日志："[HostDPUFlow] comm[%p] newFlow[%u]."
     if (strstr(logBuffer, "[HostDPUFlow]") == nullptr || strstr(logBuffer, "newFlow[1") == nullptr) {
         return;
     }
