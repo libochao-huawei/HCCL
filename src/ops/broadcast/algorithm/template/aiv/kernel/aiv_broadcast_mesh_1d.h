@@ -9,9 +9,20 @@
  */
 
 #include "aiv_communication_base_v2.h"
-#include "aiv_mesh_1d_common.h"
 
 using namespace AscendC;
+
+// 控核门限按卡数分档：32卡及以上32MB，16卡及以上4MB，其余2MB
+__aicore__ inline uint64_t GetBrDataLimit(uint32_t rankSize)
+{
+    if (rankSize >= 32U) {
+        return 32ULL * 1024ULL * 1024ULL;
+    }
+    if (rankSize >= 16U) {
+        return 4ULL * 1024ULL * 1024ULL;
+    }
+    return 2ULL * 1024ULL * 1024ULL;
+}
 
 class AivBroadcastMesh1D : public AivCommBase {
 public:
@@ -261,10 +272,10 @@ __aicore__ inline void AivBroadcastV2Mesh1D(KERNEL_ARGS_DEF)
         op.BarrierForFirstOP();
     }
     // Process/ProcessBigData 依赖 host CalNumBlocks 保证 numBlocks 为 rankSize 整数倍
-    const AivBroadcastPath path = SelectAivBroadcastPath(len * sizeof(T), rankSize, numBlocks);
-    if (path == AivBroadcastPath::CTRL_CORE) {
+    const uint64_t dataLimit = GetBrDataLimit(rankSize);
+    if (numBlocks < rankSize || (len * sizeof(T) <= dataLimit && rankSize <= BR_CTRL_CORE_LIMIT_RANK_SIZE)) {
         op.ProcessCtrlCore<T>(len, sliceId);
-    } else if (path == AivBroadcastPath::BIG_DATA) {
+    } else if (len * sizeof(T) >= dataLimit && rankSize > BR_BIGDATA_RANK_SIZE) {
         op.ProcessBigData<T>(len, sliceId);
     } else {
         op.Process<T>(len, sliceId, inputSliceStride);

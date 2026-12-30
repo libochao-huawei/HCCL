@@ -15,6 +15,7 @@
 #include <utility>
 #include <vector>
 #include "aiv_broadcast_mesh_1d.h"
+#include "aiv_mesh_1d_common.h"
 #include "aiv_test_helpers.h"
 
 namespace broadcast_aiv_test {
@@ -33,11 +34,12 @@ namespace {
 
     BroadcastPath ExpectedPath(const Config& cfg)
     {
-        const AivBroadcastPath path = SelectAivBroadcastPath(cfg.len * ELEM_BYTES, cfg.ranks, cfg.blocks);
-        if (path == AivBroadcastPath::CTRL_CORE) {
+        const ops_hccl::AivBroadcastPath path
+            = ops_hccl::SelectAivBroadcastPath(cfg.len * ELEM_BYTES, cfg.ranks, cfg.blocks);
+        if (path == ops_hccl::AivBroadcastPath::CTRL_CORE) {
             return BroadcastPath::CTRL_CORE;
         }
-        if (path == AivBroadcastPath::BIG_DATA) {
+        if (path == ops_hccl::AivBroadcastPath::BIG_DATA) {
             return BroadcastPath::BIG_DATA;
         }
         return BroadcastPath::PROCESS;
@@ -446,24 +448,24 @@ namespace {
     TEST(BroadcastAivHostGateTest, SelectsPathAndCoreBudget)
     {
         constexpr uint64_t MB = 1024ULL * 1024ULL;
-        EXPECT_EQ(GetBrDataLimit(8), 2ULL * MB);
-        EXPECT_EQ(GetBrDataLimit(16), 4ULL * MB);
-        EXPECT_EQ(GetBrDataLimit(32), 32ULL * MB);
-        EXPECT_EQ(SelectAivBroadcastPath(2 * MB, 4, 56), AivBroadcastPath::CTRL_CORE);
-        EXPECT_EQ(SelectAivBroadcastPath(2 * MB + 4, 4, 56), AivBroadcastPath::PROCESS);
-        EXPECT_EQ(SelectAivBroadcastPath(4 * MB, 16, 64), AivBroadcastPath::CTRL_CORE);
-        EXPECT_EQ(SelectAivBroadcastPath(4 * MB + 4, 16, 64), AivBroadcastPath::BIG_DATA);
-        EXPECT_EQ(SelectAivBroadcastPath(32 * MB + 4, 32, 64), AivBroadcastPath::BIG_DATA);
+        EXPECT_EQ(ops_hccl::GetBrDataLimit(8), 2ULL * MB);
+        EXPECT_EQ(ops_hccl::GetBrDataLimit(16), 4ULL * MB);
+        EXPECT_EQ(ops_hccl::GetBrDataLimit(32), 32ULL * MB);
+        EXPECT_EQ(ops_hccl::SelectAivBroadcastPath(2 * MB, 4, 56), ops_hccl::AivBroadcastPath::CTRL_CORE);
+        EXPECT_EQ(ops_hccl::SelectAivBroadcastPath(2 * MB + 4, 4, 56), ops_hccl::AivBroadcastPath::PROCESS);
+        EXPECT_EQ(ops_hccl::SelectAivBroadcastPath(4 * MB, 16, 64), ops_hccl::AivBroadcastPath::CTRL_CORE);
+        EXPECT_EQ(ops_hccl::SelectAivBroadcastPath(4 * MB + 4, 16, 64), ops_hccl::AivBroadcastPath::BIG_DATA);
+        EXPECT_EQ(ops_hccl::SelectAivBroadcastPath(32 * MB + 4, 32, 64), ops_hccl::AivBroadcastPath::BIG_DATA);
 
-        EXPECT_EQ(CalcBroadcastNumBlocks(2 * MB, 4, 56, false), 4u);
-        EXPECT_EQ(CalcBroadcastNumBlocks(2 * MB + 4, 4, 56, false), 8u);
-        EXPECT_EQ(CalcBroadcastNumBlocks(2 * MB + 4, 4, 56, true), 56u);
-        EXPECT_EQ(CalcBroadcastNumBlocks(2 * MB + 4, 4, 10, true), 8u);
-        EXPECT_EQ(CalcBroadcastNumBlocks(2 * MB + 4, 4, 6, false), 4u);
-        EXPECT_EQ(CalcBroadcastNumBlocks(2 * MB + 4, 4, 2, true), 2u);
-        EXPECT_EQ(CalcBroadcastNumBlocks(4 * MB + 4, 16, 64, false), 64u);
-        EXPECT_EQ(CalcBroadcastNumBlocks(4 * MB + 4, 16, 33, false), 32u);
-        EXPECT_EQ(CalcBroadcastNumBlocks(2 * MB, 4, 0, true), 0u);
+        EXPECT_EQ(ops_hccl::CalcBroadcastNumBlocks(2 * MB, 4, 56, false), 4u);
+        EXPECT_EQ(ops_hccl::CalcBroadcastNumBlocks(2 * MB + 4, 4, 56, false), 8u);
+        EXPECT_EQ(ops_hccl::CalcBroadcastNumBlocks(2 * MB + 4, 4, 56, true), 56u);
+        EXPECT_EQ(ops_hccl::CalcBroadcastNumBlocks(2 * MB + 4, 4, 10, true), 8u);
+        EXPECT_EQ(ops_hccl::CalcBroadcastNumBlocks(2 * MB + 4, 4, 6, false), 4u);
+        EXPECT_EQ(ops_hccl::CalcBroadcastNumBlocks(2 * MB + 4, 4, 2, true), 2u);
+        EXPECT_EQ(ops_hccl::CalcBroadcastNumBlocks(4 * MB + 4, 16, 64, false), 64u);
+        EXPECT_EQ(ops_hccl::CalcBroadcastNumBlocks(4 * MB + 4, 16, 33, false), 32u);
+        EXPECT_EQ(ops_hccl::CalcBroadcastNumBlocks(2 * MB, 4, 0, true), 0u);
     }
 
     TEST(BroadcastAivHostGateTest, ProcessAndBigDataBlocksAlignedToRankSize)
@@ -476,12 +478,12 @@ namespace {
             const uint64_t dataSize = (rank < 16 ? 2ULL : (rank < 32 ? 4ULL : 32ULL)) * MB + 4;
             for (uint32_t limit : limits) {
                 for (bool dual : duals) {
-                    const uint32_t blocks = CalcBroadcastNumBlocks(dataSize, rank, limit, dual);
+                    const uint32_t blocks = ops_hccl::CalcBroadcastNumBlocks(dataSize, rank, limit, dual);
                     if (blocks < rank) {
                         continue;
                     }
-                    const AivBroadcastPath path = SelectAivBroadcastPath(dataSize, rank, blocks);
-                    if (path == AivBroadcastPath::CTRL_CORE) {
+                    const ops_hccl::AivBroadcastPath path = ops_hccl::SelectAivBroadcastPath(dataSize, rank, blocks);
+                    if (path == ops_hccl::AivBroadcastPath::CTRL_CORE) {
                         continue;
                     }
                     EXPECT_EQ(blocks % rank, 0u)

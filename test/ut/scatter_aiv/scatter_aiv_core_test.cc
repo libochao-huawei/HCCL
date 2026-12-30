@@ -247,11 +247,11 @@ namespace {
 
     TEST(ScatterAivHostGateTest, CalcNumBlocksRespectsDualDieGate)
     {
-        EXPECT_EQ(CalcScatterNumBlocks(4, 56, false), 4u);
-        EXPECT_EQ(CalcScatterNumBlocks(4, 56, true), 56u);
-        EXPECT_EQ(CalcScatterNumBlocks(4, 2, false), 2u);
-        EXPECT_EQ(CalcScatterNumBlocks(4, 0, true), 0u);
-        EXPECT_EQ(CalcScatterNumBlocks(1, 56, false), 1u);
+        EXPECT_EQ(ops_hccl::CalcScatterNumBlocks(4, 56, false), 4u);
+        EXPECT_EQ(ops_hccl::CalcScatterNumBlocks(4, 56, true), 56u);
+        EXPECT_EQ(ops_hccl::CalcScatterNumBlocks(4, 2, false), 2u);
+        EXPECT_EQ(ops_hccl::CalcScatterNumBlocks(4, 0, true), 0u);
+        EXPECT_EQ(ops_hccl::CalcScatterNumBlocks(1, 56, false), 1u);
     }
 
 } // namespace

@@ -13,12 +13,7 @@
 
 #include <cstdint>
 
-#if defined(AIV_MESH_HOST_SIDE)
-#define AIV_MESH_INLINE inline
-#else
-#define AIV_MESH_INLINE __aicore__ inline
-#endif
-
+namespace ops_hccl {
 constexpr uint32_t BR_CTRL_CORE_LIMIT_RANK_SIZE = 64;
 constexpr uint32_t BR_BIGDATA_RANK_SIZE = 8;
 
@@ -28,8 +23,7 @@ enum class AivBroadcastPath {
     PROCESS,
 };
 
-// 控核门限按卡数分档：32卡及以上32MB，16卡及以上4MB，其余2MB
-AIV_MESH_INLINE uint64_t GetBrDataLimit(uint32_t rankSize)
+inline uint64_t GetBrDataLimit(uint32_t rankSize)
 {
     if (rankSize >= 32U) {
         return 32ULL * 1024ULL * 1024ULL;
@@ -40,7 +34,7 @@ AIV_MESH_INLINE uint64_t GetBrDataLimit(uint32_t rankSize)
     return 2ULL * 1024ULL * 1024ULL;
 }
 
-AIV_MESH_INLINE AivBroadcastPath SelectAivBroadcastPath(uint64_t dataSize, uint32_t rankSize, uint32_t numBlocks)
+inline AivBroadcastPath SelectAivBroadcastPath(uint64_t dataSize, uint32_t rankSize, uint32_t numBlocks)
 {
     const uint64_t dataLimit = GetBrDataLimit(rankSize);
     if (numBlocks < rankSize || (dataSize <= dataLimit && rankSize <= BR_CTRL_CORE_LIMIT_RANK_SIZE)) {
@@ -52,7 +46,7 @@ AIV_MESH_INLINE AivBroadcastPath SelectAivBroadcastPath(uint64_t dataSize, uint3
     return AivBroadcastPath::PROCESS;
 }
 
-AIV_MESH_INLINE uint32_t
+inline uint32_t
 CalcBroadcastNumBlocks(uint64_t dataSize, uint32_t rankSize, uint32_t numBlocksLimit, bool isDualDieEqualLink)
 {
     if (numBlocksLimit == 0 || rankSize == 0) {
@@ -70,7 +64,7 @@ CalcBroadcastNumBlocks(uint64_t dataSize, uint32_t rankSize, uint32_t numBlocksL
     return numBlocksLimit < maxBlocks ? numBlocksLimit : maxBlocks;
 }
 
-AIV_MESH_INLINE uint32_t CalcScatterNumBlocks(uint32_t rankSize, uint32_t numBlocksLimit, bool isDualDieEqualLink)
+inline uint32_t CalcScatterNumBlocks(uint32_t rankSize, uint32_t numBlocksLimit, bool isDualDieEqualLink)
 {
     if (numBlocksLimit == 0 || rankSize == 0) {
         return 0;
@@ -80,7 +74,6 @@ AIV_MESH_INLINE uint32_t CalcScatterNumBlocks(uint32_t rankSize, uint32_t numBlo
     }
     return numBlocksLimit < rankSize ? numBlocksLimit : rankSize;
 }
-
-#undef AIV_MESH_INLINE
+} // namespace ops_hccl
 
 #endif

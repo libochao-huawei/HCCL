@@ -11,9 +11,7 @@
 #include <algorithm>
 #include "hccl_aiv_utils.h"
 #include "aiv/aiv_temp_scatter_mesh_1D.h"
-#define AIV_MESH_HOST_SIDE
 #include "aiv_mesh_1d_common.h"
-#undef AIV_MESH_HOST_SIDE
 #include "cost_model.h"
 #include "config_log.h"
 

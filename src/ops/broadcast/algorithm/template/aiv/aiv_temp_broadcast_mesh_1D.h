@@ -12,9 +12,7 @@
 #define AIV_TEMP_ALL_BROADCAST_MESH_1D
 
 #include "aiv_alg_template_base.h"
-#define AIV_MESH_HOST_SIDE
 #include "aiv_mesh_1d_common.h"
-#undef AIV_MESH_HOST_SIDE
 #include "cost_model.h"
 #include "executor_base.h"
 #include "alg_data_trans_wrapper.h"
