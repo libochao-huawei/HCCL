@@ -147,6 +147,8 @@ SelectorStatus AllReduceAutoSelector::SelectMeshUBXAlgo(
             // 大数据量，用mesh+clos并行算法
             selectAlgName = "CcuMSAllReduceConcurMeshNHRMultiLink";
         }
+    } else if (topoInfo->userRankSize == OMNI_UBX_AR_RANK_NUM_EIGHT) { // 8P使用SOLE_MESH
+        selectAlgName = "CcuMSAllReduceSoleMesh";
     } else if (isClosNumMultipleOfMeshNum && !IsSmallData(dataSize)) {
         if (dataSize < OMNI_UBX_AR_MS_DATA_SIZE) {
             HCCL_DEBUG(

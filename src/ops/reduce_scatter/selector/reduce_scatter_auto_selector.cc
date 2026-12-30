@@ -162,6 +162,10 @@ SelectorStatus ReduceScatterAutoSelector::SelectMeshAlgoCcums(
             return SelectorStatus::NOT_MATCH;
         }
         // UBX机型
+        if (IsInputOutputOverlap(opParam) == true) { // CCU_MS 不支持 in-place 场景
+            HCCL_WARNING("[ReduceScatterAutoSelector] ccu ms mode does not support in-place.");
+            return SelectorStatus::NOT_MATCH;
+        }
         bool isMeshNumEqualToClosNum = false;
         bool isClosNumMultipleOfMeshNum = false;
         CHK_PRT_RET(
@@ -176,6 +180,8 @@ SelectorStatus ReduceScatterAutoSelector::SelectMeshAlgoCcums(
             } else { // 大数据量，用mesh+clos并行算法
                 selectAlgName = "CcuMSReduceScatterConcurMeshNHRMultiLink";
             }
+        } else if (topoInfo->userRankSize == RS_UBX_8P_RANK_SIZE) { // 8P使用SOLE_MESH
+            selectAlgName = CCU_MS_RS_SOLE_MESH_ALG_NAME;
         } else if (isClosNumMultipleOfMeshNum && !IsSmallData(dataSize)) {
             if (dataSize < OMNI_UBX_RS_MS_DATA_SIZE) {
                 HCCL_INFO(

@@ -98,6 +98,10 @@ SelectorStatus AllGatherAutoSelector::SelectMeshAlgo(
             return SelectorStatus::NOT_MATCH;
         }
         // UBX机型
+        CHK_PRT_RET(
+            IsInputOutputOverlap(opParam) == true,
+            HCCL_WARNING("[AllGatherAutoSelector] ccu_ms does not support in-place allgather."),
+            SelectorStatus::NOT_MATCH);
         bool isMeshNumEqualToClosNum = false;
         bool isClosNumMultipleOfMeshNum = false;
         CHK_PRT_RET(
