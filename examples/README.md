@@ -37,3 +37,7 @@
 
 - [自定义 AllGather 算子](./05_custom_ops_allgather)
 - [自定义 ReduceScatter 算子](./06_custom_ops_reduce_scatter)
+
+## Tuner调优插件
+
+- [Tuner Plugin（读取JSON配置修改cost table）](./07_tuner_plugin)

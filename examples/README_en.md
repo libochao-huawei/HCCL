@@ -37,3 +37,7 @@ This directory provides sample code for using the HCCL interface to implement co
 
 - [Custom AllGather Operator](./05_custom_ops_allgather)
 - [Custom ReduceScatter Operator](./06_custom_ops_reduce_scatter)
+
+## Tuner Plugin
+
+- [Tuner Plugin (Modify the cost table via a JSON configuration)](./07_tuner_plugin)
