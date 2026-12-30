@@ -116,20 +116,22 @@ public:
                 = reinterpret_cast<uint64_t>(GetGmIn(targetRank)) + (rank_ * len + innerDispls) * sizeof(T);
             uint64_t dstCclOutOffset
                 = reinterpret_cast<uint64_t>(myGmIn_) + cclBufferStride + (targetRank * len + innerDispls) * sizeof(T);
-            if (targetRank != 0) { // targetRank == 0 的那张卡，一会直接到output就可以了
-                CpGM2GM((__gm__ T*)dstCclOutOffset, (__gm__ T*)srcCclInOffset, recvCurCount);
-                PipeBarrier<PIPE_ALL>();
-            }
+
+            CpGM2GM((__gm__ T*)dstCclOutOffset, (__gm__ T*)srcCclInOffset, recvCurCount);
+            PipeBarrier<PIPE_ALL>();
             // 要写一个flag，后面做reduce需要用到
             Record(rank_, rankSize_ * coreNumPerRank + blockInedx, curTag);
 
-            // 把所有数据放到cclBuffer之后，开始本地做reduce
-            // 前面做过数据搬运的core现在是空闲状态，顺路帮忙做一下reduce
-            if (targetRank == 0) {
-                // 归约初值：rank0 数据（srcCclInOffset = card0 槽 rank_）已由上面的 WaitFlag(targetRank, ...)
-                // 保证就位， 直接覆盖 output 作为累加器初值
-                uint64_t usrOutOffset = output_ + innerDispls * sizeof(T);
-                CpGM2GM((__gm__ T*)usrOutOffset, (__gm__ T*)srcCclInOffset, recvCurCount);
+            // 每核负责本段第 targetRank 个子段
+            const uint64_t perSub = recvCurCount / rankSize_;
+            const uint64_t subInner = static_cast<uint64_t>(targetRank) * perSub;
+            const uint64_t subCount = (targetRank == rankSize_ - 1) ? (recvCurCount - subInner) : perSub;
+            if (subCount > 0) {
+                const uint64_t subOff = innerDispls + subInner;
+                uint64_t usrOutOffset = output_ + subOff * sizeof(T);
+                WaitFlag(rank_, rankSize_ * coreNumPerRank + coreIndex, curTag);
+                uint64_t slot0Off = reinterpret_cast<uint64_t>(myGmIn_) + cclBufferStride + subOff * sizeof(T);
+                CpGM2GM((__gm__ T*)usrOutOffset, (__gm__ T*)slot0Off, subCount);
                 PipeBarrier<PIPE_ALL>();
                 // 树形折叠（与 Aicpu 保序 RunLocalReduce 同序）：slot(dst) += slot(src)，dst==0 累加进 output_，dst>=1
                 // 累加进 cclBuffer 槽 零存储 flag 等待：源槽仅当 src >= k 时等待（[1,k)
@@ -152,15 +154,15 @@ public:
                         if (round == 0 || (round == 1 && dst >= firstRoundDstNum)) {
                             WaitFlag(rank_, rankSize_ * coreNumPerRank + dst * coreNumPerRank + coreIndex, curTag);
                         }
-                        uint64_t srcOff = reinterpret_cast<uint64_t>(myGmIn_) + cclBufferStride
-                                          + (src * len + innerDispls) * sizeof(T);
+                        uint64_t srcOff
+                            = reinterpret_cast<uint64_t>(myGmIn_) + cclBufferStride + (src * len + subOff) * sizeof(T);
                         if (dst == 0) {
-                            CpGM2GM((__gm__ T*)usrOutOffset, (__gm__ T*)srcOff, recvCurCount, reduceOp_);
+                            CpGM2GM((__gm__ T*)usrOutOffset, (__gm__ T*)srcOff, subCount, reduceOp_);
                         } else {
                             CpGM2GM(
                                 (__gm__ T*)(reinterpret_cast<uint64_t>(myGmIn_) + cclBufferStride
-                                            + (dst * len + innerDispls) * sizeof(T)),
-                                (__gm__ T*)srcOff, recvCurCount, reduceOp_);
+                                            + (dst * len + subOff) * sizeof(T)),
+                                (__gm__ T*)srcOff, subCount, reduceOp_);
                         }
                         PipeBarrier<PIPE_ALL>();
                     }

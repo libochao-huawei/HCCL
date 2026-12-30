@@ -12,13 +12,14 @@
 #define AIV_TEMP_ALL_BROADCAST_MESH_1D
 
 #include "aiv_alg_template_base.h"
+#define AIV_MESH_HOST_SIDE
+#include "aiv_mesh_1d_common.h"
+#undef AIV_MESH_HOST_SIDE
 #include "cost_model.h"
 #include "executor_base.h"
 #include "alg_data_trans_wrapper.h"
 
 namespace ops_hccl {
-
-constexpr uint32_t BR_CTRL_CORE_LIMIT_RANK_SIZE = 64;
 
 class AivTempBroadcastMesh1D : public AivAlgTemplateBase {
 public:
@@ -44,6 +45,9 @@ public:
         const OpParam& param, const TemplateDataParams& tempAlgParams,
         const TemplateResource& templateResource) override;
     HcclResult CalNumBlocks(u32& numBlocks, u64 dataSize, u32 numBlocksLimit) override;
+
+private:
+    bool isDualDieEqualLink_ = false;
 };
 } // namespace ops_hccl
 

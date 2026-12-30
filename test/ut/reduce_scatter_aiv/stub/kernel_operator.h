@@ -11,25 +11,6 @@
 #ifndef REDUCE_SCATTER_AIV_TEST_KERNEL_OPERATOR_H
 #define REDUCE_SCATTER_AIV_TEST_KERNEL_OPERATOR_H
 
-#include <cstdint>
+#include "../../common/aiv_stub/kernel_operator.h"
 
-#define __aicore__
-#define __gm__
-using GM_ADDR = uint8_t*;
-namespace AscendC {
-constexpr int PIPE_ALL = 0;
-inline void pipe_barrier(int) {}
-template <int pipe>
-inline void PipeBarrier()
-{}
-template <typename T>
-struct LocalTensor {};
-template <typename T>
-struct GlobalTensor {};
-struct DataCopyExtParams {};
-template <typename T>
-struct DataCopyPadExtParams {};
-inline void DataCopy(...) {}
-inline void DataCopyPad(...) {}
-} // namespace AscendC
 #endif

@@ -100,6 +100,10 @@ add_subdirectory(batch_send_recv_aiv)
 add_subdirectory(batch_send_recv_host)
 # reduce_scatter_aiv: RS 写语义 kernel（LocalTree / BigData）的 CPU 桩级覆盖，含 flag 依赖与输出平铺校验。
 add_subdirectory(reduce_scatter_aiv)
+# scatter_aiv: Scatter AIV kernel（按段多核与原路径）的 CPU 桩级覆盖，含 flag 依赖与输出平铺校验。
+add_subdirectory(scatter_aiv)
+# broadcast_aiv: Broadcast AIV kernel（按段多核与原路径）的 CPU 桩级覆盖，含 flag 依赖与输出平铺校验。
+add_subdirectory(broadcast_aiv)
 # reduce_aiv: Reduce pull 语义 kernel（MultiCore / MultiRank）的 CPU 桩级覆盖，
 # 含 flag 依赖与死锁、发布区不被归约写覆盖、跨卡读源已发布、root 输出平铺、SyncAll 配平校验。
 add_subdirectory(reduce_aiv)

@@ -17,6 +17,7 @@
 #include <vector>
 #include "aiv_reduce_scatter_local_tree_write.h"
 #include "aiv_reduce_scatter_local_tree_corectrl.h"
+#include "aiv_reduce_scatter_mesh_1d_bigdata.h"
 #include "aiv_reduce_scatter_mesh_1d_bigdata_write.h"
 
 namespace reduce_scatter_aiv_test {
@@ -365,6 +366,220 @@ namespace {
         }
         // 单字节类型下len较大, 保证双producer分支被覆盖。
         Validate<uint8_t>(KernelKind::BIG_DATA, Config{4, 16, 0, 1024});
+    }
+
+    template <typename T>
+    std::vector<Trace> RunBigDataRead(const Scenario& s)
+    {
+        std::vector<Trace> traces;
+        traces.reserve(s.cfg.ranks * s.launched);
+        for (uint32_t rank = 0; rank < s.cfg.ranks; ++rank) {
+            for (uint32_t block = 0; block < s.launched; ++block) {
+                traces.push_back(Trace{rank, block});
+                currentTrace = &traces.back();
+                AivReduceScatterV2Mesh1DBigData<T>(
+                    nullptr, Address(INPUT_BASE, rank), Address(OUTPUT_BASE, rank), rank, 0, s.cfg.ranks, s.cfg.count,
+                    0, 0, 0, 1, s.stride, s.stride, 1, 0, 0, s.cfg.blocks, true, nullptr, nullptr, nullptr, 0, false,
+                    true, 0, 0);
+            }
+        }
+        currentTrace = nullptr;
+        return traces;
+    }
+
+    // 校验非对称 BigData 读语义的子段覆盖、槽位地址及 flag 配对
+    template <typename T>
+    void CheckBigDataRead(const std::vector<Trace>& traces, const Scenario& s)
+    {
+        const uint32_t ranks = s.cfg.ranks;
+        const uint64_t lenBytes = s.lenBytes;
+        const uint64_t cclStride = lenBytes * ranks;
+        const uint64_t stageCoreNum = static_cast<uint64_t>(s.cfg.blocks) / ranks * ranks;
+        const uint64_t stage1CoreNum = ranks;
+        const uint64_t coreNumPerRank = stageCoreNum > stage1CoreNum ? (stageCoreNum - stage1CoreNum) / ranks : 0;
+        struct Segment {
+            uint64_t innerDisplsBytes = 0;
+            uint64_t recvBytes = 0;
+            bool hasSub = false;
+            uint64_t subOffBytes = 0;
+            uint64_t subCountBytes = 0;
+            uint64_t stagingCount = 0;
+        };
+        std::map<std::pair<uint32_t, uint64_t>, std::pair<uint64_t, uint64_t>> groupBases;
+        std::map<std::pair<uint32_t, uint64_t>, std::vector<std::pair<uint64_t, uint64_t>>> partitions;
+        for (const auto& trace : traces) {
+            const bool isConsumer = coreNumPerRank != 0 && trace.block >= stage1CoreNum && trace.block < stageCoreNum;
+            if (!isConsumer) {
+                if (trace.block >= stageCoreNum) {
+                    EXPECT_TRUE(trace.events.empty()) << "idle core must stay silent";
+                }
+                for (const auto& event : trace.events) {
+                    EXPECT_FALSE(event.reduce) << "producer/idle core must not reduce";
+                }
+                continue;
+            }
+            const uint64_t blockIndex = trace.block - stage1CoreNum;
+            const uint64_t targetRank = blockIndex / coreNumPerRank;
+            const uint64_t coreIndex = blockIndex % coreNumPerRank;
+            const uint64_t outputBase = Address(OUTPUT_BASE, trace.rank);
+            const uint64_t cclBase = Address(CCL_BASE, trace.rank);
+            const uint64_t cclOutBase = cclBase + cclStride;
+            Segment seg;
+            uint64_t directOutputs = 0;
+            uint64_t reduceCount = 0;
+            for (const auto& event : trace.events) {
+                if (event.kind != EventKind::COPY) {
+                    continue;
+                }
+                const bool toOutput = event.destination >= outputBase && event.destination < outputBase + lenBytes;
+                const bool toCclOut = event.destination >= cclOutBase && event.destination < cclOutBase + cclStride;
+                if (!event.reduce && toCclOut) {
+                    bool srcFound = false;
+                    for (uint32_t srcRank = 0; srcRank < ranks; ++srcRank) {
+                        const uint64_t srcBase = Address(CCL_BASE, srcRank);
+                        if (event.source < srcBase || event.source >= srcBase + cclStride) {
+                            continue;
+                        }
+                        srcFound = true;
+                        EXPECT_EQ(srcRank, targetRank) << "staging source rank mismatch";
+                        const uint64_t sliceBegin = srcBase + trace.rank * lenBytes;
+                        EXPECT_GE(event.source, sliceBegin);
+                        EXPECT_LE(event.source + event.bytes, sliceBegin + lenBytes);
+                        seg.innerDisplsBytes = event.source - sliceBegin;
+                        seg.recvBytes = event.bytes;
+                        ++seg.stagingCount;
+                        EXPECT_EQ(event.destination, cclOutBase + targetRank * lenBytes + seg.innerDisplsBytes);
+                        break;
+                    }
+                    EXPECT_TRUE(srcFound) << "staging copy source is not in cclIn";
+                    continue;
+                }
+                if (toOutput) {
+                    if (!event.reduce) {
+                        ++directOutputs;
+                        seg.hasSub = true;
+                        seg.subOffBytes = event.destination - outputBase;
+                        seg.subCountBytes = event.bytes;
+                        EXPECT_EQ(event.source, cclOutBase + seg.subOffBytes) << "output must be copied from slot 0";
+                    } else {
+                        ++reduceCount;
+                        EXPECT_TRUE(seg.hasSub) << "reduce output without initial copy";
+                        EXPECT_EQ(event.destination - outputBase, seg.subOffBytes) << "reduce output offset mismatch";
+                        EXPECT_EQ(event.bytes, seg.subCountBytes) << "reduce output size mismatch";
+                        bool srcOk = false;
+                        for (uint32_t srcSlot = 1; srcSlot < ranks; ++srcSlot) {
+                            if (event.source == cclOutBase + srcSlot * lenBytes + seg.subOffBytes) {
+                                srcOk = true;
+                                break;
+                            }
+                        }
+                        EXPECT_TRUE(srcOk) << "reduce output source slot mismatch";
+                    }
+                    continue;
+                }
+                if (event.reduce) {
+                    ++reduceCount;
+                    EXPECT_TRUE(seg.hasSub) << "reduce event without initial copy";
+                    EXPECT_EQ(event.bytes, seg.subCountBytes) << "reduce segment size mismatch";
+                    bool srcOk = false;
+                    bool dstOk = false;
+                    uint32_t srcSlot = 0;
+                    uint32_t dstSlot = 0;
+                    for (uint32_t slot = 1; slot < ranks; ++slot) {
+                        const uint64_t slotAddr = cclOutBase + slot * lenBytes + seg.subOffBytes;
+                        if (event.source == slotAddr) {
+                            srcOk = true;
+                            srcSlot = slot;
+                        }
+                        if (event.destination == slotAddr) {
+                            dstOk = true;
+                            dstSlot = slot;
+                        }
+                    }
+                    EXPECT_TRUE(srcOk) << "reduce source slot mismatch";
+                    EXPECT_TRUE(dstOk) << "reduce destination slot mismatch";
+                    EXPECT_NE(srcSlot, dstSlot) << "reduce source and destination slots must differ";
+                } else {
+                    ADD_FAILURE() << "unexpected non-reduce copy destination";
+                }
+            }
+            if (seg.stagingCount == 0) {
+                EXPECT_TRUE(trace.events.empty()) << "consumer with empty segment must stay silent";
+                continue;
+            }
+            EXPECT_EQ(seg.stagingCount, 1u) << "consumer must stage exactly one segment";
+            if (seg.hasSub) {
+                EXPECT_EQ(directOutputs, 1u) << "active sub-segment must copy slot0 to output once";
+                EXPECT_EQ(reduceCount, static_cast<uint64_t>(ranks - 1)) << "tree fold count mismatch";
+                EXPECT_GE(seg.subOffBytes, seg.innerDisplsBytes);
+                EXPECT_LE(seg.subOffBytes + seg.subCountBytes, seg.innerDisplsBytes + seg.recvBytes);
+                partitions[std::make_pair(trace.rank, coreIndex)].emplace_back(
+                    seg.subOffBytes, seg.subOffBytes + seg.subCountBytes);
+            } else {
+                EXPECT_EQ(directOutputs, 0u);
+                EXPECT_EQ(reduceCount, 0u);
+            }
+            const auto key = std::make_pair(trace.rank, coreIndex);
+            const auto base = std::make_pair(seg.innerDisplsBytes, seg.recvBytes);
+            if (groupBases.count(key) == 0) {
+                groupBases[key] = base;
+            } else {
+                EXPECT_EQ(groupBases[key].first, base.first) << "core segment base mismatch";
+                EXPECT_EQ(groupBases[key].second, base.second) << "core segment size mismatch";
+            }
+        }
+        for (const auto& group : groupBases) {
+            const uint64_t begin = group.second.first;
+            const uint64_t end = begin + group.second.second;
+            auto& ranges = partitions[group.first];
+            std::sort(ranges.begin(), ranges.end());
+            uint64_t expect = begin;
+            for (const auto& range : ranges) {
+                EXPECT_EQ(range.first, expect) << "sub-segment gap or overlap";
+                expect = range.second;
+            }
+            EXPECT_EQ(expect, end) << "sub-segments do not cover the core segment";
+        }
+        CheckOutputTiling(traces, ranks, s.lenBytes);
+        CheckCopyRegions(traces, s, 2 * ranks * s.lenBytes);
+        std::map<FlagKey, uint32_t> writers;
+        std::map<FlagKey, uint32_t> readers;
+        ResolveFlagDependencies(traces, ranks, writers, readers);
+        for (const auto& writer : writers) {
+            EXPECT_NE(readers.count(writer.first), 0u) << "recorded flag is never consumed";
+        }
+    }
+
+    template <typename T>
+    void ValidateBigDataRead(const Config& config)
+    {
+        const Scenario s = MakeScenario(config, sizeof(T));
+        const auto traces = RunBigDataRead<T>(s);
+        CheckBigDataRead<T>(traces, s);
+    }
+
+    TEST(ReduceScatterAivCoreTest, BigDataReadReduceSubSegment)
+    {
+        // 覆盖 rankSize 2/4/5/8/9 及非整除长度、空分片、rankSize=1
+        for (uint32_t ranks : {2u, 4u, 5u, 8u, 9u}) {
+            ValidateBigDataRead<uint32_t>(Config{ranks, ranks * 4, 0, 257});
+        }
+        ValidateBigDataRead<uint32_t>(Config{4, 16, 0, 4097});
+        ValidateBigDataRead<uint32_t>(Config{1, 8, 0, 4097});
+        ValidateBigDataRead<uint32_t>(Config{4, 16, 0, 1});
+        // blocks 非 rankSize 整数倍：16/17 号尾核空闲
+        ValidateBigDataRead<uint32_t>(Config{4, 18, 0, 257});
+        // 覆盖 int64_t/int8_t 元素宽度
+        ValidateBigDataRead<int64_t>(Config{4, 16, 0, 4097});
+        ValidateBigDataRead<int8_t>(Config{4, 16, 0, 4097});
+    }
+
+    TEST(ReduceScatterAivCoreTest, BigDataReadReduceSubSegmentHandlesUnalignedLen)
+    {
+        // 长度不能整除时，尾子段由最后一组承担，归约子段大小按实际切分结果校验。
+        ValidateBigDataRead<uint32_t>(Config{4, 16, 0, 4097});
+        ValidateBigDataRead<uint32_t>(Config{4, 16, 0, 100});
+        ValidateBigDataRead<uint32_t>(Config{2, 8, 0, 4097});
     }
 
     TEST(ReduceScatterAivCoreTest, BigDataWriteDoubleProducerNeedsNonEmptyPieces)

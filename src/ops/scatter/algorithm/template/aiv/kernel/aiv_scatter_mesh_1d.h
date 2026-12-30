@@ -12,6 +12,9 @@
 
 using namespace AscendC;
 
+// 多核路径每核最小分配字节数
+constexpr uint32_t SCATTER_MIN_BYTES_PER_CORE = 8 * 1024;
+
 template <typename T>
 class AivScatterMesh1D : public AivCommBase {
 public:
@@ -26,7 +29,15 @@ public:
         curTag_ = (static_cast<uint32_t>(tag_) << AIV_TAG_MOVE_RIGHT_BITS) | (sliceId & LOW_16_BITS);
     }
 
-    __aicore__ inline void Process() { ProcessCoreCtrl(); }
+    __aicore__ inline void Process()
+    {
+        const uint64_t n = coreNum_ / rankSize_;
+        if (len_ * sizeof(T) >= n * static_cast<uint64_t>(SCATTER_MIN_BYTES_PER_CORE) && numBlocks_ >= 2 * rankSize_) {
+            ProcessMultiCore();
+        } else {
+            ProcessCoreCtrl();
+        }
+    }
 
 private:
     __aicore__ inline void ProcessCoreCtrl()
@@ -73,6 +84,57 @@ private:
                 srcOffset_ = reinterpret_cast<uint64_t>(myGmIn_);
                 dstOffset_ = output_;
                 CpGM2GM((__gm__ T*)dstOffset_, (__gm__ T*)srcOffset_, len_);
+                pipe_barrier(PIPE_ALL);
+            }
+        }
+    }
+
+    // 均分 len_，尾段由最后一个核承担；offset/count 单位为元素
+    __aicore__ inline void CalcSegment(uint32_t coreIndex, uint32_t n, uint64_t& offset, uint64_t& count) const
+    {
+        const uint64_t perCore = len_ / n;
+        offset = static_cast<uint64_t>(coreIndex) * perCore;
+        count = (coreIndex == n - 1) ? (len_ - offset) : perCore;
+    }
+
+    // flag 槽位：preSync [2R, 3R)，数据区 [3R, 3R + R*n)；root 每对端 n 核推送，各卡前 n 核回拉
+    __aicore__ inline void ProcessMultiCore()
+    {
+        const uint32_t n = coreNum_ / rankSize_;
+        const uint32_t preSyncOffset = rankSize_ * 2;
+        const uint32_t dataFlagBase = preSyncOffset + rankSize_;
+        const uint32_t targetRank = coreIdx_ / n;
+        const uint32_t coreIndex = coreIdx_ % n;
+
+        uint64_t offset = 0;
+        uint64_t count = 0;
+        CalcSegment(coreIndex, n, offset, count);
+        const uint64_t byteOffset = offset * sizeof(T);
+
+        if (blockIdx_ == 0) {
+            Record(root_, preSyncOffset + rank_, curTag_);
+        }
+        pipe_barrier(PIPE_ALL);
+
+        // 第一跳：root 分段写入各目的 rank gmIn
+        if (rank_ == root_ && coreIdx_ < rankSize_ * n) {
+            WaitFlag(rank_, preSyncOffset + targetRank, curTag_);
+            if (count > 0) {
+                uint64_t src = input_ + targetRank * inputSliceStride_ + byteOffset;
+                uint64_t dst = reinterpret_cast<uint64_t>(GetGmIn(targetRank)) + byteOffset;
+                CpGM2GM((__gm__ T*)dst, (__gm__ T*)src, count);
+                pipe_barrier(PIPE_ALL);
+            }
+            Record(targetRank, dataFlagBase + rank_ * n + coreIndex, curTag_);
+        }
+
+        // 第二跳：各卡前 n 核将本段回拉到 output
+        if (blockIdx_ < n) {
+            WaitFlag(rank_, dataFlagBase + root_ * n + blockIdx_, curTag_);
+            if (count > 0) {
+                CpGM2GM(
+                    (__gm__ T*)(output_ + byteOffset), (__gm__ T*)(reinterpret_cast<uint64_t>(myGmIn_) + byteOffset),
+                    count);
                 pipe_barrier(PIPE_ALL);
             }
         }

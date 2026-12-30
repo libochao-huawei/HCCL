@@ -17,6 +17,7 @@ set(SOURCE_FILES
     ${PROJECT_SOURCE_DIR}/src/ops/op_common/algorithm/template/template_utils.cc
     ${PROJECT_SOURCE_DIR}/src/ops/op_common/algorithm/template/alg_v2_template_base.cc
     ${PROJECT_SOURCE_DIR}/src/ops/op_common/algorithm/template/registry/alg_v2_template_register.cc
+    ${PROJECT_SOURCE_DIR}/src/ops/op_common/topo_info/topo_host.cc
     ${PROJECT_SOURCE_DIR}/src/ops/barrier/algorithm/template/aicpu/barrier_rhd_utils.cc
     ${PROJECT_SOURCE_DIR}/src/ops/barrier/algorithm/template/aicpu/ins_temp_barrier_rhd_aicpu.cc
     ${PROJECT_SOURCE_DIR}/src/ops/barrier/algorithm/template/aicpu/ins_temp_barrier_rhd_dpu.cc
@@ -60,8 +61,20 @@ target_include_directories(template_utils_test PRIVATE
     "${ASCEND_HOME_PATH}/pkg_inc"
     "${ASCEND_HOME_PATH}/pkg_inc/base"
     "${ASCEND_HOME_PATH}/pkg_inc/hccl"
+    "${ASCEND_HOME_PATH}/pkg_inc/hcomm"
+    "${ASCEND_HOME_PATH}/pkg_inc/hcomm/ccu"
+    "${ASCEND_HOME_PATH}/pkg_inc/runtime"
+    "${ASCEND_HOME_PATH}/pkg_inc/runtime/runtime"
+    "${ASCEND_HOME_PATH}/pkg_inc/runtime/runtime/rts"
+    "${ASCEND_HOME_PATH}/pkg_inc/aicpu"
+    "${ASCEND_HOME_PATH}/pkg_inc/aicpu/common"
+    "${ASCEND_HOME_PATH}/pkg_inc/profiling"
     "${ASCEND_HOME_PATH}/include"
     "${ASCEND_HOME_PATH}/include/hccl"
+    "${ASCEND_HOME_PATH}/include/hcomm"
+    "${ASCEND_HOME_PATH}/include/hcomm/ccu"
+    "${ASCEND_HOME_PATH}/include/acl"
+    "${ASCEND_HOME_PATH}/include/acl/error_codes"
 )
 
 target_compile_options(template_utils_test PRIVATE

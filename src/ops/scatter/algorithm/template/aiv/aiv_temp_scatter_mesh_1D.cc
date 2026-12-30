@@ -11,6 +11,9 @@
 #include <algorithm>
 #include "hccl_aiv_utils.h"
 #include "aiv/aiv_temp_scatter_mesh_1D.h"
+#define AIV_MESH_HOST_SIDE
+#include "aiv_mesh_1d_common.h"
+#undef AIV_MESH_HOST_SIDE
 #include "cost_model.h"
 #include "config_log.h"
 
@@ -115,9 +118,10 @@ HcclResult AivTempScatterMesh1D::CalNumBlocks(u32& numBlocks, u64 dataSize, u32 
         HCCL_ERROR("[AivTempScatterMesh1D] numBlocksLimit is 0");
         return HcclResult::HCCL_E_NOT_SUPPORT;
     }
-    numBlocks = numBlocksLimit;
+    numBlocks = CalcScatterNumBlocks(tempRankSize_, numBlocksLimit, isDualDieEqualLink_);
     HCCL_CONFIG_INFO(
-        HCCL_ALG, "[AivTempScatterMesh1D] Actually use core num[%u], limit[%u]", numBlocks, numBlocksLimit);
+        HCCL_ALG, "[AivTempScatterMesh1D] Actually use core num[%u], limit[%u], dualDieEqualLink[%d]", numBlocks,
+        numBlocksLimit, isDualDieEqualLink_);
     return HcclResult::HCCL_SUCCESS;
 }
 
@@ -149,6 +153,7 @@ HcclResult AivTempScatterMesh1D::KernelRun(
     aivScatterArgs.isOpBase = (param.opMode == OpMode::OPBASE);
 
     u64 dataSize = tempAlgParams.sliceSize;
+    isDualDieEqualLink_ = templateResource.isDualDieEqualLink;
     CHK_RET(CalNumBlocks(aivScatterArgs.numBlocks, dataSize, param.numBlocksLimit));
 
     aivScatterArgs.inputSliceStride = tempAlgParams.inputSliceStride;

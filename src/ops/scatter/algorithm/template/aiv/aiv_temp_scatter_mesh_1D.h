@@ -43,6 +43,9 @@ public:
         const OpParam& param, const TemplateDataParams& tempAlgParams,
         const TemplateResource& templateResource) override;
     HcclResult CalNumBlocks(u32& numBlocks, u64 dataSize, u32 numBlocksLimit) override;
+
+private:
+    bool isDualDieEqualLink_ = false;
 };
 } // namespace ops_hccl
 

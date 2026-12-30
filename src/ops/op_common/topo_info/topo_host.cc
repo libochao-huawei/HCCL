@@ -864,6 +864,7 @@ HcclResult CalcTopoShape(HcclComm comm, TopoInfoWithNetLayerDetails* topoInfo)
     CHK_RET(ExtractTopoDetails(comm, topoInfo));
     CHK_RET(CalcLevel0TopoShape(comm, topoInfo));
     CHK_RET(Is2DieFullMesh(comm, topoInfo));
+    IsDualDieEqualLink(comm, topoInfo);
     CHK_RET(IsLevel0PcieMix(comm, topoInfo));
     CHK_RET(CalcLevel0MeshType(comm, topoInfo));
     CHK_RET(CalcTopLevelUboe(comm, topoInfo));
@@ -1238,6 +1239,96 @@ HcclResult Is2DieFullMesh(HcclComm comm, TopoInfoWithNetLayerDetails* topoInfo)
     }
     topoInfo->is2DieFullMesh = true;
     return HCCL_SUCCESS;
+}
+
+static bool CalcPeerPortGroupSize(HcclComm comm, u32 myRank, u32 remoteRank, u32 netLayer, u32& portGroupSize)
+{
+    CommLink* links = nullptr;
+    u32 linkNum = 0;
+    HcclResult ret = HcclRankGraphGetLinks(comm, netLayer, myRank, remoteRank, &links, &linkNum);
+    if (ret != HCCL_SUCCESS) {
+        HCCL_WARNING(
+            "[Topo][IsDualDieEqualLink] get links failed, local[%u], rmt[%u], ret[%d], keep false.", myRank, remoteRank,
+            ret);
+        return false;
+    }
+    if (linkNum == 0) {
+        HCCL_INFO(
+            "[Topo][IsDualDieEqualLink] no link from Local[%u] to Rmt[%u], in netLayer %u.", myRank, remoteRank,
+            netLayer);
+        return false;
+    }
+    if (links == nullptr) {
+        HCCL_WARNING(
+            "[Topo][IsDualDieEqualLink] links is null, local[%u], rmt[%u], linkNum[%u], keep false.", myRank,
+            remoteRank, linkNum);
+        return false;
+    }
+    portGroupSize = 0;
+    for (u32 linkIdx = 0; linkIdx < linkNum; linkIdx++) {
+        const CommLink& link = links[linkIdx];
+        if (link.linkAttr.linkProtocol != COMM_PROTOCOL_UB_MEM) {
+            continue;
+        }
+        EndpointAttrBwCoeff bwCoeff = 0;
+        ret = HcclRankGraphGetEndpointInfo(
+            comm, myRank, &link.srcEndpointDesc, ENDPOINT_ATTR_BW_COEFF, sizeof(EndpointAttrBwCoeff), &bwCoeff);
+        if (ret != HCCL_SUCCESS) {
+            HCCL_WARNING(
+                "[Topo][IsDualDieEqualLink] get bwCoeff failed, local[%u], rmt[%u], ret[%d], keep false.", myRank,
+                remoteRank, ret);
+            return false;
+        }
+        if (bwCoeff == 0) {
+            HCCL_WARNING(
+                "[Topo][IsDualDieEqualLink] bwCoeff is 0, local[%u], rmt[%u], keep false.", myRank, remoteRank);
+            return false;
+        }
+        portGroupSize += bwCoeff;
+    }
+    return true;
+}
+
+void IsDualDieEqualLink(HcclComm comm, TopoInfoWithNetLayerDetails* topoInfo)
+{
+    topoInfo->isDualDieEqualLink = false;
+    if (topoInfo->level0Topo != Level0Shape::MESH_1D) {
+        return;
+    }
+    const u32 myRank = topoInfo->userRank;
+    constexpr u32 netLayer = 0;
+    u32* ranks = nullptr;
+    u32 rankNum = 0;
+    HcclResult ret = HcclRankGraphGetRanksByLayer(comm, netLayer, &ranks, &rankNum);
+    if (ret != HCCL_SUCCESS) {
+        HCCL_WARNING("[Topo][IsDualDieEqualLink] get ranks failed, ret[%d], keep false.", ret);
+        return;
+    }
+    if (rankNum <= 2) {
+        return;
+    }
+    if (ranks == nullptr) {
+        HCCL_WARNING("[Topo][IsDualDieEqualLink] ranks is null, keep false.");
+        return;
+    }
+    for (u32 rankIdx = 0; rankIdx < rankNum; rankIdx++) {
+        const u32 remoteRank = ranks[rankIdx];
+        if (remoteRank == myRank) {
+            continue;
+        }
+        u32 portGroupSize = 0;
+        if (!CalcPeerPortGroupSize(comm, myRank, remoteRank, netLayer, portGroupSize)) {
+            return;
+        }
+        if (portGroupSize <= 1U) {
+            HCCL_INFO(
+                "[Topo][IsDualDieEqualLink] Local[%u] to Rmt[%u] portGroupSize[%u] <= 1.", myRank, remoteRank,
+                portGroupSize);
+            return;
+        }
+    }
+    topoInfo->isDualDieEqualLink = true;
+    HCCL_INFO("[Topo][IsDualDieEqualLink] Level 0 all peers portGroupSize > 1.");
 }
 
 HcclResult CalcLevel0MeshType(HcclComm comm, TopoInfoWithNetLayerDetails* topoInfo)

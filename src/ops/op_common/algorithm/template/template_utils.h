@@ -578,6 +578,7 @@ struct TemplateResource {
     std::vector<CcuKernelHandle> ccuKernels;
     std::vector<CcuKernelSubmitInfo> submitInfos;
     double dieSplitRatio = 0.0;
+    bool isDualDieEqualLink = false;
     void* npu2DpuShmemPtr;
     void* dpu2NpuShmemPtr;
     void* aivCommInfoPtr = nullptr;

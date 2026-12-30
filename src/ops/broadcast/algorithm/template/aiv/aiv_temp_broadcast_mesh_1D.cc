@@ -15,17 +15,6 @@
 namespace ops_hccl {
 constexpr u32 TWO_PHASE_DATA_FACTOR = 2;
 constexpr double NON_POD_CLOS_COST_FACTOR = 1.1;
-// Broadcast 控核算法切换门限按卡数分档：32卡及以上32MB，16卡及以上4MB，其余2MB
-static u64 GetBrDataLimit(u32 rankSize)
-{
-    if (rankSize >= 32U) {
-        return 32ULL * 1024ULL * 1024ULL;
-    }
-    if (rankSize >= 16U) {
-        return 4ULL * 1024ULL * 1024ULL;
-    }
-    return 2ULL * 1024ULL * 1024ULL;
-}
 
 std::vector<CostModelParam> AivTempBroadcastMesh1D::CalcCostCoeff(CalcCostCoeffParam param)
 {
@@ -130,14 +119,10 @@ HcclResult AivTempBroadcastMesh1D::CalNumBlocks(u32& numBlocks, u64 dataSize, u3
         HCCL_ERROR("[AivTempBroadcastMesh1D] numBlocksLimit is 0");
         return HcclResult::HCCL_E_NOT_SUPPORT;
     }
-    // 基于实测结果，数据量不超过按卡数分档的门限且小于等于16P，走控核算法性能更优，控rankSize核
-    if (dataSize <= GetBrDataLimit(tempRankSize_) && tempRankSize_ <= BR_CTRL_CORE_LIMIT_RANK_SIZE) {
-        numBlocks = std::min(numBlocksLimit, tempRankSize_);
-    } else {
-        numBlocks = numBlocksLimit;
-    }
+    numBlocks = CalcBroadcastNumBlocks(dataSize, tempRankSize_, numBlocksLimit, isDualDieEqualLink_);
     HCCL_CONFIG_INFO(
-        HCCL_ALG, "[AivTempBroadcastMesh1D] Actually use core num[%u], limit[%u]", numBlocks, numBlocksLimit);
+        HCCL_ALG, "[AivTempBroadcastMesh1D] Actually use core num[%u], limit[%u], dualDieEqualLink[%d]", numBlocks,
+        numBlocksLimit, isDualDieEqualLink_);
     return HcclResult::HCCL_SUCCESS;
 }
 
@@ -169,6 +154,7 @@ HcclResult AivTempBroadcastMesh1D::KernelRun(
     aivBroadcastArgs.isOpBase = (param.opMode == OpMode::OPBASE);
 
     u64 dataSize = tempAlgParams.sliceSize;
+    isDualDieEqualLink_ = templateResource.isDualDieEqualLink;
     CHK_RET(CalNumBlocks(aivBroadcastArgs.numBlocks, dataSize, param.numBlocksLimit));
 
     aivBroadcastArgs.inputSliceStride = tempAlgParams.inputSliceStride;

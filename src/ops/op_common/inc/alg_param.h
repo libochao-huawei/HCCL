@@ -369,6 +369,7 @@ struct TopoInfoWithNetLayerDetails : public TopoInfo { // 通信域拓扑ctx
     bool Level1Nhr{false};
     bool Level1Hd{false};
     bool is2DieFullMesh{false};
+    bool isDualDieEqualLink{false};
     bool level0PcieMix{false};
     bool level0BigClosRange{false};
     bool topLevelUboe{false};
@@ -400,7 +401,7 @@ struct TopoInfoWithNetLayerDetails : public TopoInfo { // 通信域拓扑ctx
         ar & serverNumPerSuperPod & serverNum & moduleNum & superPodNum & moduleIdx;
         ar & isDiffDeviceModule & multiModuleDiffDeviceNumMode & multiSuperPodDiffServerNumMode;
         ar & isHCCSSWNumEqualToTwiceSIONum & mainThread & notifyNumOnMainThread;
-        ar & topoLevelNums & level0Topo & Level0Nhr & Level1Nhr & Level1Hd & is2DieFullMesh;
+        ar & topoLevelNums & level0Topo & Level0Nhr & Level1Nhr & Level1Hd & is2DieFullMesh & isDualDieEqualLink;
         ar & level0PcieMix & level0BigClosRange & topLevelUboe & level2UbRtp & hostDpuOnly;
         ar & allDpuSupportFeatures & hostDpuEndpoint;
         ar & level0Symmetric & level1Symmetric & topoInstDetailsOfLayerSize & isPod & isUBX & level0MeshType;

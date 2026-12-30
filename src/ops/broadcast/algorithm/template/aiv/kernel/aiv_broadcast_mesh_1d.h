@@ -9,20 +9,9 @@
  */
 
 #include "aiv_communication_base_v2.h"
+#include "aiv_mesh_1d_common.h"
 
 using namespace AscendC;
-
-// Broadcast 控核算法切换门限按卡数分档：32卡及以上32MB，16卡及以上4MB，其余2MB
-__aicore__ inline uint64_t GetBrDataLimit(uint32_t rankSize)
-{
-    if (rankSize >= 32U) {
-        return 32ULL * 1024ULL * 1024ULL;
-    }
-    if (rankSize >= 16U) {
-        return 4ULL * 1024ULL * 1024ULL;
-    }
-    return 2ULL * 1024ULL * 1024ULL;
-}
 
 class AivBroadcastMesh1D : public AivCommBase {
 public:
@@ -64,29 +53,26 @@ __aicore__ inline void AivBroadcastMesh1D::CalculateOffsetAndCount(
 template <typename T>
 __aicore__ inline void AivBroadcastMesh1D::Process(uint64_t curCount, uint64_t sliceId, uint64_t stride)
 {
-    curTag_ = (static_cast<uint32_t>(tag_) << AIV_TAG_MOVE_RIGHT_BITS) | (sliceId & LOW_16_BITS);
-    uint64_t dataTypeSize = sizeof(T);
-    uint64_t coreNumPerRank = 2 * rankSize_ > numBlocks_ ? 1 : 2;
-    uint64_t curStageCoreNum = coreNumPerRank * rankSize_;
-    if (blockIdx_ >= curStageCoreNum) {
+    if (blockIdx_ >= static_cast<uint32_t>(numBlocks_)) {
         return;
     }
-
+    curTag_ = (static_cast<uint32_t>(tag_) << AIV_TAG_MOVE_RIGHT_BITS) | (sliceId & LOW_16_BITS);
+    uint64_t dataTypeSize = sizeof(T);
+    const uint64_t coreNumPerRank = numBlocks_ / rankSize_;
     uint64_t peerRank = blockIdx_ / coreNumPerRank;
-    uint64_t offsetPerCore = curCount / curStageCoreNum * dataTypeSize;
+    uint64_t offsetPerCore = curCount / numBlocks_ * dataTypeSize;
     uint64_t dataOffset = offsetPerCore * blockIdx_;
-    uint64_t countPerCore = blockIdx_ == curStageCoreNum - 1 ?
-                                curCount - (curStageCoreNum - 1) * (curCount / curStageCoreNum) :
-                                curCount / curStageCoreNum;
+    uint64_t countPerCore
+        = blockIdx_ == numBlocks_ - 1 ? curCount - (numBlocks_ - 1) * (curCount / numBlocks_) : curCount / numBlocks_;
     uint64_t flag_offset = blockIdx_;
     __gm__ T* inputGM = (__gm__ T*)(input_ + dataOffset);
     __gm__ T* cclGM = (__gm__ T*)(GetGmIn(peerRank) + dataOffset);
     if (blockIdx_ == 0) {
-        Record(root_, curStageCoreNum * 2 + rank_, curTag_);
+        Record(root_, numBlocks_ * 2 + rank_, curTag_);
     }
     PipeBarrier<PIPE_ALL>();
     if (rank_ == root_) {
-        WaitFlag(rank_, curStageCoreNum * 2 + peerRank, curTag_);
+        WaitFlag(rank_, numBlocks_ * 2 + peerRank, curTag_);
     }
     // scatter
     if (rank_ == root_) {
@@ -98,8 +84,8 @@ __aicore__ inline void AivBroadcastMesh1D::Process(uint64_t curCount, uint64_t s
     }
     // allgather
     WaitFlag(rank_, blockIdx_, curTag_);
-    Record(peerRank, curStageCoreNum + blockIdx_ % coreNumPerRank + rank_ * coreNumPerRank, curTag_);
-    WaitFlag(rank_, curStageCoreNum + blockIdx_ % coreNumPerRank + peerRank * coreNumPerRank, curTag_);
+    Record(peerRank, numBlocks_ + blockIdx_ % coreNumPerRank + rank_ * coreNumPerRank, curTag_);
+    WaitFlag(rank_, numBlocks_ + blockIdx_ % coreNumPerRank + peerRank * coreNumPerRank, curTag_);
     CpGM2GM(inputGM, cclGM, countPerCore);
     PipeBarrier<PIPE_ALL>();
 }
@@ -107,16 +93,14 @@ __aicore__ inline void AivBroadcastMesh1D::Process(uint64_t curCount, uint64_t s
 template <typename T>
 __aicore__ inline void AivBroadcastMesh1D::ProcessBigData(uint64_t curCount, uint64_t sliceId)
 {
+    if (blockIdx_ >= static_cast<uint32_t>(numBlocks_)) {
+        return;
+    }
     curTag_ = (static_cast<uint32_t>(tag_) << AIV_TAG_MOVE_RIGHT_BITS) | (sliceId & LOW_16_BITS);
     // root节点先用全量核去写本卡cclBuffer，这里的每个核要对应多个flag，让其他卡可以用全量核来读
     // 然后其他卡用全量核去读数据
     // 最后做allgather
-    uint64_t curStageCoreNum = numBlocks_ / rankSize_ * rankSize_;
-    if (blockIdx_ >= curStageCoreNum) {
-        return;
-    }
-
-    uint64_t coreNumPerRank = curStageCoreNum / rankSize_;
+    uint64_t coreNumPerRank = numBlocks_ / rankSize_;
     uint64_t targetRank = blockIdx_ / coreNumPerRank;
     uint64_t coreIndex = (blockIdx_ - (targetRank * coreNumPerRank)) % coreNumPerRank;
     uint64_t flag_offset = 0;
@@ -169,7 +153,7 @@ __aicore__ inline void AivBroadcastMesh1D::ProcessBigData(uint64_t curCount, uin
                                + (rankInnerDisplsStage1 + rankSizeCoreInnerDispls + innerDisplsStage1) * sizeof(T);
     uint64_t recvCclOutOffset = reinterpret_cast<uint64_t>(myGmIn_)
                                 + (rankInnerDisplsStage1 + rankSizeCoreInnerDispls + innerDisplsStage1) * sizeof(T);
-    uint64_t flagTotal = rankSize_ * curStageCoreNum;
+    uint64_t flagTotal = rankSize_ * numBlocks_;
     flag_offset = rank_ * coreNumPerRank * rankSize_ + rankSizeCoreDataIndex * rankSize_ + coreIndexStage1;
     WaitFlag(root_, flag_offset, curTag_);
     if (rank_ != root_) {
@@ -276,11 +260,11 @@ __aicore__ inline void AivBroadcastV2Mesh1D(KERNEL_ARGS_DEF)
     if (op.IsFirstOP(sliceId)) {
         op.BarrierForFirstOP();
     }
-    // 基于实测结果，数据量不超过按卡数分档的门限且小于等于16P，走控核算法性能更优，与host侧计算核数的逻辑保持一致
-    const uint64_t dataLimit = GetBrDataLimit(rankSize);
-    if (numBlocks < rankSize || (len * sizeof(T) <= dataLimit && rankSize <= BR_CTRL_CORE_LIMIT_RANK_SIZE)) {
+    // Process/ProcessBigData 依赖 host CalNumBlocks 保证 numBlocks 为 rankSize 整数倍
+    const AivBroadcastPath path = SelectAivBroadcastPath(len * sizeof(T), rankSize, numBlocks);
+    if (path == AivBroadcastPath::CTRL_CORE) {
         op.ProcessCtrlCore<T>(len, sliceId);
-    } else if (len * sizeof(T) >= dataLimit && rankSize > 8) {
+    } else if (path == AivBroadcastPath::BIG_DATA) {
         op.ProcessBigData<T>(len, sliceId);
     } else {
         op.Process<T>(len, sliceId, inputSliceStride);
