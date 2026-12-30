@@ -142,11 +142,49 @@ HcclResult InsTempReduceScatterMesh1DMeshChunk::CalcSliceInfoVec(const u64& data
     return HcclResult::HCCL_SUCCESS;
 }
 
+u64 InsTempReduceScatterMesh1DMeshChunk::CalcProcessSize(const TemplateDataParams& tempAlgParams, u32 algRank) const
+{
+    (void)algRank;
+    return tempAlgParams.sliceSize;
+}
+
+void InsTempReduceScatterMesh1DMeshChunk::CalcChunkSizes(
+    uint64_t sliceBytes, u32 chunkNum, uint64_t dataTypeSize, std::vector<uint64_t>& chunkSizes)
+{
+    chunkSizes.clear();
+    // 元素大小未知或不切分时整片为一块, 避免除零
+    if (dataTypeSize == 0 || chunkNum == 0) {
+        chunkSizes.push_back(sliceBytes);
+        return;
+    }
+    const uint64_t sliceCount = sliceBytes / dataTypeSize;
+    // 前 chunkNum-1 块按 4K 向下对齐, 末块取余(无需对齐)。选向下对齐是为了保证 DoMeshChunk 第0步接收区
+    // [sliceBytes-lastBlock, sliceBytes-lastBlock+chunkSizes[0]) 不越界(需 chunkSizes[0] <= lastBlock)
+    const uint64_t alignChunkSize = (sliceBytes / chunkNum) / AICPU_ALIGN_SIZE * AICPU_ALIGN_SIZE;
+    if (chunkNum >= 2 && alignChunkSize > 0) {
+        for (u32 i = 0; i < chunkNum - 1; i++) {
+            chunkSizes.push_back(alignChunkSize);
+        }
+        chunkSizes.push_back(sliceBytes - alignChunkSize * (chunkNum - 1));
+        return;
+    }
+    // 数据量过小无法按4K对齐切分时, 按元素均分(大/小块), 避免0尺寸分块
+    const uint64_t bigChunkNum = sliceCount % chunkNum;
+    const uint64_t bigChunkSize = (sliceCount / chunkNum + 1) * dataTypeSize;
+    const uint64_t smallChunkNum = chunkNum - bigChunkNum;
+    const uint64_t smallChunkSize = sliceCount / chunkNum * dataTypeSize;
+    for (u64 i = 0; i < bigChunkNum; i++) {
+        chunkSizes.push_back(bigChunkSize);
+    }
+    for (u64 i = 0; i < smallChunkNum; i++) {
+        chunkSizes.push_back(smallChunkSize);
+    }
+}
+
 HcclResult InsTempReduceScatterMesh1DMeshChunk::KernelRun(
     const OpParam& param, const TemplateDataParams& tempAlgParams, TemplateResource& templateResource)
 {
     threadNum_ = templateResource.threads.size();
-    processSize_ = tempAlgParams.sliceSize;
     count_ = tempAlgParams.count;
     dataType_ = param.DataDes.dataType;
     dataTypeSize_ = DATATYPE_SIZE_TABLE[dataType_];
@@ -154,12 +192,13 @@ HcclResult InsTempReduceScatterMesh1DMeshChunk::KernelRun(
         templateRankSize_ == 0, HCCL_ERROR("[InsTempReduceScatterMesh1DMeshChunk] templateRankSize_ is 0"),
         HCCL_E_INTERNAL);
     CHK_RET(GetAlgRank(myRank_, subCommRanks_[0], rankIdx_));
+    processSize_ = CalcProcessSize(tempAlgParams, rankIdx_);
     supportSymmetricMemAccess_ = param.supportSymmetricMemory && param.inputSymWindow != nullptr;
     RankSliceInfo sliceInfoVec;
     CHK_RET(CalcSliceInfoVec(tempAlgParams.sliceSize, sliceInfoVec));
     HCCL_INFO("[InsTempReduceScatterMesh1DMeshChunk] Run Start");
     if (!supportSymmetricMemAccess_) {
-        PreCopy(tempAlgParams, templateResource.threads);
+        CHK_RET(PreCopy(tempAlgParams, templateResource.threads));
     }
     if (threadNum_ > 1) {
         std::vector<ThreadHandle> subThreads(templateResource.threads.begin() + 1, templateResource.threads.end());
@@ -175,9 +214,9 @@ HcclResult InsTempReduceScatterMesh1DMeshChunk::KernelRun(
         CHK_RET(PostSyncInterThreads(templateResource.threads[0], subThreads, notifyIdxSubToMain_));
     }
     if (supportSymmetricMemAccess_) {
-        LocalDataCopy(tempAlgParams, templateResource.threads);
+        CHK_RET(LocalDataCopy(tempAlgParams, templateResource.threads));
     } else {
-        PostCopy(tempAlgParams, templateResource.threads);
+        CHK_RET(PostCopy(tempAlgParams, templateResource.threads));
     }
     return HcclResult::HCCL_SUCCESS;
 }
@@ -235,31 +274,8 @@ HcclResult InsTempReduceScatterMesh1DMeshChunk::RunReduceScatter(
 
     uint64_t sliceNum = templateRankSize_ - 1;
     uint64_t mySliceSize = sliceInfoVec[myAlgRank][0].size; // 获取本rank需要处理的数据量，executor已按4K对齐
-    uint64_t mySliceCount = mySliceSize / DATATYPE_SIZE_TABLE[dataType_];
-
     std::vector<uint64_t> sliceSize;
-    // 数据切分为sliceNum块，前sliceNum-1块每块按4K向下对齐，最后一块取余数(无需对齐)。
-    // 选向下对齐是为了保证DoMeshChunk第0步接收区[mySliceSize-lastBlock, mySliceSize-lastBlock+sliceSize[0])
-    // 不越界(需sliceSize[0] <= lastBlock)；若向上对齐则sliceSize[0] > lastBlock，会跨块越界读取。
-    uint64_t alignSliceSize = (mySliceSize / sliceNum) / AICPU_ALIGN_SIZE * AICPU_ALIGN_SIZE;
-    if (sliceNum >= 2 && alignSliceSize > 0) {
-        for (uint64_t i = 0; i < sliceNum - 1; i++) {
-            sliceSize.push_back(alignSliceSize);
-        }
-        sliceSize.push_back(mySliceSize - alignSliceSize * (sliceNum - 1));
-    } else {
-        // 数据量过小无法按4K对齐切分时，回退到原有按元素均分(大/小块)逻辑，避免0尺寸分块
-        uint64_t bigDataSliceNum = mySliceCount % sliceNum;
-        uint64_t bigDataSliceSize = (mySliceCount / sliceNum + 1) * DATATYPE_SIZE_TABLE[dataType_];
-        uint64_t smallDataSliceNum = sliceNum - mySliceCount % sliceNum;
-        uint64_t smallDataSliceSize = mySliceCount / sliceNum * DATATYPE_SIZE_TABLE[dataType_];
-        for (uint64_t i = 0; i < bigDataSliceNum; i++) {
-            sliceSize.push_back(bigDataSliceSize);
-        }
-        for (uint64_t i = 0; i < smallDataSliceNum; i++) {
-            sliceSize.push_back(smallDataSliceSize);
-        }
-    }
+    CalcChunkSizes(mySliceSize, sliceNum, DATATYPE_SIZE_TABLE[dataType_], sliceSize);
     uint64_t sliceRecvBaseOffset = 0;
     uint16_t rankNum = 2;
     for (uint16_t i = 0; i < (templateRankSize_ - rankNum); i++) {
@@ -267,9 +283,9 @@ HcclResult InsTempReduceScatterMesh1DMeshChunk::RunReduceScatter(
     }
     uint64_t sliceSendOffset_;
     uint64_t sliceRecvOffset_;
-    DoMeshChunk(
+    CHK_RET(DoMeshChunk(
         channels, threads, tempAlgParams, sliceSize, tempAlgParams.repeatNum, myAlgRank, sliceSendOffset_,
-        sliceRecvOffset_, sliceRecvBaseOffset);
+        sliceRecvOffset_, sliceRecvBaseOffset));
     return HcclResult::HCCL_SUCCESS;
 }
 

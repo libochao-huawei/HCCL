@@ -69,6 +69,11 @@ bool IsReduceOpSymMemDeterministic(
             if (algName == "AicpuAllReduceSoleNHR" || algName == "AicpuReduceScatterSoleNHR") {
                 return true;
             }
+            // AllReduce/ReduceScatter MeshChunkConcur: RS 段对称写方向(子类开关)已配套, 显式/默认选路均放行
+            if (algName == "AicpuAllReduceSequenceMeshChunkConcurNHR"
+                || algName == "AicpuReduceScatterSequenceMeshChunkConcurNHR") {
+                return true;
+            }
             if (algName == "AicpuAllReduceSoleNHRMultiLink" || algName == "AicpuReduceScatterSoleNHRMultiLink") {
                 // 仅对两级纯CLOS组网放行：层级不超过两级，且各层均为纯CLOS组网
                 return topoInfo->topoLevelNums <= TOPO_LEVEL_NUM_2 && IsEveryTopoLevelClos(topoInfo);

@@ -252,6 +252,211 @@ TEST(MeshChunkConcurTest, CalcResTinyDataNotSupport)
 }
 
 // ============================================================
+// 尾片支持: 末位分片带尾块(AllReduce 末轮数据量非 rankSize 整数倍; RS 序列执行器恒设 tailSize == sliceSize 不受影响)
+// ============================================================
+TEST(MeshChunkConcurTest, CalcProcessSizeTailSliceForLastRank)
+{
+    OpParam param = MakeOpParam();
+    auto tmpl = std::make_unique<InsTempReduceScatterMesh1DMeshChunkConcur>(param, 0, MakeSubCommRanks(4));
+    TemplateDataParams dataParams{};
+    dataParams.sliceSize = 1024;
+    dataParams.tailSize = 1024 + 4;
+    // 末位 rank 分片取 tailSize, 其余 rank 取 sliceSize
+    EXPECT_EQ(tmpl->CalcProcessSize(dataParams, 0), 1024u);
+    EXPECT_EQ(tmpl->CalcProcessSize(dataParams, 2), 1024u);
+    EXPECT_EQ(tmpl->CalcProcessSize(dataParams, 3), 1028u);
+    // tailSize 为 0 时按 sliceSize
+    dataParams.tailSize = 0;
+    EXPECT_EQ(tmpl->CalcProcessSize(dataParams, 3), 1024u);
+}
+
+TEST(MeshChunkConcurTest, CalcTailChunkSizesCoversEverySlice)
+{
+    // 4 rank, fp32: 3 个普通片 1024B, 末位片 1028B, 各切 3 块
+    std::vector<std::vector<uint64_t>> chunkSizes;
+    InsTempReduceScatterMesh1DMeshChunkConcur::CalcTailChunkSizes(1024, 1028, 4, 4, chunkSizes);
+    ASSERT_EQ(chunkSizes.size(), 4u);
+    for (u32 algRank = 0; algRank < 4; algRank++) {
+        ASSERT_EQ(chunkSizes[algRank].size(), 3u);
+        u64 sum = 0;
+        for (u64 size : chunkSizes[algRank]) {
+            EXPECT_EQ(size % 4, 0u) << "chunk not aligned to element";
+            sum += size;
+        }
+        EXPECT_EQ(sum, algRank == 3 ? 1028u : 1024u);
+    }
+    // 1024B/3 无法按 4K 对齐 → 按元素均分: 256 元素 → [344, 340, 340]; 257 元素 → [344, 344, 340]
+    EXPECT_EQ(chunkSizes[0], (std::vector<uint64_t>{344, 340, 340}));
+    EXPECT_EQ(chunkSizes[3], (std::vector<uint64_t>{344, 344, 340}));
+}
+
+TEST(MeshChunkConcurTest, CalcTailChunkSizesAlignedChunks)
+{
+    // 3 rank, 4K 对齐路径: 普通片 3*8192B 切 2 块, 每块 12288B 恰为 4K 的 3 倍 → [12288, 12288];
+    // 末位片多 4096B, 前块仍对齐为 12288B, 末块取余 → [12288, 16384]
+    std::vector<std::vector<uint64_t>> chunkSizes;
+    InsTempReduceScatterMesh1DMeshChunkConcur::CalcTailChunkSizes(3 * 8192, 3 * 8192 + 4096, 3, 4, chunkSizes);
+    ASSERT_EQ(chunkSizes.size(), 3u);
+    EXPECT_EQ(chunkSizes[0], (std::vector<uint64_t>{12288, 12288}));
+    EXPECT_EQ(chunkSizes[2], (std::vector<uint64_t>{12288, 16384}));
+}
+
+TEST(MeshChunkConcurTest, CalcTailChunkSizesEqualsParentChunkingWhenUniform)
+{
+    // 等长时尾片切块表退化为父类切块结果(与父类 RunReduceScatter 同一口径)
+    std::vector<uint64_t> parentChunks;
+    InsTempReduceScatterMesh1DMeshChunk::CalcChunkSizes(5 * 8192 + 100, 4, 4, parentChunks);
+    std::vector<std::vector<uint64_t>> chunkSizes;
+    InsTempReduceScatterMesh1DMeshChunkConcur::CalcTailChunkSizes(5 * 8192 + 100, 5 * 8192 + 100, 5, 4, chunkSizes);
+    ASSERT_EQ(chunkSizes.size(), 5u);
+    for (u32 algRank = 0; algRank < 5; algRank++) {
+        EXPECT_EQ(chunkSizes[algRank], parentChunks);
+    }
+    // 父类切块: 41060B 切 4 块, 每块 10265B 向下对齐为 8192B, 末块取余 16484B
+    EXPECT_EQ(parentChunks, (std::vector<uint64_t>{8192, 8192, 8192, 16484}));
+}
+
+// ============================================================
+// 轮转分派: 等长且每块元素数不小于通道数才沿用父类轮转, 其余走按块元素数降通道的轮转
+// ============================================================
+TEST(MeshChunkConcurTest, UseParentRotationDispatch)
+{
+    // 8 rank, fp32, 每对端 9 条通道: 7 块平均每块至少 9 个元素, 即分片 63 个元素(252 字节)
+    EXPECT_TRUE(InsTempReduceScatterMesh1DMeshChunkConcur::UseParentRotation(252, 252, 4, 8, 9));
+    // tailSize 为 0 视为无尾块
+    EXPECT_TRUE(InsTempReduceScatterMesh1DMeshChunkConcur::UseParentRotation(252, 0, 4, 8, 9));
+    // 等长但分片过小(多轮末轮数据量恰能被 rank 数整除): 走降通道的轮转
+    EXPECT_FALSE(InsTempReduceScatterMesh1DMeshChunkConcur::UseParentRotation(248, 248, 4, 8, 9));
+    EXPECT_FALSE(InsTempReduceScatterMesh1DMeshChunkConcur::UseParentRotation(4, 4, 4, 8, 9));
+    // 末位分片带尾块: 不论大小都走降通道的轮转
+    EXPECT_FALSE(InsTempReduceScatterMesh1DMeshChunkConcur::UseParentRotation(40960, 40964, 4, 8, 9));
+    // 单 rank 无对端可交换, 沿用父类(提前返回)
+    EXPECT_TRUE(InsTempReduceScatterMesh1DMeshChunkConcur::UseParentRotation(4, 4, 4, 1, 9));
+}
+
+TEST(MeshChunkConcurTest, UseParentRotationMatchesParentChunkSafety)
+{
+    // 8 rank, 每对端 9 条通道: 沿用父类轮转的充要条件是父类切块的每一块元素数都不小于通道数,
+    // 否则父类轮转的通道切分返回 NOT_SUPPORT
+    const u32 rankSize = 8;
+    const u32 channelsPerRank = 9;
+    for (u64 sliceElem = 1; sliceElem <= 300; sliceElem++) {
+        std::vector<uint64_t> chunks;
+        InsTempReduceScatterMesh1DMeshChunk::CalcChunkSizes(sliceElem * 4, rankSize - 1, 4, chunks);
+        ASSERT_EQ(chunks.size(), rankSize - 1);
+        uint64_t minChunkElem = chunks[0] / 4;
+        for (size_t i = 1; i < chunks.size(); i++) {
+            minChunkElem = std::min(minChunkElem, chunks[i] / 4);
+        }
+        EXPECT_EQ(
+            InsTempReduceScatterMesh1DMeshChunkConcur::UseParentRotation(
+                sliceElem * 4, sliceElem * 4, 4, rankSize, channelsPerRank),
+            minChunkElem >= channelsPerRank)
+            << "sliceElem[" << sliceElem << "]";
+    }
+}
+
+// ============================================================
+// 尾块轮转: 对端发来块编号的查找与双方通道数一致性(防止握手不对齐)
+// ============================================================
+// 与模板轮转相同的对端映射
+static u32 RotationPeer(u32 rankSize, u32 stepIdx, u32 myAlgRank, u32 chunkIdx)
+{
+    u32 nextNum = stepIdx + chunkIdx + 1;
+    if (nextNum >= rankSize) {
+        nextNum += 1;
+    }
+    const u32 nextRank = (myAlgRank + nextNum) % rankSize;
+    return (2 * myAlgRank - nextRank + rankSize) % rankSize;
+}
+
+TEST(MeshChunkConcurTest, FindPeerSendChunkIdxMatchesRotation)
+{
+    // 2~16 rank: 在每一步、每个块编号下, 查到的对端块编号应使对端恰好把本 rank 作为对端, 且互为配对
+    for (u32 rankSize = 2; rankSize <= 16; rankSize++) {
+        for (u32 myAlgRank = 0; myAlgRank < rankSize; myAlgRank++) {
+            for (u32 stepIdx = 0; stepIdx < rankSize - 1; stepIdx++) {
+                for (u32 chunkIdx = 0; chunkIdx < rankSize - 1; chunkIdx++) {
+                    const u32 peer = RotationPeer(rankSize, stepIdx, myAlgRank, chunkIdx);
+                    const u32 peerChunkIdx = InsTempReduceScatterMesh1DMeshChunkConcur::FindPeerSendChunkIdx(
+                        rankSize, stepIdx, myAlgRank, peer);
+                    EXPECT_EQ(RotationPeer(rankSize, stepIdx, peer, peerChunkIdx), myAlgRank)
+                        << "rankSize[" << rankSize << "] step[" << stepIdx << "] me[" << myAlgRank << "]";
+                    EXPECT_LT(peerChunkIdx, rankSize - 1);
+                }
+            }
+        }
+    }
+}
+
+// 调用生产入口: 返回本次交换使用的通道数
+static u32 ExchangeChannelNum(u64 sendChunkElem, u64 recvChunkElem, u32 availChannelNum)
+{
+    u32 channelNum = 0;
+    EXPECT_EQ(
+        InsTempReduceScatterMesh1DMeshChunkConcur::CalcExchangeChannelNum(
+            sendChunkElem, recvChunkElem, availChannelNum, channelNum),
+        HCCL_SUCCESS);
+    return channelNum;
+}
+
+TEST(MeshChunkConcurTest, ExchangeChannelNumAgreesOnBothSides)
+{
+    // 各 rank 分片长度不等(末位分片带尾块), 且部分块为 0: 任意一次交换中, 通信双方经生产入口算出的通道数必须相同
+    for (u32 rankSize = 2; rankSize <= 16; rankSize++) {
+        std::vector<std::vector<uint64_t>> chunkSizes;
+        InsTempReduceScatterMesh1DMeshChunkConcur::CalcTailChunkSizes(12, 40, rankSize, 4, chunkSizes);
+        const u32 availChannelNum = 9;
+        for (u32 myAlgRank = 0; myAlgRank < rankSize; myAlgRank++) {
+            for (u32 stepIdx = 0; stepIdx < rankSize - 1; stepIdx++) {
+                for (u32 chunkIdx = 0; chunkIdx < rankSize - 1; chunkIdx++) {
+                    const u32 peer = RotationPeer(rankSize, stepIdx, myAlgRank, chunkIdx);
+                    const u32 peerChunkIdx = InsTempReduceScatterMesh1DMeshChunkConcur::FindPeerSendChunkIdx(
+                        rankSize, stepIdx, myAlgRank, peer);
+                    // 本 rank 视角: 发送对端分片的 chunkIdx 块, 接收本 rank 分片的 peerChunkIdx 块
+                    const u32 mine = ExchangeChannelNum(
+                        chunkSizes[peer][chunkIdx], chunkSizes[myAlgRank][peerChunkIdx], availChannelNum);
+                    // 对端视角: 发送本 rank 分片的 peerChunkIdx 块, 接收它自己分片的 chunkIdx 块
+                    const u32 peers = ExchangeChannelNum(
+                        chunkSizes[myAlgRank][peerChunkIdx], chunkSizes[peer][chunkIdx], availChannelNum);
+                    EXPECT_EQ(mine, peers) << "rankSize[" << rankSize << "] step[" << stepIdx << "] me[" << myAlgRank
+                                           << "] chunk[" << chunkIdx << "]";
+                    EXPECT_LE(mine, availChannelNum);
+                }
+            }
+        }
+    }
+}
+
+TEST(MeshChunkConcurTest, ExchangeChannelNumEmptyChunkAndNoChannel)
+{
+    u32 channelNum = 99;
+    // 仅一方块为空: 保留 1 个通道, 空块一方以 0 字节切片参与握手
+    EXPECT_EQ(InsTempReduceScatterMesh1DMeshChunkConcur::CalcExchangeChannelNum(0, 7, 9, channelNum), HCCL_SUCCESS);
+    EXPECT_EQ(channelNum, 1u);
+    EXPECT_EQ(InsTempReduceScatterMesh1DMeshChunkConcur::CalcExchangeChannelNum(7, 0, 9, channelNum), HCCL_SUCCESS);
+    EXPECT_EQ(channelNum, 1u);
+    // 两方块均为空: 不发起交换
+    EXPECT_EQ(InsTempReduceScatterMesh1DMeshChunkConcur::CalcExchangeChannelNum(0, 0, 9, channelNum), HCCL_SUCCESS);
+    EXPECT_EQ(channelNum, 0u);
+    // 有数据但无可用通道: 返回 NOT_SUPPORT, 不构造越界的通道视图
+    EXPECT_EQ(
+        InsTempReduceScatterMesh1DMeshChunkConcur::CalcExchangeChannelNum(5, 5, 0, channelNum), HCCL_E_NOT_SUPPORT);
+    EXPECT_EQ(channelNum, 0u);
+    // 元素数多于通道数时使用全部通道
+    EXPECT_EQ(InsTempReduceScatterMesh1DMeshChunkConcur::CalcExchangeChannelNum(100, 200, 9, channelNum), HCCL_SUCCESS);
+    EXPECT_EQ(channelNum, 9u);
+}
+
+// ============================================================
+// 每对端通道数上界: 1 条 mesh 直连 + 8 条 CLOS 绕行
+// ============================================================
+TEST(MeshChunkConcurTest, MaxChannelsPerPeerConstant)
+{
+    EXPECT_EQ(InsTempReduceScatterMesh1DMeshChunkConcur::MAX_CHANNELS_PER_PEER, 9u);
+}
+
+// ============================================================
 // 模板静态属性: props 标识
 // ============================================================
 TEST(MeshChunkConcurTest, TemplatePropsAlgoType)

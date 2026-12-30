@@ -78,6 +78,8 @@ add_subdirectory(order_launch)
 add_subdirectory(reduce_scatter_seq64)
 # reduce_scatter_meshchunk_concur: MeshChunkConcur 模板（槽位寻址/scratch乘数/线程数/带宽分流）UT。
 add_subdirectory(reduce_scatter_meshchunk_concur)
+# all_reduce_meshchunk_concur: MeshChunkConcur 作为 AllReduce 序列 RS 段的 costmodel 形态 UT。
+add_subdirectory(all_reduce_meshchunk_concur)
 # order_preserved_group: 保序 RS 分组模板 PCIe 布局 UT。
 add_subdirectory(order_preserved_group)
 # all_gather_mesh_1d_detour: AllGather/ReduceScatter ZAxisDetour CalcRes/SetchannelsPerRank 单 rank 零通道放行 /

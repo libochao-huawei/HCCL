@@ -9,6 +9,7 @@
  */
 
 #include "ins_v2_all_reduce_sequence_executor_aicpu.h"
+#include <cstring>
 #include <type_traits>
 #include "executor_common_ops.h"
 #include "alg_attrs_registry.h"
@@ -17,6 +18,7 @@
 #include "ins_temp_all_gather_nhr.h"
 #include "ins_temp_all_gather_mesh_1D_Z_axis_detour.h"
 #include "ins_temp_reduce_scatter_mesh_1D.h"
+#include "ins_temp_reduce_scatter_mesh_1D_meshchunk_concur.h"
 #include "ins_temp_reduce_scatter_aicpu_reduce_nhr_pcie.h"
 #include "ins_temp_all_gather_mesh_1D.h"
 #include "ins_v2_all_reduce_sequence_rhd_tail.h"
@@ -37,6 +39,39 @@ namespace ops_hccl {
 
 constexpr u32 SEQUENCE_EXECUTOR_LEVEL_NUM = 2;
 constexpr u32 CCL_MEM_HALF_DIVISOR = 2;
+
+namespace {
+    // MeshChunkConcurNHR 代价校正的标定形态: 真机 16p(L0 机内 8 卡, L1 两机 NHR), 以及该算法四段模板的系数个数
+    constexpr u32 MESHCHUNK_CONCUR_CALIB_RANK_SIZE = 16u;
+    constexpr u32 MESHCHUNK_CONCUR_CALIB_LEVEL0_RANK_SIZE = 8u;
+    constexpr u32 MESHCHUNK_CONCUR_CALIB_LEVEL1_RANK_SIZE = 2u;
+    constexpr size_t MESHCHUNK_CONCUR_SEGMENT_NUM = 4;
+
+    // MeshChunkConcurNHR 按真机 16p 实测校正(256M~8G 实测耗时线性拟合: 固定开销约 26us, 合计等效带宽约 239GB/s,
+    // 即传输项与本地拷贝项之和)。各段模板合计折算的传输项带宽约 284GB/s, 加上本地拷贝项后合计带宽高于实测,
+    // 故传输项 A 乘拟合得到的校正系数 1.11(使合计带宽与实测吻合); 固定时延与任务提交开销按实测总量等比例缩放,
+    // 本地拷贝项不变
+    void CalibrateMeshChunkConcurCost(std::vector<CostModelParam>& params)
+    {
+        constexpr float MESHCHUNK_CONCUR_LATENCY_TOTAL_S = 20e-6f;
+        constexpr float MESHCHUNK_CONCUR_LAUNCH_TOTAL_S = 6e-6f;
+        constexpr float MESHCHUNK_CONCUR_A_RATIO = 1.11f;
+        float latencySum = 0.0f;
+        float launchSum = 0.0f;
+        for (const auto& param : params) {
+            latencySum += param.C;
+            launchSum += param.D;
+        }
+        if (latencySum <= 0.0f || launchSum <= 0.0f) {
+            return;
+        }
+        for (auto& param : params) {
+            param.A *= MESHCHUNK_CONCUR_A_RATIO;
+            param.C *= MESHCHUNK_CONCUR_LATENCY_TOTAL_S / latencySum;
+            param.D *= MESHCHUNK_CONCUR_LAUNCH_TOTAL_S / launchSum;
+        }
+    }
+} // namespace
 
 template <typename InnerTemplate, typename OuterTemplate>
 constexpr bool ALL_REDUCE_SEQUENCE_MESH_RHD = std::is_same_v<InnerTemplate, InsTempReduceScatterMesh1D>
@@ -111,6 +146,22 @@ InsV2AllReduceSequenceExecutorAicpu<AlgTopoMatch, InsAlgTemplate0, InsAlgTemplat
               v.insert(v.end(), p3.begin(), p3.end());
               return v;
           }();
+    // MeshChunkConcurNHR 的代价校正只在标定形态下应用: 其他形态下各段固定开销随卡数变化,
+    // 套用 16p 实测总量会失真, 保留各段模板自身的估算
+    if (algName != nullptr && strcmp(algName, "AicpuAllReduceSequenceMeshChunkConcurNHR") == 0) {
+        // 四段模板须全部给出系数: 缺段(如 L0 组超过 8 卡时 RS 段模板返回空)说明形态超出标定范围, 按未标定处理
+        CHK_PRT_RET(
+            params.size() != MESHCHUNK_CONCUR_SEGMENT_NUM,
+            HCCL_WARNING(
+                "[InsV2AllReduceSequenceExecutorAicpu][CalcCostCoeff] MeshChunkConcurNHR coeff num[%zu] != [%zu], "
+                "rankSize[%u], rankSizeLevel0[%u], rankSizeLevel1[%u], not calibrated.",
+                params.size(), MESHCHUNK_CONCUR_SEGMENT_NUM, rankSize, rankSizeLevel0, rankSizeLevel1),
+            {});
+        if (rankSize == MESHCHUNK_CONCUR_CALIB_RANK_SIZE && rankSizeLevel0 == MESHCHUNK_CONCUR_CALIB_LEVEL0_RANK_SIZE
+            && rankSizeLevel1 == MESHCHUNK_CONCUR_CALIB_LEVEL1_RANK_SIZE) {
+            CalibrateMeshChunkConcurCost(params);
+        }
+    }
     return params;
 }
 
@@ -1012,6 +1063,44 @@ REGISTER_ALG_ATTRS(
         u64 perRankSize = opParam.DataDes.count * DATATYPE_SIZE_TABLE[opParam.DataDes.dataType];
         return perRankSize > 4ULL * 1024 * 1024 * 1024;
     });
+
+// MeshChunkConcurNHR: RS 段(L0)机内换用 MeshChunk 轮转 + WriteReduce(通信途中完成规约, 消串行本地规约),
+// 框间与 AG 段与现有 AicpuAllReduceSequenceMeshConcurNHR 一致(NHR + ZAxisDetour AllGather), 四步串行编排不变。
+// cost 系数来自四段模板自身的 CalcCostCoeff: L0 不超过 8 卡时四段均非空; L0 超过 8 卡时 RS 段模板返回空,
+// 执行器按未标定处理(返回空), 该算法不参与选路。实测校正只在标定形态(16 卡, L0=8, L1=2)下应用
+REGISTER_EXECUTOR_BY_FOUR_TEMPS(
+    HcclCMDType::HCCL_CMD_ALLREDUCE, AicpuAllReduceSequenceMeshChunkConcurNHR, InsV2AllReduceSequenceExecutorAicpu,
+    TopoMatchTwoLevel, InsTempReduceScatterMesh1DMeshChunkConcur, InsTempReduceScatterNHR, InsTempAllGatherNHR,
+    InsTempAllGatherMesh1D1DZAxisDetour);
+REGISTER_ALG_ATTRS(
+    AicpuAllReduceSequenceMeshChunkConcurNHR, topo.minTopoLevelNum = TOPO_LEVEL_NUM_2;
+    topo.maxTopoLevelNum = TOPO_LEVEL_NUM_3; topo.supportLevel0Topos = LEVEL0_TOPO_MESH_1D; op.isSupportProd = false;
+    op.isSupportSymmetricMemory = true; op.unsupportedDataTypes = UNSUPPORTED_64BIT; topo.isSupportLevel0PcieMix = true;
+    topo.isSupportLevel1Nhr = true; // 框间即 NHR 模板，L1 为 NHR 形态的拓扑（如分轨组网）不应被拦
+    // 准入对齐 AicpuAllReduceSequenceMeshConcurNHR: 每卡数据量大于 4GB 才参与默认选路(HCCL_ALGO 强制指定可绕过)
+    op.opCustomCheck = [](const OpParam& opParam, const TopoInfoWithNetLayerDetails* topo) -> bool {
+        constexpr u64 MIN_PER_RANK_SIZE = 4ULL * 1024 * 1024 * 1024;
+        return opParam.DataDes.count * DATATYPE_SIZE_TABLE[opParam.DataDes.dataType] > MIN_PER_RANK_SIZE;
+    };
+    // 物理前提(硬检查, 强制指定也不可绕过, 不满足时选路期回退自动选路): RS 段模板在 level0 组内做 chunk 轮转,
+    // 每片再按组内对端数等分, 要求每对端最小切片 count/(level0RankSize*(level0RankSize-1)) 不小于通道数上界 9;
+    // 末位切片带尾块时更大, 按普通片判定即为下限。level0RankSize 取法与 ReduceScatter 序列执行器同口径
+    op.opPrecondCheck = [](const OpParam& opParam, const TopoInfoWithNetLayerDetails* topo) -> bool {
+        const std::vector<u32>& insSizeOfLayer = topo->netLayerDetails.localNetInsSizeOfLayer;
+        const u32 level0RankSize = !insSizeOfLayer.empty() ?
+                                       insSizeOfLayer[0] :
+                                       (topo->serverNum > 0 ? topo->userRankSize / topo->serverNum : 0);
+        const bool pass = level0RankSize > 1
+                          && opParam.DataDes.count / level0RankSize / (level0RankSize - 1)
+                                 >= InsTempReduceScatterMesh1DMeshChunkConcur::MAX_CHANNELS_PER_PEER;
+        HCCL_INFO(
+            "[MeshChunkConcurNHR][opPrecondCheck] count[%llu], level0RankSize[%u], netLayerInsNum[%zu], "
+            "serverNum[%u], userRankSize[%u], pass[%d]",
+            opParam.DataDes.count, level0RankSize, insSizeOfLayer.size(), topo->serverNum, topo->userRankSize,
+            static_cast<int>(pass));
+        return pass;
+    };);
+
 REGISTER_EXECUTOR_BY_FOUR_TEMPS(
     HcclCMDType::HCCL_CMD_ALLREDUCE, AicpuAllReduceSequenceMeshNHRAicpuReduce, InsV2AllReduceSequenceExecutorAicpu,
     TopoMatchTwoLevel, InsTempReduceScatterMesh1D, InsTempReduceScatterAicpuReduceNHRPcie, InsTempAllGatherNHR,

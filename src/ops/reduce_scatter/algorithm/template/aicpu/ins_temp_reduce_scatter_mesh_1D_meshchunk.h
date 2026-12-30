@@ -45,6 +45,11 @@ public:
     HcclResult LocalDataCopy(const TemplateDataParams& tempAlgParams, const std::vector<ThreadHandle>& threads);
     HcclResult PostCopy(const TemplateDataParams& tempAlgParams, const std::vector<ThreadHandle>& threads);
     HcclResult CalcSliceInfoVec(const u64& dataSize, RankSliceInfo& sliceInfoVec);
+    // 本 rank 分片大小: 默认恒为 sliceSize, 子类按尾片语义覆盖
+    virtual u64 CalcProcessSize(const TemplateDataParams& tempAlgParams, u32 algRank) const;
+    // 把一个分片切成 chunkNum 块: 前 chunkNum-1 块按 4K 向下对齐, 末块取余; 无法按 4K 对齐时按元素均分
+    static void
+    CalcChunkSizes(uint64_t sliceBytes, u32 chunkNum, uint64_t dataTypeSize, std::vector<uint64_t>& chunkSizes);
 
     void GetNotifyIdxMainToSub(std::vector<u32>& notifyIdxMainToSub) override;
     void GetNotifyIdxSubToMain(std::vector<u32>& notifyIdxSubToMain) override;
@@ -67,23 +72,24 @@ protected:
     std::vector<u64> elemCountOut_;
     std::vector<u64> sizeOut_;
     std::vector<u64> elemOffset_;
+    u64 processSize_{0};
+    u32 rankIdx_{0};
+    u64 dataTypeSize_{0};
+    bool supportSymmetricMemAccess_{false};
 
-private:
-    HcclResult RunReduceScatter(
+    virtual HcclResult RunReduceScatter(
         const std::map<u32, std::vector<ChannelInfo>>& channels, const std::vector<ThreadHandle>& threads,
         const TemplateDataParams& tempAlgParams, RankSliceInfo& sliceInfoVec);
+    void NotifyIdxMainToSubInMeshChunk(std::vector<u32>& notifyIdxMainToSub);
+    void NotifyIdxSubToMainInMeshChunk(std::vector<u32>& notifyIdxSubToMain);
+
+private:
     HcclResult DoMeshChunk(
         const std::map<u32, std::vector<ChannelInfo>>& channels, const std::vector<ThreadHandle>& threads,
         const TemplateDataParams& tempAlgParams, const std::vector<uint64_t>& sliceSize, const u32& repeatNum,
         const u32& myAlgRank, uint64_t& sliceSendOffset_, uint64_t& sliceRecvOffset_,
         const uint64_t& sliceRecvBaseOffset);
-    void NotifyIdxMainToSubInMeshChunk(std::vector<u32>& notifyIdxMainToSub);
-    void NotifyIdxSubToMainInMeshChunk(std::vector<u32>& notifyIdxSubToMain);
-    u64 processSize_{0};
-    u32 rankIdx_{0};
     u64 count_{0};
-    u64 dataTypeSize_{0};
-    bool supportSymmetricMemAccess_{false};
 };
 
 } // namespace ops_hccl
