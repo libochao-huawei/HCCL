@@ -30,6 +30,9 @@ using namespace ops_hccl;
 
 namespace {
 bool g_endpointOnHost = true;
+constexpr uint32_t DEFAULT_ENDPOINT_NUM = 1;
+uint32_t g_endpointNum = DEFAULT_ENDPOINT_NUM;
+uint32_t g_endpointDescNum = DEFAULT_ENDPOINT_NUM;
 // 网络层列表：{3} 表示只有一个主机侧层；{0, 3} 表示服务器内一层设备网络、跨服务器一层主机网络
 std::vector<uint32_t> g_layers = {3};
 const std::vector<uint32_t> TOPO_INSTS = {0};
@@ -97,13 +100,16 @@ HcclResult HcclRankGraphGetRanksByTopoInst(HcclComm, uint32_t, uint32_t, uint32_
 
 HcclResult HcclRankGraphGetEndpointNum(HcclComm, uint32_t, uint32_t, uint32_t* num)
 {
-    *num = 1;
+    *num = g_endpointNum;
     return HCCL_SUCCESS;
 }
 
 HcclResult HcclRankGraphGetEndpointDesc(HcclComm, uint32_t, uint32_t, uint32_t* descNum, EndpointDesc* endpointDesc)
 {
-    *descNum = 1;
+    if (descNum == nullptr || endpointDesc == nullptr) {
+        return HCCL_E_PTR;
+    }
+    *descNum = g_endpointDescNum;
     endpointDesc[0] = EndpointDesc{};
     endpointDesc[0].loc.locType = g_endpointOnHost ? ENDPOINT_LOC_TYPE_HOST : ENDPOINT_LOC_TYPE_DEVICE;
     return HCCL_SUCCESS;
@@ -211,4 +217,91 @@ TEST(CheckHostDpuOnlyTest, MultiServerMultiLayerNetworkIsHostDpu)
     g_endpointOnHost = true;
     g_layers = {0, 3};
     EXPECT_TRUE(CheckJudgement(2, LEVEL_NUM_AFTER_EXPANSION));
+}
+
+TEST(CheckHostDpuOnlyTest, RejectsHugeEndpointNum)
+{
+    g_endpointOnHost = true;
+    g_layers = {3};
+    g_endpointNum = HOST_DPU_ENDPOINT_NUM_GUARD_LIMIT + 1;
+    g_endpointDescNum = DEFAULT_ENDPOINT_NUM;
+    auto topo = MakeTopo(2, LEVEL_NUM_AFTER_EXPANSION);
+    bool hostDPUOnly = true;
+    EXPECT_EQ(CheckHostDPUOnly(nullptr, &topo, hostDPUOnly), HCCL_E_INTERNAL);
+    EXPECT_FALSE(hostDPUOnly);
+    g_endpointNum = DEFAULT_ENDPOINT_NUM;
+}
+
+TEST(CheckHostDpuOnlyTest, AcceptsNormalEndpointNum)
+{
+    g_endpointOnHost = true;
+    g_layers = {3};
+    g_endpointNum = DEFAULT_ENDPOINT_NUM;
+    g_endpointDescNum = DEFAULT_ENDPOINT_NUM;
+    auto topo = MakeTopo(2, LEVEL_NUM_AFTER_EXPANSION);
+    bool hostDPUOnly = false;
+    EXPECT_EQ(CheckHostDPUOnly(nullptr, &topo, hostDPUOnly), HCCL_SUCCESS);
+    EXPECT_TRUE(hostDPUOnly);
+}
+
+TEST(CheckHostDpuOnlyTest, ZeroEndpointNumIsSafe)
+{
+    g_endpointOnHost = true;
+    g_layers = {3};
+    g_endpointNum = 0;
+    g_endpointDescNum = DEFAULT_ENDPOINT_NUM;
+    auto topo = MakeTopo(2, LEVEL_NUM_AFTER_EXPANSION);
+    bool hostDPUOnly = true;
+    EXPECT_EQ(CheckHostDPUOnly(nullptr, &topo, hostDPUOnly), HCCL_SUCCESS);
+    EXPECT_FALSE(hostDPUOnly);
+    g_endpointNum = DEFAULT_ENDPOINT_NUM;
+}
+
+TEST(CheckHostDpuOnlyTest, RejectsEndpointDescCountExceedingRequest)
+{
+    g_endpointOnHost = true;
+    g_layers = {3};
+    g_endpointNum = DEFAULT_ENDPOINT_NUM;
+    g_endpointDescNum = DEFAULT_ENDPOINT_NUM + 1;
+    auto topo = MakeTopo(2, LEVEL_NUM_AFTER_EXPANSION);
+    bool hostDPUOnly = true;
+    EXPECT_EQ(CheckHostDPUOnly(nullptr, &topo, hostDPUOnly), HCCL_E_INTERNAL);
+    EXPECT_FALSE(hostDPUOnly);
+    g_endpointDescNum = DEFAULT_ENDPOINT_NUM;
+}
+
+TEST(CalcHostDpuOnlyTest, RejectsHugeEndpointNum)
+{
+    g_endpointOnHost = true;
+    g_layers = {3};
+    g_endpointNum = HOST_DPU_ENDPOINT_NUM_GUARD_LIMIT + 1;
+    g_endpointDescNum = DEFAULT_ENDPOINT_NUM;
+    auto topo = MakeTopo(2, LEVEL_NUM_BEFORE_EXPANSION);
+    EXPECT_EQ(CalcHostDPUOnly(nullptr, &topo), HCCL_E_INTERNAL);
+    EXPECT_FALSE(topo.hostDpuOnly);
+    g_endpointNum = DEFAULT_ENDPOINT_NUM;
+}
+
+TEST(CalcHostDpuOnlyTest, ZeroEndpointNumIsSafe)
+{
+    g_endpointOnHost = true;
+    g_layers = {3};
+    g_endpointNum = 0;
+    g_endpointDescNum = DEFAULT_ENDPOINT_NUM;
+    auto topo = MakeTopo(2, LEVEL_NUM_BEFORE_EXPANSION);
+    EXPECT_EQ(CalcHostDPUOnly(nullptr, &topo), HCCL_SUCCESS);
+    EXPECT_FALSE(topo.hostDpuOnly);
+    g_endpointNum = DEFAULT_ENDPOINT_NUM;
+}
+
+TEST(CalcHostDpuOnlyTest, RejectsEndpointDescCountExceedingRequest)
+{
+    g_endpointOnHost = true;
+    g_layers = {3};
+    g_endpointNum = DEFAULT_ENDPOINT_NUM;
+    g_endpointDescNum = DEFAULT_ENDPOINT_NUM + 1;
+    auto topo = MakeTopo(2, LEVEL_NUM_BEFORE_EXPANSION);
+    EXPECT_EQ(CalcHostDPUOnly(nullptr, &topo), HCCL_E_INTERNAL);
+    EXPECT_FALSE(topo.hostDpuOnly);
+    g_endpointDescNum = DEFAULT_ENDPOINT_NUM;
 }

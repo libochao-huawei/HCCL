@@ -21,6 +21,8 @@
 namespace ops_hccl {
 
 constexpr u32 BIG_CLOS_RANGE = 8;
+// HcclRankGraphGetEndpointNum 无公开最大值；该上界仅防御 HCOMM 异常超大返回值触发超大 heap 分配。
+constexpr u32 HOST_DPU_ENDPOINT_NUM_GUARD_LIMIT = 1024U * 1024U;
 constexpr s32 DEVICE_PER_MODULE_A2 = 8;
 enum class HcclNetLayer {
     HCCL_NetLayer_L0 = 0,

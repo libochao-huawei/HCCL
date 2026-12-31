@@ -8,6 +8,7 @@
  * See LICENSE in the root of the software repository for the full text of the License.
  */
 
+#include <cstddef>
 #include <numeric>
 #include <vector>
 #include "topo_host.h"
@@ -979,8 +980,25 @@ HcclResult CalcHostDPUOnly(HcclComm comm, TopoInfoWithNetLayerDetails* topoInfo)
             }
             uint32_t endPointNums = 0;
             CHK_RET(HcclRankGraphGetEndpointNum(comm, netLayer, topoInstId, &endPointNums));
+            if (endPointNums > HOST_DPU_ENDPOINT_NUM_GUARD_LIMIT) {
+                HCCL_ERROR(
+                    "[CalcHostDPUOnly] invalid endpoint num[%u] at netLayer[%u] topoInstId[%u], limit[%u].",
+                    endPointNums, netLayer, topoInstId, HOST_DPU_ENDPOINT_NUM_GUARD_LIMIT);
+                return HCCL_E_INTERNAL;
+            }
+            // 0 是合法结果（当前 rank 在该 topoInst 上无接口/协议）；空 vector 的 data() 可能为 nullptr，
+            // 而 GetEndpointDesc 会校验输出数组非空，直接跳过避免误返回 HCCL_E_PTR。
+            if (endPointNums == 0) {
+                continue;
+            }
             std::vector<EndpointDesc> endPointDescs(endPointNums);
             CHK_RET(HcclRankGraphGetEndpointDesc(comm, netLayer, topoInstId, &endPointNums, endPointDescs.data()));
+            if (static_cast<std::size_t>(endPointNums) > endPointDescs.size()) {
+                HCCL_ERROR(
+                    "[CalcHostDPUOnly] endpoint descNum[%u] exceeds requested[%zu] at netLayer[%u] topoInstId[%u].",
+                    endPointNums, endPointDescs.size(), netLayer, topoInstId);
+                return HCCL_E_INTERNAL;
+            }
             for (uint32_t endPointIdx = 0; endPointIdx < endPointNums; endPointIdx++) {
                 EndpointDesc endPointDesc = endPointDescs[endPointIdx];
                 if (endPointDesc.loc.locType == ENDPOINT_LOC_TYPE_DEVICE) {
