@@ -180,6 +180,9 @@ HcclResult InsTempBatchSendRecvDpu::RunDpuTransfer(
     }
     if (HcommThreadSynchronize(thread_) != 0) {
         HCCL_ERROR("HcommThreadSynchronize failed");
+        if (HcommBatchModeStart(param.algTag) != HCCL_SUCCESS) {
+            HCCL_ERROR("[InsTempBatchSendRecvDpu] failed to restore batch mode, tag is %s.", param.algTag);
+        }
         return HCCL_E_INTERNAL;
     }
 
@@ -199,6 +202,9 @@ HcclResult InsTempBatchSendRecvDpu::RunDpuTransfer(
             static_cast<void*>(dpuRunInfoSeqData.data()), dpuRunInfoSeqData.size(), &sendMsgId)
         != 0) {
         HCCL_ERROR("[InsTempBatchSendRecvDpu] HcommSendRequest failed");
+        if (HcommBatchModeStart(param.algTag) != HCCL_SUCCESS) {
+            HCCL_ERROR("[InsTempBatchSendRecvDpu] failed to restore batch mode, tag is %s.", param.algTag);
+        }
         return HCCL_E_INTERNAL;
     }
     HCCL_INFO("[InsTempBatchSendRecvDpu] HcommSendRequest run over, sendMsgId[%u]", sendMsgId);
@@ -207,6 +213,9 @@ HcclResult InsTempBatchSendRecvDpu::RunDpuTransfer(
     u32 recvMsgId = 0;
     if (HcommWaitResponse(reinterpret_cast<uint64_t>(templateResource.dpu2NpuShmemPtr), recvData, 0, &recvMsgId) != 0) {
         HCCL_ERROR("[InsTempBatchSendRecvDpu] HcommWaitResponse failed");
+        if (HcommBatchModeStart(param.algTag) != HCCL_SUCCESS) {
+            HCCL_ERROR("[InsTempBatchSendRecvDpu] failed to restore batch mode, tag is %s.", param.algTag);
+        }
         return HCCL_E_INTERNAL;
     }
 

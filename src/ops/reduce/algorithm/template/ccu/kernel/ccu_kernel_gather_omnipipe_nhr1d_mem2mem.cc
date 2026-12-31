@@ -19,6 +19,7 @@ constexpr int TOKEN_XN_ID = 2;
 constexpr int STEP_SYNC_ID = 3;
 constexpr int POST_SYNC_ID = 4;
 constexpr int CKE_IDX_0 = 0;
+constexpr uint32_t BIT_NUM_PER_CKE = 16;
 
 static CcuResult
 ParseKernelArg(GatherOmniPipeNHR1DMem2MemContext& ctx, CcuKernelArgGatherOmniPipeNHR1DMem2Mem* kernelArg)
@@ -143,6 +144,9 @@ static CcuResult DoGatherOmniPipeNHRSingleStep(GatherOmniPipeNHR1DMem2MemContext
         ccu::NotifyWait(recvChannel, CKE_IDX_0, 1 << STEP_SYNC_ID);
         u32 recvSliceIdxSize = recvSliceIdxList.size();
         for (u32 i = 0; i < recvSliceIdxSize; i++) {
+            if (i != 0 && i % BIT_NUM_PER_CKE == 0) {
+                CCU_CHK_RET(ccu::EventWait(ctx.event, (1u << BIT_NUM_PER_CKE) - 1));
+            }
             recvSliceIdx = recvSliceIdxList[i];
             if (nhrStepInfo.fromRank == recvSliceIdx) {
                 src.addr = ctx.input[fromRankIdx];
@@ -156,10 +160,12 @@ static CcuResult DoGatherOmniPipeNHRSingleStep(GatherOmniPipeNHR1DMem2MemContext
             dst.addr += ctx.outputOmniSliceStrideVec[recvSliceIdx];
             ctx.sliceSize = ctx.sliceSizeOmniSliceStrideVec[recvSliceIdx];
 
-            CCU_IF(ctx.sliceSize != 0) { ccu::Read(recvChannel, dst, src, ctx.sliceSize, ctx.event, 1 << i); }
-            CCU_IF(ctx.sliceSize == 0) { ccu::EventRecord(ctx.event, 1 << i); }
+            const uint16_t mask = static_cast<uint16_t>(1u << (i % BIT_NUM_PER_CKE));
+            CCU_IF(ctx.sliceSize != 0) { ccu::Read(recvChannel, dst, src, ctx.sliceSize, ctx.event, mask); }
+            CCU_IF(ctx.sliceSize == 0) { ccu::EventRecord(ctx.event, mask); }
         }
-        ccu::EventWait(ctx.event, (1 << recvSliceIdxSize) - 1);
+        const u32 lastGroupSize = ((recvSliceIdxSize - 1) % BIT_NUM_PER_CKE) + 1;
+        CCU_CHK_RET(ccu::EventWait(ctx.event, (1u << lastGroupSize) - 1));
     }
 
     HCCL_DEBUG(

@@ -203,6 +203,9 @@ HcclResult InsV2AllGatherSequenceExecutorAicpu<AlgTopoMatch, InsAlgTemplate0, In
 
     if (param.engine == CommEngine::COMM_ENGINE_CCU) {
         // ccu: 合并两个template的ccuKernelInfos
+        CHK_PRT_RET(
+            resReqInter.ccuKernelNum.empty() || resReqIntra.ccuKernelNum.empty(),
+            HCCL_ERROR("[%s] ccuKernelNum is empty.", __func__), HCCL_E_INTERNAL);
         HCCL_INFO(
             "[InsV2AllGatherSequenceExecutorAicpu][CalcRes] intraTemplate has [%d] kernels, interTemplate has [%d] "
             "kernels.",
@@ -214,6 +217,9 @@ HcclResult InsV2AllGatherSequenceExecutorAicpu<AlgTopoMatch, InsAlgTemplate0, In
         resourceRequest.ccuKernelInfos.insert(
             resourceRequest.ccuKernelInfos.end(), resReqIntra.ccuKernelInfos.begin(), resReqIntra.ccuKernelInfos.end());
     } else {
+        CHK_PRT_RET(
+            resReqIntra.channels.empty() || resReqInter.channels.empty(),
+            HCCL_ERROR("[%s] channels is empty.", __func__), HCCL_E_INTERNAL);
         resourceRequest.channels = {resReqIntra.channels[0], resReqInter.channels[0]};
     }
     return HCCL_SUCCESS;

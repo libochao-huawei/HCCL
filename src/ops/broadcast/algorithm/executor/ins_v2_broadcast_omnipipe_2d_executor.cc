@@ -547,8 +547,9 @@ HcclResult InsV2BroadcastOmniPipe2dExecutor<
     CHK_PRT_RET(
         loopSplitData.allRankSplitData.empty(), HCCL_ERROR("[%s] allRankSplitData is empty", __func__),
         HCCL_E_INTERNAL);
-    for (int i = 0; i < loopSplitData.allRankSplitData.size(); i++) {
-        HCCL_DEBUG("[%s] rankId[%d], allRankSplitData[%d]:%d", __func__, myRank_, i, loopSplitData.allRankSplitData[i]);
+    for (size_t i = 0; i < loopSplitData.allRankSplitData.size(); i++) {
+        HCCL_DEBUG(
+            "[%s] rankId[%u], allRankSplitData[%zu]:%llu", __func__, myRank_, i, loopSplitData.allRankSplitData[i]);
     }
 
     // 2. 计算loop次数: 受UB单次传输上限和scratch显存上限双约束

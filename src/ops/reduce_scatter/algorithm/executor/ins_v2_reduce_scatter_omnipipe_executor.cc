@@ -558,6 +558,12 @@ InsV2ReduceScatterOmniPipeExecutor<AlgTopoMatch, InsAlgTemplate0, InsAlgTemplate
     std::vector<u64> loopInfo = CalcOmniPipeScratchInfo(scratchParam);
     u64 maxCountPerLoop = loopInfo[0];
     u64 loopTimes = loopInfo[1];
+    CHK_PRT_RET(
+        maxCountPerLoop == 0,
+        HCCL_ERROR(
+            "[InsV2ReduceScatterOmniPipeExecutor][Orchestrate] maxCountPerLoop is 0, dataTypeSize_[%llu]",
+            dataTypeSize_),
+        HCCL_E_INTERNAL);
 
     // 3、计算n-1次loop的slice信息
     OmniPipeSliceParam sliceParam;

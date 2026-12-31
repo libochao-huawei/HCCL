@@ -132,8 +132,22 @@ HcclResult InsTempReduceScatterOmniPipeMesh1dNDA::KernelRun(
         return HCCL_E_INTERNAL;
     }
 
-    CHK_RET(RunReduceScatter(templateResource.channels, templateResource.threads, tempAlgParams));
-    CHK_RET(PostReduce(tempAlgParams, templateResource.threads));
+    HcclResult ret = RunReduceScatter(templateResource.channels, templateResource.threads, tempAlgParams);
+    if (ret != HCCL_SUCCESS) {
+        if (HcommBatchModeStart(param.algTag) != HCCL_SUCCESS) {
+            HCCL_ERROR(
+                "[InsTempReduceScatterOmniPipeMesh1dNDA] failed to restore batch mode, tag is %s.", param.algTag);
+        }
+        return ret;
+    }
+    ret = PostReduce(tempAlgParams, templateResource.threads);
+    if (ret != HCCL_SUCCESS) {
+        if (HcommBatchModeStart(param.algTag) != HCCL_SUCCESS) {
+            HCCL_ERROR(
+                "[InsTempReduceScatterOmniPipeMesh1dNDA] failed to restore batch mode, tag is %s.", param.algTag);
+        }
+        return ret;
+    }
 
     // 将执行模式转换回到batch
     if (HcommBatchModeStart(param.algTag) != HCCL_SUCCESS) {
