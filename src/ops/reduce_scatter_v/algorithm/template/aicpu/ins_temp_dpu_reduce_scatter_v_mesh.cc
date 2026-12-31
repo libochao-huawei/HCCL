@@ -106,10 +106,17 @@ HcclResult InsTempDpuReduceScatterVMesh::KernelRun(
         // 转换成eager-mode，保障AICPU指令下发执行完成
         if (HcommBatchModeEnd(param.algTag) != HCCL_SUCCESS) {
             HCCL_ERROR("[InsTempDpuReduceScatterVMesh] failed set eager mode, tag is %s.", param.algTag);
+            // HCOMM SetLaunchMode 先置 mode 后收尾，End 失败时已残留 EAGER，需恢复 batch 模式
+            if (HcommBatchModeStart(param.algTag) != HCCL_SUCCESS) {
+                HCCL_ERROR("[InsTempDpuReduceScatterVMesh] failed to restore batch mode, tag is %s.", param.algTag);
+            }
             return HCCL_E_INTERNAL;
         }
         if (HcommThreadSynchronize(threads_[0]) != 0) {
-            HCCL_ERROR("HcommThreadSynchronize failed");
+            HCCL_ERROR("[InsTempDpuReduceScatterVMesh] HcommThreadSynchronize failed, tag is %s.", param.algTag);
+            if (HcommBatchModeStart(param.algTag) != HCCL_SUCCESS) {
+                HCCL_ERROR("[InsTempDpuReduceScatterVMesh] failed to restore batch mode, tag is %s.", param.algTag);
+            }
             return HCCL_E_INTERNAL;
         }
         // 将执行模式转换回到batch
@@ -501,7 +508,14 @@ HcclResult InsTempDpuReduceScatterVMesh::PostCopyAndLocalReduce(
 
     // INT64/PROD归约走同步分支，保障直拷在规约前完成
     if (dataType_ == HCCL_DATA_TYPE_INT64 || reduceOp_ == HcclReduceOp::HCCL_REDUCE_PROD) {
-        CHK_RET(static_cast<HcclResult>(HcommBatchModeEnd(param.algTag)));
+        if (HcommBatchModeEnd(param.algTag) != HCCL_SUCCESS) {
+            HCCL_ERROR("[InsTempDpuReduceScatterVMesh] failed set eager mode, tag is %s.", param.algTag);
+            // HCOMM SetLaunchMode 先置 mode 后收尾，End 失败时已残留 EAGER，需恢复 batch 模式
+            if (HcommBatchModeStart(param.algTag) != HCCL_SUCCESS) {
+                HCCL_ERROR("[InsTempDpuReduceScatterVMesh] failed to restore batch mode, tag is %s.", param.algTag);
+            }
+            return HCCL_E_INTERNAL;
+        }
         CHK_RET(static_cast<HcclResult>(HcommBatchModeStart(param.algTag)));
         for (const auto& thread : threads) {
             CHK_RET(static_cast<HcclResult>(HcommThreadJoin(thread, CUSTOM_TIMEOUT)));
