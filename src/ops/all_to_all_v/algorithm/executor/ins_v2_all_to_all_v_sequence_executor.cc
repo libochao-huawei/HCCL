@@ -333,6 +333,12 @@ HcclResult InsV2AlltoAllVSequenceExecutor<AlgTopoMatch>::OrchestrateLoop(
     CHK_PTR_NULL(param.all2AllVDataDes.recvCounts);
     CHK_PTR_NULL(param.all2AllVDataDes.sdispls);
     CHK_PTR_NULL(param.all2AllVDataDes.rdispls);
+    CHK_PRT_RET(
+        param.varMemSize < ALL_TO_ALL_V_VECTOR_NUM * totalRankSize_ * sizeof(u64),
+        HCCL_ERROR(
+            "[InsV2AlltoAllVSequenceExecutor][OrchestrateLoop] invalid varMemSize[%llu], totalRankSize[%u]",
+            param.varMemSize, totalRankSize_),
+        HCCL_E_PARA);
     const u64* sendCountsPtr = reinterpret_cast<const u64*>(param.all2AllVDataDes.sendCounts);
     const u64* recvCountsPtr = reinterpret_cast<const u64*>(param.all2AllVDataDes.recvCounts);
     const u64* sdisplsPtr = reinterpret_cast<const u64*>(param.all2AllVDataDes.sdispls);

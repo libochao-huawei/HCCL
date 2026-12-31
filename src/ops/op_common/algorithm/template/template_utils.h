@@ -209,6 +209,12 @@ ParseAlltoAllVarData(const OpParam& param, u64 rankSize, u64 dataTypeSize, A2ASe
     for (u64 index = 0; index < ALL_TO_ALL_V_VECTOR_NUM * rankSize; index++) {
         const u64 vectorIndex = index / rankSize;
         const u64 rank = index % rankSize;
+        CHK_PRT_RET(
+            dataTypeSize != 0 && data[index] > UINT64_MAX / dataTypeSize,
+            HCCL_ERROR(
+                "[ParseAlltoAllVarData] count/displs[%llu] overflow with dataTypeSize[%llu]", data[index],
+                dataTypeSize),
+            HcclResult::HCCL_E_PARA);
         switch (vectorIndex) {
             case 0:
                 localSendRecvInfo.sendCounts[rank] = data[index];
