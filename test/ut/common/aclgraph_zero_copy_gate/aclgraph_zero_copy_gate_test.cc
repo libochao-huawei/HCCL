@@ -88,24 +88,27 @@ TEST_F(AclgraphGateTest, TaskCacheVersionGateChecksExtendedAddressFormats)
         SCOPED_TRACE(static_cast<uint32_t>(opType));
         param_.opType = opType;
         param_.opMode = opType == HcclCMDType::HCCL_CMD_ALLGATHER ? OpMode::OFFLOAD : OpMode::OPBASE;
-        for (const int32_t version : {0, CANN_VERSION(9, 3, 0, 1), CANN_VERSION(9, 3, 0)}) {
+        for (const int32_t version : {0, CANN_VERSION(9, 3, 0, 1)}) {
             SCOPED_TRACE(version);
             g_utHcommVersion = version;
             param_.aicpuCacheEnable = true;
             ExpectAicpuLaunchCache(false);
         }
-        g_utHcommVersion = CANN_VERSION(9, 3, 1);
-        param_.aicpuCacheEnable = true;
-        ExpectAicpuLaunchCache(true);
+        for (const int32_t version : {CANN_VERSION(9, 3, 0), CANN_VERSION(9, 3, 1)}) {
+            SCOPED_TRACE(version);
+            g_utHcommVersion = version;
+            param_.aicpuCacheEnable = true;
+            ExpectAicpuLaunchCache(true);
+        }
     }
 
     param_.opType = HcclCMDType::HCCL_CMD_ALLGATHER;
     param_.opMode = OpMode::OPBASE;
     param_.supportSymmetricMemory = true;
-    g_utHcommVersion = CANN_VERSION(9, 3, 0);
+    g_utHcommVersion = CANN_VERSION(9, 3, 0, 1);
     param_.aicpuCacheEnable = true;
     ExpectAicpuLaunchCache(false);
-    g_utHcommVersion = CANN_VERSION(9, 3, 1);
+    g_utHcommVersion = CANN_VERSION(9, 3, 0);
     param_.aicpuCacheEnable = true;
     ExpectAicpuLaunchCache(true);
     g_utHcommVersionRet = HCCL_E_RUNTIME;
@@ -139,13 +142,13 @@ TEST_F(AclgraphGateTest, AlltoAllVWarmupChecksVersionEvenWithSymmetricMemory)
     param_.opType = HcclCMDType::HCCL_CMD_ALLTOALLV;
     const std::string algName = "AicpuAllToAllVSoleMesh";
 
-    g_utHcommVersion = CANN_VERSION(9, 3, 0);
+    g_utHcommVersion = CANN_VERSION(9, 3, 0, 1);
     ASSERT_EQ(aicpu_cache::LaunchWarmupVOperator(UT_COMM_A, param_, algName), HCCL_SUCCESS);
     EXPECT_EQ(g_utHcommVersionCalls, 1U);
     EXPECT_EQ(g_utWarmupRankSizeCalls, 0U);
 
     // 同一通信域切到支持的版本，确认低版本跳过没有提前占用预热状态。
-    g_utHcommVersion = CANN_VERSION(9, 3, 1);
+    g_utHcommVersion = CANN_VERSION(9, 3, 0);
     EXPECT_EQ(aicpu_cache::LaunchWarmupVOperator(UT_COMM_A, param_, algName), HCCL_SUCCESS);
     EXPECT_EQ(g_utHcommVersionCalls, 2U);
     EXPECT_EQ(g_utWarmupRankSizeCalls, 1U);

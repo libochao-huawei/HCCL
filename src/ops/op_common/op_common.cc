@@ -1150,14 +1150,14 @@ namespace aicpu_cache {
 
         int32_t hcommVersion = 0;
         const HcclResult ret = GetHcommVersion(&hcommVersion);
-        if (ret == HCCL_SUCCESS && hcommVersion > CANN_VERSION(9, 3, 0)) {
+        if (ret == HCCL_SUCCESS && hcommVersion >= CANN_VERSION(9, 3, 0)) {
             return true;
         }
 
         const auto opType = static_cast<u32>(param.opType);
         if (isWarmup) {
             HCCL_INFO(
-                "[VCacheWarmup] skip: extended address format requires HCOMM > 9.3.0; "
+                "[VCacheWarmup] skip: extended address format requires HCOMM >= 9.3.0; "
                 "version[%d] queryRet[%d] comm[%s] opType[%u].",
                 hcommVersion, ret, param.commName, opType);
         } else {
@@ -1165,7 +1165,7 @@ namespace aicpu_cache {
             std::call_once(unsupportedVersionLog, [hcommVersion, ret]() {
                 HCCL_WARNING(
                     "[AicpuTaskCache] HCOMM version check did not pass for extended address format "
-                    "(requires HCOMM > 9.3.0): version[%d] queryRet[%d].",
+                    "(requires HCOMM >= 9.3.0): version[%d] queryRet[%d].",
                     hcommVersion, ret);
             });
             HCCL_INFO(
