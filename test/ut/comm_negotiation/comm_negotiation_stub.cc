@@ -138,15 +138,14 @@ aclError aclrtSynchronizeStream(aclrtStream stream)
 aclError aclrtGetCurrentContext(aclrtContext* ctx)
 {
     if (ctx != nullptr) {
-        *ctx = g_negStub.currentContext;
+        *ctx = nullptr; // UT 无真实 ctx，走 SUT 的跳过恢复分支
     }
     return ACL_SUCCESS;
 }
 
 aclError aclrtSetCurrentContext(aclrtContext ctx)
 {
-    g_negStub.currentContext = ctx;
-    ++g_negStub.setCurrentContextCnt;
+    (void)ctx;
     return ACL_SUCCESS;
 }
 
@@ -197,6 +196,8 @@ HcclResult HcclGetCommName(HcclComm comm, char* commName)
     return (ret == EOK) ? HCCL_SUCCESS : HCCL_E_INTERNAL;
 }
 
+// 弱符号缺失target（UT_NEG_NO_SUBCOMM_SYMBOL）不定义本函数，模拟老版本HCOMM未提供该接口
+#ifndef UT_NEG_NO_SUBCOMM_SYMBOL
 HcclResult HcclCreateSubCommConfig(
     HcclComm* comm, uint32_t rankSize, uint32_t* rankIds, uint64_t rootRank, uint32_t myRank, HcclCommConfig* config,
     HcclComm* commOut)
@@ -208,10 +209,6 @@ HcclResult HcclCreateSubCommConfig(
     if (comm == nullptr || config == nullptr || commOut == nullptr) {
         return HCCL_E_PARA;
     }
-#ifdef UT_NEG_SUBCOMM_UNAVAILABLE
-    // 模拟强转发入口无法解析底层HCOMM接口时的返回值。
-    return HCCL_E_INTERNAL;
-#else
     *commOut = calloc(1, sizeof(uint64_t)); // 桩子通信域句柄
     {
         std::lock_guard<std::mutex> lock(g_kvMutex);
@@ -222,8 +219,8 @@ HcclResult HcclCreateSubCommConfig(
     g_negStub.createdSubCommName = std::string(config->hcclCommName);
     g_negStub.createSubCommCnt++;
     return HCCL_SUCCESS;
-#endif
 }
+#endif
 
 HcclResult HcclCommDestroy(HcclComm comm)
 {

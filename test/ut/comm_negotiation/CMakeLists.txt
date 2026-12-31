@@ -95,8 +95,8 @@ target_link_libraries(comm_negotiation_test PRIVATE
 
 run_llt_test(TARGET comm_negotiation_test TASK_NUM 1)
 
-# 底层接口缺失降级用例：保留强转发入口，由桩返回解析失败结果，
-# 验证 HCCL_E_UNAVAIL 降级路径、上下文恢复与资源回滚
+# 弱符号缺失降级用例：桩不定义 HcclCreateSubCommConfig（模拟老版本 HCOMM 未提供该接口），
+# SUT 弱引用链接期解析为空地址，验证 HCCL_E_UNAVAIL 降级路径与资源回滚
 set(_ut_symbol_missing_src_list
     ${CMAKE_CURRENT_SOURCE_DIR}/comm_negotiation_symbol_missing_test.cc
     ${CMAKE_CURRENT_SOURCE_DIR}/comm_negotiation_stub.cc
@@ -109,7 +109,7 @@ set(_ut_symbol_missing_src_list
 add_executable(comm_negotiation_symbol_missing_test ${_ut_symbol_missing_src_list})
 
 target_compile_definitions(comm_negotiation_symbol_missing_test PRIVATE
-    UT_NEG_SUBCOMM_UNAVAILABLE
+    UT_NEG_NO_SUBCOMM_SYMBOL
 )
 
 target_compile_options(comm_negotiation_symbol_missing_test PRIVATE

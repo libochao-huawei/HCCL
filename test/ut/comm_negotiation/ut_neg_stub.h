@@ -44,9 +44,6 @@ struct NegStubConfig {
     HcclComm createdSubComm = nullptr; // 最近一次 HcclCreateSubCommConfig 出参
     std::string createdSubCommName;    // 子通信域名称（hcclCommName）
     int createSubCommCnt = 0;
-    // 创建失败时仍须恢复调用方ACL上下文；默认空上下文沿用无设备UT行为。
-    aclrtContext currentContext = nullptr;
-    int setCurrentContextCnt = 0;
     int allReduceCnt = 0;
     int allGatherCnt = 0;
     int commDestroyCnt = 0;

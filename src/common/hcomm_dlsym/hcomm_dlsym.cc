@@ -35,12 +35,7 @@ static void* gLibHandle = nullptr;
 static std::atomic<int> gHcommVersion{0};
 static std::mutex gHcommDlInitMutex;
 
-void* HcommGetLibHandle(void)
-{
-    // 与初始化共用锁，避免读取到尚未完成能力探测的句柄或与失败重试发生数据竞争。
-    std::lock_guard<std::mutex> lock(gHcommDlInitMutex);
-    return gLibHandle;
-}
+void* HcommGetLibHandle(void) { return gLibHandle; }
 
 HcclResult GetHcommVersion(int32_t* version)
 {
@@ -118,17 +113,9 @@ bool HcommIsExportThreadSupported()
 // 实际初始化逻辑，由 HcommDlInit 持锁调用；加载失败时 gLibHandle 保持为空，后续可重试
 static void DoHcommDlInit(void)
 {
-    (void)::dlerror();
     gLibHandle = HcclDlopen("libhcomm.so", RTLD_NOW);
     if (!gLibHandle) {
-        const char* error = ::dlerror();
-        // 失败不缓存，后续调用仍重试；仅首次加载失败记录ERROR，避免持续失败时刷屏。
-        static std::atomic<bool> hasOpenFailLogged{false};
-        if (!hasOpenFailLogged.exchange(true, std::memory_order_relaxed)) {
-            HCCL_COMPAT_ERROR(
-                "[HcclWrapper] failed to open libhcomm.so: %s",
-                error == nullptr ? "HcclDlopen returned null without a loader error" : error);
-        }
+        fprintf(stderr, "[HcclWrapper] Failed to open libhcomm: %s\n", dlerror());
         return;
     }
 

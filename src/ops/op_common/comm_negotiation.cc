@@ -274,13 +274,18 @@ namespace {
         return HCCL_SUCCESS;
     }
 
-    // 创建协商子通信域并保护调用方acl上下文，创建结果经出参subComm返回
+    // 创建协商子通信域（含弱符号校验与调用方acl上下文保护），创建结果经出参subComm返回
     HcclResult CreateSubCommWithCtxGuard(
         HcclComm comm, u32 rankSize, std::vector<uint32_t>& rankIds, u32 myRank, HcclCommConfig& subCommConfig,
         HcclComm& subComm)
     {
-        // HCCL已提供同名强转发入口；底层HCOMM缺少实现时由入口返回失败，
-        // 下方统一恢复调用方上下文，并将创建失败转换为协商不可用。
+        // HcclCreateSubCommConfig为HCOMM侧弱符号：老版本HCOMM（或ST桩环境）未提供时地址为空，
+        // 按协商失败降级返回，禁止空调用段错误
+        if (HcclCreateSubCommConfig == nullptr) {
+            HCCL_WARNING("[%s] HcclCreateSubCommConfig not supported, negotiation degrade.", __func__);
+            return HCCL_E_UNAVAIL;
+        }
+
         // HcclCreateSubCommConfig内部调用aclrtSetDevice会切换为默认ctx，保存调用前ctx并在创建后恢复，
         // 保证协商stream/buffer（属调用方ctx）与执行ctx一致，且不污染调用线程
         aclrtContext curCtx = nullptr;

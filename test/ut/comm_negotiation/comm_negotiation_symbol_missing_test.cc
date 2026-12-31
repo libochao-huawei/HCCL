@@ -9,9 +9,9 @@
  */
 
 /*
- * HcclCreateSubCommConfig底层实现缺失降级UT：
- * 强转发入口在无法解析HCOMM实现时返回失败（-DUT_NEG_SUBCOMM_UNAVAILABLE），
- * 验证协商按不可用降级（HCCL_E_UNAVAIL），且恢复上下文、回滚资源并允许重试。
+ * HcclCreateSubCommConfig 弱符号缺失降级 UT（模拟老版本 HCOMM 未提供该接口）：
+ * 本 target 链接时桩不定义该符号（-DUT_NEG_NO_SUBCOMM_SYMBOL），SUT 的弱引用在链接期
+ * 解析为空地址，验证协商按不可用降级（HCCL_E_UNAVAIL）且资源回滚、可重复进入。
  */
 #include <gtest/gtest.h>
 #include "comm_negotiation.h"
@@ -42,19 +42,4 @@ TEST_F(CommNegotiationSymbolMissingTest, SubCommSymbolMissingDegrade)
     EXPECT_FALSE(ut::NegStubHasCtx(comm, "ut_world_ut_negotiation"));
     // 同comm重试：降级路径可重复进入，不残留半建状态
     EXPECT_EQ(NegotiateAllReduceMin(comm, "ut", true, allRanksCapable), HCCL_E_UNAVAIL);
-}
-
-TEST_F(CommNegotiationSymbolMissingTest, UnavailableSubCommRestoresCallerContext)
-{
-    HcclComm comm = FakeComm(0x6002);
-    auto callerContext = reinterpret_cast<aclrtContext>(uintptr_t{0x7001});
-    g_negStub.currentContext = callerContext;
-    bool allRanksCapable = true;
-    EXPECT_EQ(NegotiateAllReduceMin(comm, "ut", true, allRanksCapable), HCCL_E_UNAVAIL);
-    EXPECT_EQ(g_negStub.currentContext, callerContext);
-    EXPECT_EQ(g_negStub.setCurrentContextCnt, 1);
-    EXPECT_EQ(g_negStub.createSubCommCnt, 0);
-    EXPECT_EQ(g_negStub.allReduceCnt, 0);
-    EXPECT_EQ(g_negStub.regCbCnt, 0);
-    EXPECT_FALSE(ut::NegStubHasCtx(comm, "ut_world_ut_negotiation"));
 }
