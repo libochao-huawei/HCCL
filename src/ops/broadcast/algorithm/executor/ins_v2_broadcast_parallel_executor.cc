@@ -370,7 +370,11 @@ InsBroadcastParallelExecutor<AlgTopoMatch, InsAlgTemplate0, InsAlgTemplate1, Ins
     auto p0 = InsAlgTemplate0::CalcCostCoeff(CalcCostCoeffParam{
         rankSizeLevel0, ratio / rankSizeLevel0, netTypeLevel0, BufferType::INPUT, BufferType::HCCL_BUFFER,
         BufferType::HCCL_BUFFER, portNumLevel0, isPod});
-    if constexpr (std::is_same_v<InsAlgTemplate0, InsTempScatterNHR>) {
+    // 对称 fullLayoutTransit 路径下 root 自槽搬运无需执行，p0 的 preCopy B 全免
+    if constexpr (
+        std::is_same_v<InsAlgTemplate0, InsTempScatterNHR>
+        || (std::is_same_v<InsAlgTemplate0, InsTempScatterMesh1D>
+            && std::is_same_v<InsAlgTemplate2, InsTempAllGatherMesh1D>)) {
         for (auto& p : p0) {
             p.savedB = p.B;
         }
@@ -381,7 +385,7 @@ InsBroadcastParallelExecutor<AlgTopoMatch, InsAlgTemplate0, InsAlgTemplate1, Ins
         rankSizeLevel1, (1.0f - ratio) / rankSizeLevel1, netTypeLevel1, BufferType::INPUT, BufferType::HCCL_BUFFER,
         BufferType::HCCL_BUFFER, portNumLevel1, isPod});
     // 对称路径 scatter NHR 段 PreCopy/PostCopy 被 fullLayoutTransit 直达消除，整段 B 全省；
-    // NHRNHR 下 p0 同为 ScatterNHR 已在上方整段扣减；MeshNHR 下 p0 为 ScatterMesh1D，保留 root 自槽搬移；
+    // NHRNHR 下 p0 同为 ScatterNHR 已在上方整段扣减；MeshNHR 下 p0 为 ScatterMesh1D，root 自槽搬运由对称跳过；
     // p6/p7 写回段由模板声明覆盖
     for (auto& p : p1) {
         p.savedB = p.B;

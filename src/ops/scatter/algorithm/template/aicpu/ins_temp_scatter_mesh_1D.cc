@@ -226,10 +226,12 @@ InsTempScatterMesh1D::PostCopy(const TemplateDataParams& tempAlgParams, const st
         = u32(myRank_) == root_ && tempAlgParams.buffInfo.inputPtr == tempAlgParams.buffInfo.outputPtr;
     // 通信结束之后，数据需要搬运到对应的输出位置。
     // 跳过谓词与 RunMesh 的 symDirectWrite 统一（对称直写仅 write 模式 + OUTPUT 层生效），
-    // 避免「数据落 CCL（如 PCIe read 模式）而 PostCopy 被跳过」的数据滞留
-    if (tempAlgParams.buffInfo.outBuffType == BufferType::HCCL_BUFFER
-        || (enableRemoteMemAccess_ && !isDmaRead_ && tempAlgParams.buffInfo.outBuffType == BufferType::OUTPUT
-            && !isInplaceRootRank)) {
+    // 避免「数据落 CCL（如 PCIe read 模式）而 PostCopy 被跳过」的数据滞留；
+    // fullLayoutTransit 对称直写已落位最终布局，in-place root 自槽搬运是同址冗余拷贝，直接跳过
+    const bool skipSymPostCopy = enableRemoteMemAccess_ && !isDmaRead_
+                                 && tempAlgParams.buffInfo.outBuffType == BufferType::OUTPUT
+                                 && (tempAlgParams.fullLayoutTransit || !isInplaceRootRank);
+    if (tempAlgParams.buffInfo.outBuffType == BufferType::HCCL_BUFFER || skipSymPostCopy) {
         HCCL_INFO("[InsTempScatterMesh1D][PostCopy] skip postcopy, myRank = %u, root = %u", myRank_, root_);
         return HCCL_SUCCESS;
     }
