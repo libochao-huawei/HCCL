@@ -64,6 +64,20 @@ extern "C" HcclResult HcclRankGraphGetLayers(HcclComm comm, uint32_t** netLayers
     return HcclResult::HCCL_E_INTERNAL;
 }
 
+extern "C" HcclResult
+HcclRankGraphGetRanksByLayer(HcclComm comm, uint32_t netLayer, uint32_t** ranks, uint32_t* rankNum)
+{
+    (void)comm;
+    (void)netLayer;
+    if (ranks != nullptr) {
+        *ranks = nullptr;
+    }
+    if (rankNum != nullptr) {
+        *rankNum = 0;
+    }
+    return HcclResult::HCCL_E_INTERNAL;
+}
+
 extern "C" HcclResult HcclRankGraphGetLinks(
     HcclComm comm, uint32_t netLayer, uint32_t srcRank, uint32_t dstRank, CommLink** links, uint32_t* linkNum)
 {

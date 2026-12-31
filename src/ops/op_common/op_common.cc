@@ -2939,7 +2939,6 @@ HcclResult HcclAllocAlgResourceAICPU(
     resCtxHost->slaveThreadNum = resRequest.slaveThreadNum;
     UpdateAicpuTimeoutCtx(param, *resCtxHost);
     resCtxHost->notifyNumPerThread = resRequest.notifyNumPerThread;
-    resCtxHost->nhrDomainChannelMin = resRequest.nhrDomainChannelMin;
     CHK_RET(HcclGetThread(comm, param, resRequest, resCtxHost, resPack));
     CHK_RET(HcclGetChannel(comm, param, resRequest, resCtxHost.get()));
     return HCCL_SUCCESS;

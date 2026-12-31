@@ -12,14 +12,13 @@
 // 与对端遍历所有netLayer均未建链时，在函数内报错返回HCCL_E_INTERNAL，
 // 而非静默SUCCESS导致空channel列表沿调用链传递、错误延迟到kernel执行期。
 
-#include <gtest/gtest.h>
+#include <map>
 
-#include <functional>
+#include <gtest/gtest.h>
 
 #include "channel.h"
 #include "physical_level.h"
 #include "stub/hcomm_stub.h"
-#include "template_utils.h"
 
 using ops_hccl::ENDPOINT_NUM_SANITY_LIMIT;
 using ops_hccl::GetTopoTypeByLink;      // channel.cc中为namespace内非static导出，此处直接引用
@@ -225,431 +224,333 @@ TEST_F(ProcessLinksForChannelTest, AllActualDescNumOverRequestReturnInternal)
     EXPECT_EQ(topoType, CommTopo::COMM_TOPO_RESERVED);
 }
 
-// -----------------------------------------------------------------------------------------------------------
-// CalcNhrDomainChannelMin：按通信域内全部 ±2^k 连接集逐对统计建链数，返回全域一致的最小切分通道数。
-// 用例用 pairLinks 构造 7+1 布局（rank 0~6 之间 2 条链路，rank 7 与其余 rank 之间 1 条链路）。
-// -----------------------------------------------------------------------------------------------------------
-namespace {
-u32 g_ubMultiChannelNum = 1;
-}
+// ==================== CalcChannelRequestNhr：跨超节点的子通信域每个对端最多建 1 条通道 ====================
+// 960 上子通信域跨多个超节点时，建链请求里每个对端只保留 1 条通道；子通信域只在一个超节点内和非 960 机型
+// 保留各对端的全部链路。用例用桩给每个对端配 linksPerPeer 条链路，并指定本 rank 所在超节点的成员，
+// 统计建链请求里每个对端的通道数
+constexpr u32 RANK_SIZE_8 = 8;
 
-// GetUbMultiChannelNum 的实现在 op_common.cc（本用例不编译该文件），这里由用例配置返回值
-namespace ops_hccl {
-HcclResult GetUbMultiChannelNum(HcclComm comm, u32& multiChannelNum)
-{
-    (void)comm;
-    multiChannelNum = g_ubMultiChannelNum;
-    return HCCL_SUCCESS;
-}
-} // namespace ops_hccl
-
-class CalcNhrDomainChannelMinTest : public ::testing::Test {
+class CalcChannelRequestNhrTest : public ::testing::Test {
 protected:
     void SetUp() override
     {
         g_rankGraph = MockRankGraph{};
         g_rankGraph.netLayers = {0};
-        g_ubMultiChannelNum = 1;
     }
 
-    // 给通信域内每一对 (src, dst) 配置链路，链路数由 linkNumOf 给出，0 表示这对没有链路（本进程不可见）
-    void SetDomainLinks(u32 rankSize, CommProtocol protocol, const std::function<u32(u32, u32)>& linkNumOf)
-    {
-        for (u32 src = 0; src < rankSize; src++) {
-            for (u32 dst = 0; dst < rankSize; dst++) {
-                if (src == dst) {
-                    continue;
-                }
-                const u32 linkNum = linkNumOf(src, dst);
-                std::vector<CommLink> links(linkNum);
-                for (auto& link : links) {
-                    link.linkAttr.linkProtocol = protocol;
-                }
-                g_rankGraph.pairLinks[{0, src, dst}] = links;
-            }
-        }
-    }
-
-    // localMin 是调用方传入的本地最小链路数，对应模板 CalcRes 里传入的 channelsPerRank；
-    // 全域扫描只在 960 上进行，默认按 960 构造
+    // 通信域是 rank 0 到 7，本 rank 是 0。subCommRanks 是子通信域的成员；mySuperPodRanks 是本 rank 所在超节点的成员；
+    // podInstNum 是整个通信域在超节点层上的实例数。engine 是 AICPU_TS 时查询 UB 多通道的复制倍数 ubMultiChannelNum；
+    // noSuperPodLayer 为真时网络层只有服务器层(没有超节点层)，链路建在服务器层上
     HcclResult
-    Run(u32 userRank, u32 rankSize, u32& domainChannelMin, u32 localMin,
-        CommEngine engine = CommEngine::COMM_ENGINE_AICPU, HcclDevType deviceType = HcclDevType::DEV_TYPE_960)
+    Run(std::vector<HcclChannelDesc>& channels, HcclDevType deviceType, u32 podInstNum,
+        const std::vector<u32>& subCommRanks, const std::vector<u32>& mySuperPodRanks, size_t linksPerPeer,
+        CommEngine engine = CommEngine::COMM_ENGINE_AICPU, u32 ubMultiChannelNum = 1, bool noSuperPodLayer = false)
     {
-        domainChannelMin = localMin;
         ops_hccl::OpParam param{};
         param.engine = engine;
+        g_rankGraph.ubMultiChannelNum = ubMultiChannelNum;
         ops_hccl::TopoInfoWithNetLayerDetails topoInfo{};
-        topoInfo.userRank = userRank;
-        topoInfo.userRankSize = rankSize;
+        topoInfo.userRank = 0;
+        topoInfo.userRankSize = RANK_SIZE_8;
         topoInfo.deviceType = deviceType;
-        std::vector<std::vector<u32>> subcommInfo(1);
-        for (u32 rank = 0; rank < rankSize; rank++) {
-            subcommInfo[0].push_back(rank);
+        topoInfo.superPodNum = noSuperPodLayer ? 1u : podInstNum;
+        topoInfo.netLayerDetails.netLayers.push_back(ops_hccl::SERVER_NET_LAYER);
+        topoInfo.netLayerDetails.netInstNumOfLayer.push_back(RANK_SIZE_8);
+        if (!noSuperPodLayer) {
+            topoInfo.netLayerDetails.netLayers.push_back(ops_hccl::POD_NET_LAYER);
+            topoInfo.netLayerDetails.netInstNumOfLayer.push_back(podInstNum);
         }
-        return ops_hccl::CalcNhrDomainChannelMin(nullptr, param, &topoInfo, subcommInfo, domainChannelMin);
+        topoInfo.netLayerDetails.netLayerNum = topoInfo.netLayerDetails.netLayers.size();
+        std::vector<std::vector<u32>> subcommInfo(1, subCommRanks);
+        // 常规两层时链路建在超节点层上(有超节点层时不建服务器层的链路)，只有服务器层时建在服务器层上
+        const u32 linkLayer = noSuperPodLayer ? ops_hccl::SERVER_NET_LAYER : ops_hccl::POD_NET_LAYER;
+        g_rankGraph.netLayers = {ops_hccl::SERVER_NET_LAYER};
+        if (!noSuperPodLayer) {
+            g_rankGraph.netLayers.push_back(ops_hccl::POD_NET_LAYER);
+        }
+        g_rankGraph.ranksInMyInstance = mySuperPodRanks;
+        for (u32 peer = 1; peer < RANK_SIZE_8; peer++) {
+            g_rankGraph.links[{linkLayer, peer}] = std::vector<CommLink>(linksPerPeer, MakeLink());
+        }
+        return ops_hccl::CalcChannelRequestNhr(nullptr, param, &topoInfo, subcommInfo, channels);
+    }
+
+    // 建链请求里每个对端的通道数
+    static std::map<u32, size_t> ChannelsPerPeer(const std::vector<HcclChannelDesc>& channels)
+    {
+        std::map<u32, size_t> perPeer;
+        for (const auto& channel : channels) {
+            perPeer[channel.remoteRank]++;
+        }
+        return perPeer;
     }
 };
 
-constexpr u32 RANK_SIZE_7P1 = 8;
-// 7+1 布局：rank 7 是孤立分组（与其余 rank 之间 1 条链路），rank 0~6 同组（相互 2 条链路）
-u32 LinkNumOf7p1(u32 src, u32 dst) { return (src == 7 || dst == 7) ? 1 : 2; }
-
-// 盲点 rank：rank 2 的 ±2^k 连接集是 {0,1,3,4,6}，全落在 2 链路组，本地最小链路数为 2；
-// 全域扫描看到其余 rank 与 rank 7 之间的 1 链路对，返回全域一致的 1
-TEST_F(CalcNhrDomainChannelMinTest, BlindSpotRankGetsDomainMin)
+// 服务器级 7+1 这类布局：子通信域跨 2 个超节点(成员 3、5 在另一个超节点)，本 rank 的对端(加减 1、2、4 得到
+// 1、2、4、6、7)都在本超节点内(各有 2 条链路)，建链请求里只保留 1 条通道
+TEST_F(CalcChannelRequestNhrTest, SubCommAcrossSuperPodsOn960KeepsOneChannelPerPeer)
 {
-    SetDomainLinks(RANK_SIZE_7P1, CommProtocol::COMM_PROTOCOL_UB_CTP, LinkNumOf7p1);
-    u32 domainChannelMin = 0;
-    ASSERT_EQ(Run(2, RANK_SIZE_7P1, domainChannelMin, 2u), HCCL_SUCCESS);
-    EXPECT_EQ(domainChannelMin, 1u);
-}
-
-// 非盲点 rank 自己的连接集里就有 rank 7：本地最小值大于 1 时才会扫描，扫描在 rank 7 的对上得到 1
-TEST_F(CalcNhrDomainChannelMinTest, NonBlindSpotRankAlsoGetsOne)
-{
-    SetDomainLinks(RANK_SIZE_7P1, CommProtocol::COMM_PROTOCOL_UB_CTP, LinkNumOf7p1);
-    u32 domainChannelMin = 0;
-    ASSERT_EQ(Run(1, RANK_SIZE_7P1, domainChannelMin, 2u), HCCL_SUCCESS);
-    EXPECT_EQ(domainChannelMin, 1u);
-}
-
-// 本地最小值已经是单链路下限：全域最小值不可能更小，不查询任何连接对
-TEST_F(CalcNhrDomainChannelMinTest, LocalMinOneSkipsScan)
-{
-    SetDomainLinks(RANK_SIZE_7P1, CommProtocol::COMM_PROTOCOL_UB_CTP, LinkNumOf7p1);
-    u32 domainChannelMin = 0;
-    ASSERT_EQ(Run(2, RANK_SIZE_7P1, domainChannelMin, 1u), HCCL_SUCCESS);
-    EXPECT_EQ(domainChannelMin, 1u);
-    EXPECT_EQ(g_rankGraph.getLinksCalls, 0u);
-}
-
-// 等链路双平面域：全域最小值为 2，取不到下限 1，不会提前结束，全部 rank 的连接集都要查一遍
-TEST_F(CalcNhrDomainChannelMinTest, EqualDualLinkDomainReturnsTwo)
-{
-    SetDomainLinks(RANK_SIZE_7P1, CommProtocol::COMM_PROTOCOL_UB_CTP, [](u32, u32) {
-        return 2u;
-    });
-    u32 domainChannelMin = 0;
-    ASSERT_EQ(Run(0, RANK_SIZE_7P1, domainChannelMin, 2u), HCCL_SUCCESS);
-    EXPECT_EQ(domainChannelMin, 2u);
-    // 8 个 rank 的连接集各 5 对（如 rank 0 的 {1,7,2,6,4}），共查询 40 次
-    EXPECT_EQ(g_rankGraph.getLinksCalls, 40u);
-}
-
-// 单链路域：首对即命中下限 1，提前结束，不再查询其余对
-TEST_F(CalcNhrDomainChannelMinTest, SingleLinkDomainStopsAtFirstPair)
-{
-    SetDomainLinks(RANK_SIZE_7P1, CommProtocol::COMM_PROTOCOL_UB_CTP, [](u32, u32) {
-        return 1u;
-    });
-    u32 domainChannelMin = 0;
-    ASSERT_EQ(Run(0, RANK_SIZE_7P1, domainChannelMin, 2u), HCCL_SUCCESS);
-    EXPECT_EQ(domainChannelMin, 1u);
-    EXPECT_EQ(g_rankGraph.getLinksCalls, 1u);
-}
-
-// 源 rank 为本进程 rank 时按源 die 去重：同一对端的 2 条链路落在不同 die 上，计 2
-TEST_F(CalcNhrDomainChannelMinTest, LocalSourceLinksOnDifferentDiesCountSeparately)
-{
-    SetDomainLinks(RANK_SIZE_7P1, CommProtocol::COMM_PROTOCOL_PCIE, [](u32, u32) {
-        return 2u;
-    });
-    u32 domainChannelMin = 0;
-    ASSERT_EQ(Run(0, RANK_SIZE_7P1, domainChannelMin, 2u), HCCL_SUCCESS);
-    EXPECT_EQ(domainChannelMin, 2u);
-}
-
-// 源 rank 为本进程 rank 且同一对端的两条链路在同一个源 die 上：按源 die 去重后计 1
-TEST_F(CalcNhrDomainChannelMinTest, LocalSourceLinksOnSameDieCountAsOne)
-{
-    // SetDomainLinks 建出的链路 devPhyId 都是 0，端点 die 号按 devPhyId 取
-    g_rankGraph.endpointDieByDevPhyId = true;
-    SetDomainLinks(RANK_SIZE_7P1, CommProtocol::COMM_PROTOCOL_PCIE, [](u32, u32) {
-        return 2u;
-    });
-    u32 domainChannelMin = 0;
-    ASSERT_EQ(Run(0, RANK_SIZE_7P1, domainChannelMin, 2u), HCCL_SUCCESS);
-    EXPECT_EQ(domainChannelMin, 1u);
-}
-
-// 源 rank 为本进程 rank 但 die 号查询失败：该对不做源 die 去重，两条链路都计数
-TEST_F(CalcNhrDomainChannelMinTest, LocalSourceLinksKeepAllWhenDieQueryFails)
-{
-    g_rankGraph.getEndpointInfoRet = HCCL_E_INTERNAL;
-    SetDomainLinks(RANK_SIZE_7P1, CommProtocol::COMM_PROTOCOL_PCIE, [](u32, u32) {
-        return 2u;
-    });
-    u32 domainChannelMin = 0;
-    // 传入的本地最小值是 3：该对没有被丢弃(丢弃后没有可见对，会保持 3)，两条链路都计了数(去重会得到 1)
-    ASSERT_EQ(Run(0, RANK_SIZE_7P1, domainChannelMin, 3u), HCCL_SUCCESS);
-    EXPECT_EQ(domainChannelMin, 2u);
-}
-
-// UB 多通道：UB 协议的链路按 multiChannelNum 复制，PCIE 协议不复制
-TEST_F(CalcNhrDomainChannelMinTest, UbMultiChannelMultipliesOnlyUbProtocol)
-{
-    g_ubMultiChannelNum = 2;
-    SetDomainLinks(RANK_SIZE_7P1, CommProtocol::COMM_PROTOCOL_UB_CTP, [](u32, u32) {
-        return 1u;
-    });
-    u32 domainChannelMin = 0;
-    ASSERT_EQ(Run(0, RANK_SIZE_7P1, domainChannelMin, 2u, CommEngine::COMM_ENGINE_AICPU_TS), HCCL_SUCCESS);
-    EXPECT_EQ(domainChannelMin, 2u);
-
-    g_rankGraph = MockRankGraph{};
-    g_rankGraph.netLayers = {0};
-    SetDomainLinks(RANK_SIZE_7P1, CommProtocol::COMM_PROTOCOL_PCIE, [](u32, u32) {
-        return 1u;
-    });
-    // 同样按 AICPU_TS 引擎查 UB 多通道数(为 2)：PCIE 链路不复制，每对仍是 1 条
-    ASSERT_EQ(Run(0, RANK_SIZE_7P1, domainChannelMin, 2u, CommEngine::COMM_ENGINE_AICPU_TS), HCCL_SUCCESS);
-    EXPECT_EQ(domainChannelMin, 1u);
-}
-
-// 取全部连接对里的最小值：只有 (0,1) 这一对是 1 条链路时，结果就是 1
-TEST_F(CalcNhrDomainChannelMinTest, TakesMinimumAcrossAllPairs)
-{
-    SetDomainLinks(RANK_SIZE_7P1, CommProtocol::COMM_PROTOCOL_PCIE, [](u32 src, u32 dst) {
-        return (src == 0 && dst == 1) ? 1u : 2u;
-    });
-    u32 domainChannelMin = 0;
-    ASSERT_EQ(Run(0, RANK_SIZE_7P1, domainChannelMin, 2u), HCCL_SUCCESS);
-    EXPECT_EQ(domainChannelMin, 1u);
-}
-
-// 没有链路的对视为本进程不可见、跳过：rank 7 与谁都没有链路时，只按可见对取到 2
-TEST_F(CalcNhrDomainChannelMinTest, PairWithoutLinksIsSkipped)
-{
-    SetDomainLinks(RANK_SIZE_7P1, CommProtocol::COMM_PROTOCOL_UB_CTP, [](u32 src, u32 dst) {
-        return (src == 7 || dst == 7) ? 0u : 2u;
-    });
-    u32 domainChannelMin = 0;
-    ASSERT_EQ(Run(0, RANK_SIZE_7P1, domainChannelMin, 2u), HCCL_SUCCESS);
-    EXPECT_EQ(domainChannelMin, 2u);
-}
-
-// 链路查询失败：按失败返回，HCOMM 的错误码原样透传
-TEST_F(CalcNhrDomainChannelMinTest, LinkQueryFailureReturnsError)
-{
-    SetDomainLinks(RANK_SIZE_7P1, CommProtocol::COMM_PROTOCOL_UB_CTP, [](u32, u32) {
-        return 2u;
-    });
-    g_rankGraph.getLinksRet = HCCL_E_PARA;
-    u32 domainChannelMin = 0;
-    ASSERT_EQ(Run(0, RANK_SIZE_7P1, domainChannelMin, 2u), HCCL_E_PARA);
-}
-
-// 网层查询失败：同样按失败返回，不查询链路
-TEST_F(CalcNhrDomainChannelMinTest, LayerQueryFailureReturnsError)
-{
-    g_rankGraph.getLayersRet = HCCL_E_INTERNAL;
-    u32 domainChannelMin = 0;
-    ASSERT_EQ(Run(0, RANK_SIZE_7P1, domainChannelMin, 2u), HCCL_E_INTERNAL);
-    EXPECT_EQ(g_rankGraph.getLinksCalls, 0u);
-}
-
-// 一个可见对都没有(所有连接对都没有链路)：属于链路恢复异常，按失败返回，不把本地最小值当作全域值
-TEST_F(CalcNhrDomainChannelMinTest, NoVisiblePairReturnsError)
-{
-    SetDomainLinks(RANK_SIZE_7P1, CommProtocol::COMM_PROTOCOL_UB_CTP, [](u32, u32) {
-        return 0u;
-    });
-    u32 domainChannelMin = 0;
-    ASSERT_EQ(Run(0, RANK_SIZE_7P1, domainChannelMin, 2u), HCCL_E_INTERNAL);
-}
-
-// 单 rank 子通信域没有对端：不查询链路，保持传入的本地最小值
-TEST_F(CalcNhrDomainChannelMinTest, SingleRankCommKeepsLocalMinWithoutQuery)
-{
-    u32 domainChannelMin = 0;
-    ASSERT_EQ(Run(0, 1, domainChannelMin, 2u), HCCL_SUCCESS);
-    EXPECT_EQ(domainChannelMin, 2u);
-    EXPECT_EQ(g_rankGraph.getLinksCalls, 0u);
-}
-
-// 本 rank 不在子通信域内：参数错误
-TEST_F(CalcNhrDomainChannelMinTest, RankNotInCommReturnsParaError)
-{
-    u32 domainChannelMin = 0;
-    ASSERT_EQ(Run(9, RANK_SIZE_7P1, domainChannelMin, 2u), HCCL_E_PARA);
-}
-
-// 非 960 机型：同一通信域内各对端链路数相等，本地最小值就是全域最小值，不扫描、不查询任何连接对
-TEST_F(CalcNhrDomainChannelMinTest, Non960DeviceKeepsLocalMinWithoutQuery)
-{
-    SetDomainLinks(RANK_SIZE_7P1, CommProtocol::COMM_PROTOCOL_UB_CTP, LinkNumOf7p1);
-    u32 domainChannelMin = 0;
+    std::vector<HcclChannelDesc> channels;
     ASSERT_EQ(
-        Run(2, RANK_SIZE_7P1, domainChannelMin, 2u, CommEngine::COMM_ENGINE_AICPU, HcclDevType::DEV_TYPE_950),
+        Run(channels, HcclDevType::DEV_TYPE_960, 2u, {0, 1, 2, 3, 4, 5, 6, 7}, {0, 1, 2, 4, 6, 7}, 2u), HCCL_SUCCESS);
+    const auto perPeer = ChannelsPerPeer(channels);
+    ASSERT_EQ(perPeer.size(), 5u); // rank 0 在 8 个 rank 里的连接对是加减 1、2、4
+    for (const auto& item : perPeer) {
+        EXPECT_EQ(item.second, 1u) << "remoteRank " << item.first;
+    }
+}
+
+// 对照：复合执行器里只落在本超节点内的子通信域(整个通信域跨 2 个超节点)，每个对端的 2 条链路都保留
+TEST_F(CalcChannelRequestNhrTest, SubCommInsideOneSuperPodOn960KeepsAllLinks)
+{
+    std::vector<HcclChannelDesc> channels;
+    ASSERT_EQ(Run(channels, HcclDevType::DEV_TYPE_960, 2u, {0, 1, 2, 3}, {0, 1, 2, 3}, 2u), HCCL_SUCCESS);
+    const auto perPeer = ChannelsPerPeer(channels);
+    ASSERT_EQ(perPeer.size(), 3u); // rank 0 在 4 个 rank 里的连接对是加减 1、2
+    for (const auto& item : perPeer) {
+        EXPECT_EQ(item.second, 2u) << "remoteRank " << item.first;
+    }
+}
+
+// 对照：960 上通信域只在 1 个超节点内，每个对端的 2 条链路都保留
+TEST_F(CalcChannelRequestNhrTest, SingleSuperPodCommOn960KeepsAllLinks)
+{
+    std::vector<HcclChannelDesc> channels;
+    ASSERT_EQ(
+        Run(channels, HcclDevType::DEV_TYPE_960, 1u, {0, 1, 2, 3, 4, 5, 6, 7}, {0, 1, 2, 3, 4, 5, 6, 7}, 2u),
         HCCL_SUCCESS);
-    EXPECT_EQ(domainChannelMin, 2u);
-    EXPECT_EQ(g_rankGraph.getLinksCalls, 0u);
+    const auto perPeer = ChannelsPerPeer(channels);
+    ASSERT_EQ(perPeer.size(), 5u);
+    for (const auto& item : perPeer) {
+        EXPECT_EQ(item.second, 2u) << "remoteRank " << item.first;
+    }
 }
 
-// 扫描计数与建链请求同口径：同一份 rank graph 下，扫描得到的最小建链数等于建链请求里每个对端的通道数
-TEST_F(CalcNhrDomainChannelMinTest, ScanCountMatchesChannelRequest)
+// 对照：非 960 机型，子通信域跨多个超节点时也不限制，每个对端的 2 条链路都保留
+TEST_F(CalcChannelRequestNhrTest, Non960SubCommAcrossSuperPodsKeepsAllLinks)
 {
-    // 每一对都是 2 条 UB 链路加 1 条 PCIE 链路：两处都按协议顺序取到第一个有匹配链路的协议(UB)，不再看后面的协议；
-    // die 号写在链路的 devPhyId 里，两条 UB 链路落在不同 die 上，按源 die 去重后仍是 2
-    g_rankGraph.endpointDieByDevPhyId = true;
-    for (u32 src = 0; src < RANK_SIZE_7P1; src++) {
-        for (u32 dst = 0; dst < RANK_SIZE_7P1; dst++) {
-            if (src == dst) {
-                continue;
-            }
-            std::vector<CommLink> links(3);
-            for (u32 idx = 0; idx < links.size(); idx++) {
-                links[idx].linkAttr.linkProtocol
-                    = (idx == 2) ? CommProtocol::COMM_PROTOCOL_PCIE : CommProtocol::COMM_PROTOCOL_UB_CTP;
-                links[idx].srcEndpointDesc.loc.device.devPhyId = idx;
-            }
-            g_rankGraph.pairLinks[{0, src, dst}] = links;
-        }
+    std::vector<HcclChannelDesc> channels;
+    ASSERT_EQ(Run(channels, HcclDevType::DEV_TYPE_950, 2u, {0, 1, 2, 3, 4, 5, 6, 7}, {0, 1, 2, 3}, 2u), HCCL_SUCCESS);
+    const auto perPeer = ChannelsPerPeer(channels);
+    ASSERT_EQ(perPeer.size(), 5u);
+    for (const auto& item : perPeer) {
+        EXPECT_EQ(item.second, 2u) << "remoteRank " << item.first;
+    }
+}
+
+// AICPU_TS 引擎且 UB 多通道复制 2 份：子通信域跨 2 个超节点时，复制之后仍然每个对端只保留 1 条通道
+TEST_F(CalcChannelRequestNhrTest, AicpuTsMultiChannelAcrossSuperPodsKeepsOneChannelPerPeer)
+{
+    std::vector<HcclChannelDesc> channels;
+    ASSERT_EQ(
+        Run(channels, HcclDevType::DEV_TYPE_960, 2u, {0, 1, 2, 3, 4, 5, 6, 7}, {0, 1, 2, 3}, 2u,
+            CommEngine::COMM_ENGINE_AICPU_TS, 2u),
+        HCCL_SUCCESS);
+    const auto perPeer = ChannelsPerPeer(channels);
+    ASSERT_EQ(perPeer.size(), 5u);
+    for (const auto& item : perPeer) {
+        EXPECT_EQ(item.second, 1u) << "remoteRank " << item.first;
+    }
+}
+
+// 对照：AICPU_TS 引擎且 UB 多通道复制 2 份，子通信域只在本超节点内时不限制，每个对端是 2 条链路乘以 2 份
+TEST_F(CalcChannelRequestNhrTest, AicpuTsMultiChannelInsideOneSuperPodKeepsDuplicatedChannels)
+{
+    std::vector<HcclChannelDesc> channels;
+    ASSERT_EQ(
+        Run(channels, HcclDevType::DEV_TYPE_960, 2u, {0, 1, 2, 3}, {0, 1, 2, 3}, 2u, CommEngine::COMM_ENGINE_AICPU_TS,
+            2u),
+        HCCL_SUCCESS);
+    const auto perPeer = ChannelsPerPeer(channels);
+    ASSERT_EQ(perPeer.size(), 3u);
+    for (const auto& item : perPeer) {
+        EXPECT_EQ(item.second, 4u) << "remoteRank " << item.first;
+    }
+}
+
+// ranktable 只配服务器层和第 3 层(没有超节点层)时，取服务器之上最低的一层判断是否跨超节点
+TEST_F(CalcChannelRequestNhrTest, SuperPodLayerIsTheLowestLayerAboveServer)
+{
+    g_rankGraph.netLayers = {0, 3};
+    g_rankGraph.ranksByLayer = {{ops_hccl::SERVER_NET_LAYER, {0}}, {3, {0, 1, 2, 3}}};
+    for (u32 peer = 1; peer < RANK_SIZE_8; peer++) {
+        g_rankGraph.links[{3, peer}] = std::vector<CommLink>(2u, MakeLink());
     }
     ops_hccl::OpParam param{};
     param.engine = CommEngine::COMM_ENGINE_AICPU;
     ops_hccl::TopoInfoWithNetLayerDetails topoInfo{};
     topoInfo.userRank = 0;
-    topoInfo.userRankSize = RANK_SIZE_7P1;
-    std::vector<std::vector<u32>> subcommInfo(1);
-    for (u32 rank = 0; rank < RANK_SIZE_7P1; rank++) {
-        subcommInfo[0].push_back(rank);
-    }
+    topoInfo.userRankSize = RANK_SIZE_8;
+    topoInfo.deviceType = HcclDevType::DEV_TYPE_960;
+    topoInfo.superPodNum = 2;
+    topoInfo.netLayerDetails.netLayers = {ops_hccl::SERVER_NET_LAYER, 3};
+    // 生产代码里 netInstNumOfLayer 按网络层号索引(按最高层号 resize)，层 3 的实例数放在下标 3
+    topoInfo.netLayerDetails.netInstNumOfLayer = {RANK_SIZE_8, 0, 0, 2};
+    topoInfo.netLayerDetails.netLayerNum = topoInfo.netLayerDetails.netLayers.size();
+    const std::vector<std::vector<u32>> subCommRanks{{0, 1, 2, 3, 4, 5, 6, 7}};
     std::vector<HcclChannelDesc> channels;
-    ASSERT_EQ(ops_hccl::CalcChannelRequestNhr(nullptr, param, &topoInfo, subcommInfo, channels), HCCL_SUCCESS);
-    // 建链请求：rank 0 的 5 个对端各 2 条通道
-    ASSERT_EQ(channels.size(), 10u);
-    const u32 requestChannelMin = ops_hccl::CalcChannelsPerRankMin(channels);
-    EXPECT_EQ(requestChannelMin, 2u);
-    u32 domainChannelMin = 0;
-    // 传入的本地最小值比建链请求的结果大 1：只有扫描计数与建链请求的通道数相等时，结果才等于建链请求的值
-    ASSERT_EQ(Run(0, RANK_SIZE_7P1, domainChannelMin, requestChannelMin + 1), HCCL_SUCCESS);
-    EXPECT_EQ(domainChannelMin, requestChannelMin);
+    ASSERT_EQ(ops_hccl::CalcChannelRequestNhr(nullptr, param, &topoInfo, subCommRanks, channels), HCCL_SUCCESS);
+    EXPECT_EQ(g_rankGraph.lastRanksLayer, 3u);
+    const auto perPeer = ChannelsPerPeer(channels);
+    ASSERT_EQ(perPeer.size(), 5u);
+    for (const auto& item : perPeer) {
+        EXPECT_EQ(item.second, 1u) << "remoteRank " << item.first;
+    }
 }
 
-// 只有 PCIE 链路的对：两处都按 PCIE 计数，UB 多通道复制只作用于 UB 协议
-TEST_F(CalcNhrDomainChannelMinTest, ScanCountMatchesChannelRequestOnPcieOnlyLinks)
+// 服务器之上有 1 和 3 两层时取最低的 1 层(而不是 3 层)：按 1 层的成员判断是否跨超节点
+TEST_F(CalcChannelRequestNhrTest, SuperPodLayerIsTheLowestAmongMultipleCandidates)
 {
-    g_ubMultiChannelNum = 2;
-    // 每一对都是 3 条 PCIE 链路，die 号写在 devPhyId 里
-    g_rankGraph.endpointDieByDevPhyId = true;
-    for (u32 src = 0; src < RANK_SIZE_7P1; src++) {
-        for (u32 dst = 0; dst < RANK_SIZE_7P1; dst++) {
-            if (src == dst) {
-                continue;
-            }
-            std::vector<CommLink> links(3);
-            for (u32 idx = 0; idx < links.size(); idx++) {
-                links[idx].linkAttr.linkProtocol = CommProtocol::COMM_PROTOCOL_PCIE;
-                links[idx].srcEndpointDesc.loc.device.devPhyId = idx;
-            }
-            g_rankGraph.pairLinks[{0, src, dst}] = links;
-        }
-    }
-    ops_hccl::OpParam param{};
-    param.engine = CommEngine::COMM_ENGINE_AICPU_TS;
-    ops_hccl::TopoInfoWithNetLayerDetails topoInfo{};
-    topoInfo.userRank = 0;
-    topoInfo.userRankSize = RANK_SIZE_7P1;
-    std::vector<std::vector<u32>> subcommInfo(1);
-    for (u32 rank = 0; rank < RANK_SIZE_7P1; rank++) {
-        subcommInfo[0].push_back(rank);
-    }
-    std::vector<HcclChannelDesc> channels;
-    ASSERT_EQ(ops_hccl::CalcChannelRequestNhr(nullptr, param, &topoInfo, subcommInfo, channels), HCCL_SUCCESS);
-    ASSERT_EQ(channels.size(), 15u);
-    const u32 requestChannelMin = ops_hccl::CalcChannelsPerRankMin(channels);
-    EXPECT_EQ(requestChannelMin, 3u);
-    u32 domainChannelMin = 0;
-    // 传入的本地最小值比建链请求的结果大 1，理由同上一例
-    ASSERT_EQ(
-        Run(0, RANK_SIZE_7P1, domainChannelMin, requestChannelMin + 1, CommEngine::COMM_ENGINE_AICPU_TS), HCCL_SUCCESS);
-    EXPECT_EQ(domainChannelMin, requestChannelMin);
-}
-
-// UB 多通道复制与源 die 去重叠加：每一对是同一源 die 上的 3 条 UB 链路，去重后留 1 条，再按 UB 多通道数
-// 2 复制；两处都按"先去重、后复制"的顺序得到每对 2 条通道(不去重会得到 6，去重后不复制会得到 1)
-TEST_F(CalcNhrDomainChannelMinTest, ScanCountMatchesChannelRequestOnUbReplicationAfterDieDedup)
-{
-    g_ubMultiChannelNum = 2;
-    // 端点的 die 号按 devPhyId 取，扫描路径与建链请求路径才按同一个 die 号去重
-    g_rankGraph.endpointDieByDevPhyId = true;
-    for (u32 src = 0; src < RANK_SIZE_7P1; src++) {
-        for (u32 dst = 0; dst < RANK_SIZE_7P1; dst++) {
-            if (src == dst) {
-                continue;
-            }
-            std::vector<CommLink> links(3);
-            for (u32 idx = 0; idx < links.size(); idx++) {
-                links[idx].linkAttr.linkProtocol = CommProtocol::COMM_PROTOCOL_UB_CTP;
-                links[idx].srcEndpointDesc.loc.device.devPhyId = 7;
-            }
-            g_rankGraph.pairLinks[{0, src, dst}] = links;
-        }
-    }
-    ops_hccl::OpParam param{};
-    param.engine = CommEngine::COMM_ENGINE_AICPU_TS;
-    ops_hccl::TopoInfoWithNetLayerDetails topoInfo{};
-    topoInfo.userRank = 0;
-    topoInfo.userRankSize = RANK_SIZE_7P1;
-    std::vector<std::vector<u32>> subcommInfo(1);
-    for (u32 rank = 0; rank < RANK_SIZE_7P1; rank++) {
-        subcommInfo[0].push_back(rank);
-    }
-    std::vector<HcclChannelDesc> channels;
-    ASSERT_EQ(ops_hccl::CalcChannelRequestNhr(nullptr, param, &topoInfo, subcommInfo, channels), HCCL_SUCCESS);
-    // 建链请求：rank 0 的 5 个对端各 2 条通道(去重后的 1 条链路乘 UB 多通道数 2)
-    ASSERT_EQ(channels.size(), 10u);
-    const u32 requestChannelMin = ops_hccl::CalcChannelsPerRankMin(channels);
-    EXPECT_EQ(requestChannelMin, 2u);
-    u32 domainChannelMin = 0;
-    // 传入的本地最小值比建链请求的结果大 1，理由同 ScanCountMatchesChannelRequest
-    ASSERT_EQ(
-        Run(0, RANK_SIZE_7P1, domainChannelMin, requestChannelMin + 1, CommEngine::COMM_ENGINE_AICPU_TS), HCCL_SUCCESS);
-    EXPECT_EQ(domainChannelMin, requestChannelMin);
-}
-
-// 两个网层：layer 0 上每一对有 2 条链路，layer 1 上每一对有 1 条链路。存在 layer 1 时两处都跳过 layer 0，
-// 在 layer 1 上建链，得到每对 1 条通道
-TEST_F(CalcNhrDomainChannelMinTest, ScanCountMatchesChannelRequestOnTwoNetLayers)
-{
-    g_rankGraph.netLayers = {0, 1};
-    g_rankGraph.endpointDieByDevPhyId = true;
-    for (u32 src = 0; src < RANK_SIZE_7P1; src++) {
-        for (u32 dst = 0; dst < RANK_SIZE_7P1; dst++) {
-            if (src == dst) {
-                continue;
-            }
-            std::vector<CommLink> layer0Links(2);
-            for (u32 idx = 0; idx < layer0Links.size(); idx++) {
-                layer0Links[idx].linkAttr.linkProtocol = CommProtocol::COMM_PROTOCOL_PCIE;
-                layer0Links[idx].srcEndpointDesc.loc.device.devPhyId = idx;
-            }
-            std::vector<CommLink> layer1Links(1);
-            layer1Links[0].linkAttr.linkProtocol = CommProtocol::COMM_PROTOCOL_PCIE;
-            layer1Links[0].srcEndpointDesc.loc.device.devPhyId = 0;
-            g_rankGraph.pairLinks[{0, src, dst}] = layer0Links;
-            g_rankGraph.pairLinks[{1, src, dst}] = layer1Links;
-        }
+    g_rankGraph.netLayers = {0, 1, 3};
+    g_rankGraph.ranksByLayer = {{ops_hccl::SERVER_NET_LAYER, {0}}, {1, {0, 1, 2, 3}}, {3, {0, 1, 2, 3, 4, 5, 6, 7}}};
+    for (u32 peer = 1; peer < RANK_SIZE_8; peer++) {
+        g_rankGraph.links[{1, peer}] = std::vector<CommLink>(2u, MakeLink());
     }
     ops_hccl::OpParam param{};
     param.engine = CommEngine::COMM_ENGINE_AICPU;
     ops_hccl::TopoInfoWithNetLayerDetails topoInfo{};
     topoInfo.userRank = 0;
-    topoInfo.userRankSize = RANK_SIZE_7P1;
-    std::vector<std::vector<u32>> subcommInfo(1);
-    for (u32 rank = 0; rank < RANK_SIZE_7P1; rank++) {
-        subcommInfo[0].push_back(rank);
-    }
+    topoInfo.userRankSize = RANK_SIZE_8;
+    topoInfo.deviceType = HcclDevType::DEV_TYPE_960;
+    topoInfo.superPodNum = 2;
+    topoInfo.netLayerDetails.netLayers = {ops_hccl::SERVER_NET_LAYER, ops_hccl::POD_NET_LAYER, 3};
+    topoInfo.netLayerDetails.netInstNumOfLayer = {RANK_SIZE_8, 2, 0, 2};
+    topoInfo.netLayerDetails.netLayerNum = topoInfo.netLayerDetails.netLayers.size();
+    const std::vector<std::vector<u32>> subCommRanks{{0, 1, 2, 3, 4, 5, 6, 7}};
     std::vector<HcclChannelDesc> channels;
-    ASSERT_EQ(ops_hccl::CalcChannelRequestNhr(nullptr, param, &topoInfo, subcommInfo, channels), HCCL_SUCCESS);
-    // 建链请求：rank 0 的 5 个对端各 1 条通道，都建在 layer 1 上
-    ASSERT_EQ(channels.size(), 5u);
-    const u32 requestChannelMin = ops_hccl::CalcChannelsPerRankMin(channels);
-    EXPECT_EQ(requestChannelMin, 1u);
-    u32 domainChannelMin = 0;
-    // 传入的本地最小值比建链请求的结果大 1，理由同 ScanCountMatchesChannelRequest
-    ASSERT_EQ(Run(0, RANK_SIZE_7P1, domainChannelMin, requestChannelMin + 1), HCCL_SUCCESS);
-    EXPECT_EQ(domainChannelMin, requestChannelMin);
+    ASSERT_EQ(ops_hccl::CalcChannelRequestNhr(nullptr, param, &topoInfo, subCommRanks, channels), HCCL_SUCCESS);
+    EXPECT_EQ(g_rankGraph.lastRanksLayer, ops_hccl::POD_NET_LAYER); // 取最低的 1 层, 不是 3 层
+    const auto perPeer = ChannelsPerPeer(channels);
+    ASSERT_EQ(perPeer.size(), 5u);
+    for (const auto& item : perPeer) {
+        EXPECT_EQ(item.second, 1u) << "remoteRank " << item.first; // 按 1 层成员(0-3)判断, 子通信域跨超节点
+    }
+}
+
+// rank graph 查询成功却返回空的成员列表：按参数错误返回，不能当作不跨超节点而跳过限制
+TEST_F(CalcChannelRequestNhrTest, EmptyRanksFromRankGraphReturnsParaError)
+{
+    g_rankGraph.emptyRanksByLayer = true;
+    std::vector<HcclChannelDesc> channels;
+    EXPECT_EQ(Run(channels, HcclDevType::DEV_TYPE_960, 2u, {0, 1, 2, 3, 4, 5, 6, 7}, {0, 1, 2, 3}, 2u), HCCL_E_PARA);
+}
+
+// rank graph 查询成员列表失败：错误码原样透传，不能当作不跨超节点而跳过限制
+TEST_F(CalcChannelRequestNhrTest, RankGraphQueryFailsPropagatesError)
+{
+    g_rankGraph.ranksByLayerRet = HCCL_E_INTERNAL;
+    std::vector<HcclChannelDesc> channels;
+    EXPECT_EQ(
+        Run(channels, HcclDevType::DEV_TYPE_960, 2u, {0, 1, 2, 3, 4, 5, 6, 7}, {0, 1, 2, 3}, 2u), HCCL_E_INTERNAL);
+    EXPECT_TRUE(channels.empty());
+}
+
+// 查询成功但成员列表里有重复的 rank：按参数错误返回
+TEST_F(CalcChannelRequestNhrTest, DuplicatedRanksFromRankGraphReturnsParaError)
+{
+    std::vector<HcclChannelDesc> channels;
+    EXPECT_EQ(Run(channels, HcclDevType::DEV_TYPE_960, 2u, {0, 1, 2, 3, 4, 5, 6, 7}, {0, 0, 1, 2, 3}, 2u), HCCL_E_PARA);
+    EXPECT_TRUE(channels.empty());
+}
+
+// 查询成功但成员列表里有超出通信域 rank 数的值：按参数错误返回
+TEST_F(CalcChannelRequestNhrTest, OutOfRangeRanksFromRankGraphReturnsParaError)
+{
+    std::vector<HcclChannelDesc> channels;
+    EXPECT_EQ(
+        Run(channels, HcclDevType::DEV_TYPE_960, 2u, {0, 1, 2, 3, 4, 5, 6, 7}, {0, 1, 2, 3, RANK_SIZE_8}, 2u),
+        HCCL_E_PARA);
+    EXPECT_TRUE(channels.empty());
+}
+
+// 查询成功但成员列表里没有本 rank(本 rank 一定在本超节点里)：按参数错误返回
+TEST_F(CalcChannelRequestNhrTest, RanksWithoutMyRankReturnsParaError)
+{
+    std::vector<HcclChannelDesc> channels;
+    EXPECT_EQ(Run(channels, HcclDevType::DEV_TYPE_960, 2u, {0, 1, 2, 3, 4, 5, 6, 7}, {1, 2, 3}, 2u), HCCL_E_PARA);
+    EXPECT_TRUE(channels.empty());
+}
+
+// 960 上网络层只有服务器层(服务器层之上没有别的网络层)：不查询成员列表也不限制通道数，每个对端的链路都保留
+TEST_F(CalcChannelRequestNhrTest, NoLayerAboveServerOn960KeepsAllLinks)
+{
+    std::vector<HcclChannelDesc> channels;
+    ASSERT_EQ(
+        Run(channels, HcclDevType::DEV_TYPE_960, 1u, {0, 1, 2, 3, 4, 5, 6, 7}, {0, 1, 2, 3}, 2u,
+            CommEngine::COMM_ENGINE_AICPU, 1u, true),
+        HCCL_SUCCESS);
+    EXPECT_EQ(g_rankGraph.lastRanksLayer, 0xFFFFFFFFu); // 没有超节点层，不应查询成员列表
+    const auto perPeer = ChannelsPerPeer(channels);
+    ASSERT_EQ(perPeer.size(), 5u);
+    for (const auto& item : perPeer) {
+        EXPECT_EQ(item.second, 2u) << "remoteRank " << item.first;
+    }
+}
+
+// netLayers={0,2}(没有超节点层的稀疏集合)：取服务器之上最低的第 2 层当超节点层，
+// 该层成员覆盖整个通信域时不限制通道数(与 ResolveRailNetLayer 的口径一致：无层 1 时第 2 层不是轨层)
+TEST_F(CalcChannelRequestNhrTest, SparseLayersUseLowestAboveServerWhenCoveringAll)
+{
+    g_rankGraph.netLayers = {0, 2};
+    g_rankGraph.ranksByLayer = {{ops_hccl::SERVER_NET_LAYER, {0}}, {2, {0, 1, 2, 3, 4, 5, 6, 7}}};
+    for (u32 peer = 1; peer < RANK_SIZE_8; peer++) {
+        g_rankGraph.links[{2, peer}] = std::vector<CommLink>(2u, MakeLink());
+    }
+    ops_hccl::OpParam param{};
+    param.engine = CommEngine::COMM_ENGINE_AICPU;
+    ops_hccl::TopoInfoWithNetLayerDetails topoInfo{};
+    topoInfo.userRank = 0;
+    topoInfo.userRankSize = RANK_SIZE_8;
+    topoInfo.deviceType = HcclDevType::DEV_TYPE_960;
+    topoInfo.superPodNum = 1;
+    topoInfo.netLayerDetails.netLayers = {ops_hccl::SERVER_NET_LAYER, 2};
+    topoInfo.netLayerDetails.netInstNumOfLayer = {RANK_SIZE_8, 0, 1};
+    topoInfo.netLayerDetails.netLayerNum = topoInfo.netLayerDetails.netLayers.size();
+    const std::vector<std::vector<u32>> subCommRanks{{0, 1, 2, 3, 4, 5, 6, 7}};
+    std::vector<HcclChannelDesc> channels;
+    ASSERT_EQ(ops_hccl::CalcChannelRequestNhr(nullptr, param, &topoInfo, subCommRanks, channels), HCCL_SUCCESS);
+    EXPECT_EQ(g_rankGraph.lastRanksLayer, 2u); // 查询的是第 2 层
+    const auto perPeer = ChannelsPerPeer(channels);
+    ASSERT_EQ(perPeer.size(), 5u);
+    for (const auto& item : perPeer) {
+        EXPECT_EQ(item.second, 2u) << "remoteRank " << item.first; // 成员都在一层里, 不限制
+    }
+}
+
+// netLayers={0,2,3}(无超节点层)：同样取最低的第 2 层，按该层成员判断并限制到 1 条
+TEST_F(CalcChannelRequestNhrTest, SparseLayersUseLowestAboveServerWhenCrossing)
+{
+    g_rankGraph.netLayers = {0, 2, 3};
+    g_rankGraph.ranksByLayer = {{ops_hccl::SERVER_NET_LAYER, {0}}, {2, {0, 1, 2, 3}}, {3, {0, 1, 2, 3, 4, 5, 6, 7}}};
+    for (u32 peer = 1; peer < RANK_SIZE_8; peer++) {
+        g_rankGraph.links[{2, peer}] = std::vector<CommLink>(2u, MakeLink());
+    }
+    ops_hccl::OpParam param{};
+    param.engine = CommEngine::COMM_ENGINE_AICPU;
+    ops_hccl::TopoInfoWithNetLayerDetails topoInfo{};
+    topoInfo.userRank = 0;
+    topoInfo.userRankSize = RANK_SIZE_8;
+    topoInfo.deviceType = HcclDevType::DEV_TYPE_960;
+    topoInfo.superPodNum = 2;
+    topoInfo.netLayerDetails.netLayers = {ops_hccl::SERVER_NET_LAYER, 2, 3};
+    topoInfo.netLayerDetails.netInstNumOfLayer = {RANK_SIZE_8, 0, 2, 1};
+    topoInfo.netLayerDetails.netLayerNum = topoInfo.netLayerDetails.netLayers.size();
+    const std::vector<std::vector<u32>> subCommRanks{{0, 1, 2, 3, 4, 5, 6, 7}};
+    std::vector<HcclChannelDesc> channels;
+    ASSERT_EQ(ops_hccl::CalcChannelRequestNhr(nullptr, param, &topoInfo, subCommRanks, channels), HCCL_SUCCESS);
+    EXPECT_EQ(g_rankGraph.lastRanksLayer, 2u); // 取最低的第 2 层, 不是最高的第 3 层
+    const auto perPeer = ChannelsPerPeer(channels);
+    ASSERT_EQ(perPeer.size(), 5u);
+    for (const auto& item : perPeer) {
+        EXPECT_EQ(item.second, 1u) << "remoteRank " << item.first; // 按第 2 层成员判断, 子通信域跨层, 限制到 1 条
+    }
+}
+
+// 单 rank 子通信域：没有对端、不建链，也不查询超节点的成员列表(复合执行器会退化出这类子分组)
+TEST_F(CalcChannelRequestNhrTest, SingleRankSubCommSkipsSuperPodQuery)
+{
+    std::vector<HcclChannelDesc> channels;
+    ASSERT_EQ(Run(channels, HcclDevType::DEV_TYPE_960, 2u, {0}, {0, 1, 2, 3}, 2u), HCCL_SUCCESS);
+    EXPECT_TRUE(channels.empty());
+    EXPECT_EQ(g_rankGraph.lastRanksLayer, 0xFFFFFFFFu); // 单 rank 不应查询成员列表
 }

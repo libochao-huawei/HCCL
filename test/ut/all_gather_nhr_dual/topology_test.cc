@@ -24,6 +24,7 @@ using ops_hccl_experimental::InsTempAllGatherNHRDual;
 namespace {
 struct RankGraph {
     uint32_t localRank = 0;
+    uint32_t rankNum = 64;
     std::vector<uint32_t> layers{0, 1};
     std::map<std::pair<uint32_t, uint32_t>, std::vector<CommLink>> links;
     std::vector<uint32_t> instances{0};
@@ -71,6 +72,7 @@ void SetupRankGraph(uint32_t rank, uint32_t servers = 16)
 {
     graph = RankGraph{};
     graph.localRank = rank;
+    graph.rankNum = servers * 8;
     const uint32_t die = 10 + (rank % 8) * 2;
     for (uint32_t peer : Peers(rank, servers)) {
         graph.links[{0, peer}] = {Link(rank, peer, 0, die, 8)};
@@ -169,6 +171,7 @@ void SetupSelectionRankGraph(uint32_t ranks, uint32_t servers, uint32_t rank, ui
 {
     graph = RankGraph{};
     graph.localRank = rank;
+    graph.rankNum = ranks;
     const uint32_t ranksPerServer = ranks / servers;
     const uint32_t die = 10 + rank % ranksPerServer * 2;
     for (uint32_t peer = 0; peer < ranks; ++peer) {
@@ -201,6 +204,19 @@ extern "C" HcclResult HcclRankGraphGetLayers(HcclComm, uint32_t** layers, uint32
 {
     *layers = graph.layers.data();
     *count = graph.layers.size();
+    return HCCL_SUCCESS;
+}
+extern "C" HcclResult HcclRankGraphGetRanksByLayer(HcclComm, uint32_t, uint32_t** ranks, uint32_t* count)
+{
+    // 服务器之上那一层上本 rank 所在网络实例的成员：让全部 rank 都在同一个实例里(不跨超节点)。
+    // 个数取 RankGraph 里配置的 rank 数(各 setup 按用例的通信域规模设置)，覆盖用到的最大 rank
+    static thread_local std::vector<uint32_t> allRanks;
+    allRanks.resize(graph.rankNum);
+    for (uint32_t rank = 0; rank < graph.rankNum; ++rank) {
+        allRanks[rank] = rank;
+    }
+    *ranks = allRanks.data();
+    *count = graph.rankNum;
     return HCCL_SUCCESS;
 }
 extern "C" HcclResult
@@ -617,6 +633,7 @@ TEST(AllGatherNHRDualTopology, SoleDenseRanksRetainBothDiesAndRackPeers)
     for (uint32_t rank : {0U, 7U, 8U, 16U, 23U}) {
         SetupRankGraph(rank * 8, 24);
         graph.localRank = rank;
+        graph.rankNum = 24;
         auto oldLinks = graph.links;
         graph.links.clear();
         for (const auto& entry : oldLinks) {

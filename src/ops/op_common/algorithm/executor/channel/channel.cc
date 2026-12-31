@@ -775,6 +775,52 @@ DuplicateUbMultiChannelDescs(std::vector<HcclChannelDesc>& channels, size_t chan
         }
     }
 }
+// 子通信域里是否有本 rank 所在超节点之外的成员。网络层明细里的超节点实例数描述的是整个通信域，复合执行器的
+// 子通信域可能只落在其中一个超节点里，所以按子通信域的成员判断；本 rank 所在超节点的成员取自 rank graph 中
+// 服务器层之上最低的一层(常规组网就是超节点层；ranktable 只配 {0,3} 这类网络层时，服务器之上的第一层同样取到)
+static HcclResult IsSubCommAcrossSuperPods(
+    HcclComm comm, const TopoInfoWithNetLayerDetails* topoInfo, const std::vector<std::vector<u32>>& subcommInfo,
+    bool& isAcross)
+{
+    isAcross = false;
+    const std::vector<u32>& netLayers = topoInfo->netLayerDetails.netLayers;
+    // 服务器层之上没有别的网络层时，子通信域不会跨超节点。取最低的一层：常规组网里它就是超节点层；
+    // ResolveRailNetLayer 只在层 0 和层 1 都在时才把最高层判为轨层，所以最低的一层不会是轨层
+    u32 superPodLayer = INVALID_UINT;
+    for (u32 layer : netLayers) {
+        if (layer > SERVER_NET_LAYER && (superPodLayer == INVALID_UINT || layer < superPodLayer)) {
+            superPodLayer = layer;
+        }
+    }
+    if (superPodLayer == INVALID_UINT) {
+        return HCCL_SUCCESS;
+    }
+    uint32_t* ranks = nullptr;
+    uint32_t rankNum = 0;
+    CHK_RET(HcclRankGraphGetRanksByLayer(comm, superPodLayer, &ranks, &rankNum));
+    // 查询成功却拿不到有效的成员列表，说明拓扑信息异常：按错误返回，不能当作不跨超节点而跳过限制
+    CHK_PRT_RET(
+        ranks == nullptr || rankNum == 0 || rankNum > topoInfo->userRankSize,
+        HCCL_ERROR(
+            "[IsSubCommAcrossSuperPods] invalid ranks at layer[%u], ranks[%p], rankNum[%u].", superPodLayer,
+            static_cast<void*>(ranks), rankNum),
+        HCCL_E_PARA);
+    const std::set<u32> ranksInMySuperPod(ranks, ranks + rankNum);
+    // 成员列表还须无重复、不越界且包含本 rank(本 rank 一定在本超节点里)，同样按拓扑信息异常返回参数错误
+    CHK_PRT_RET(
+        ranksInMySuperPod.size() != rankNum || *ranksInMySuperPod.rbegin() >= topoInfo->userRankSize
+            || ranksInMySuperPod.find(topoInfo->userRank) == ranksInMySuperPod.end(),
+        HCCL_ERROR(
+            "[IsSubCommAcrossSuperPods] invalid ranks at layer[%u], rankNum[%u], distinct[%zu], maxRank[%u], "
+            "userRankSize[%u], myRank[%u].",
+            superPodLayer, rankNum, ranksInMySuperPod.size(), *ranksInMySuperPod.rbegin(), topoInfo->userRankSize,
+            topoInfo->userRank),
+        HCCL_E_PARA);
+    isAcross = std::any_of(subcommInfo[0].begin(), subcommInfo[0].end(), [&ranksInMySuperPod](u32 rank) {
+        return ranksInMySuperPod.find(rank) == ranksInMySuperPod.end();
+    });
+    return HCCL_SUCCESS;
+}
 #endif
 
 HcclResult CalcChannelRequestNhr(
@@ -807,6 +853,18 @@ HcclResult CalcChannelRequestNhr(
     // 根据engine获取期望的协议类型列表
     std::vector<CommProtocol> expectedProtocols;
     CHK_RET(GetProtocolByEngine(param, expectedProtocols));
+
+    // 960 上子通信域跨多个超节点时，每个对端最多只建 1 条通道：跨超节点的设备侧链路只有 1 条(如 UBG 出超)，
+    // 而服务器级 7+1 这类布局里有的 rank 的连接对全在本超节点内(有 2 条)，不限制的话它按 2 条通道收发、
+    // 其余 rank 按 1 条，两端的切分对不上。各 rank 只能用一个通道数收发，所以在建链请求里统一限制，
+    // 用到这份请求的模板不论在哪种执行器里通道数都一致；UB 多通道复制之后再限制，保证每个对端最终只有 1 条。
+    // isUBX(MESH_1D_CLOS) 的 MultiJetty 建链走 CalcChannelRequestNhrMultiJetty*，不经过本函数；
+    // 被删除的全域钳制也只在 960 上生效，该路径行为不变
+    bool isSingleChannelPerPeer = false;
+    // 单 rank 子通信域没有对端、不会建链，跳过成员查询
+    if (topoInfo->deviceType == HcclDevType::DEV_TYPE_960 && localRankSize > 1) {
+        CHK_RET(IsSubCommAcrossSuperPods(comm, topoInfo, subcommInfo, isSingleChannelPerPeer));
+    }
 
     for (u32 rankIdx : connectRanks) {
         size_t channelCountBefore = channels.size();
@@ -847,10 +905,6 @@ HcclResult CalcChannelRequestNhr(
             }
         }
 
-        HCCL_INFO(
-            "[CalcChannelRequestNhr] myRank=%u, remoteRank=%u, channelsCreated=%zu, totalChannels=%zu.", myRank,
-            subcommInfo[0][rankIdx], channels.size() - channelCountBefore, channels.size());
-
         CHK_PRT_RET(
             channels.size() == channelCountBefore,
             HCCL_ERROR(
@@ -859,183 +913,20 @@ HcclResult CalcChannelRequestNhr(
             HcclResult::HCCL_E_INTERNAL);
 
         DuplicateUbMultiChannelDescs(channels, channelCountBefore, multiChannelNum);
-    }
-#endif
-    return HCCL_SUCCESS;
-}
 
-#ifndef AICPU_COMPILE
-// 与 CalcChannelRequestNhr/ProcessLinkForProtocol 同口径的单对建链数计数版(层选择、协议匹配、
-// 源 die 去重、UB 多通道复制)，只计数不建 desc，两处口径须同步修改。返回 0 表示该对无链路或链路
-// 查询失败(返回码见 queryRet)：rank graph 只覆盖涉及本宿主机的对，完全远端对本进程不可见
-static u32 CountNhrPairChannelNum(
-    HcclComm comm, const TopoInfoWithNetLayerDetails* topoInfo, const std::vector<std::vector<u32>>& subcommInfo,
-    u32 srcRank, u32 dstIdx, const std::vector<CommProtocol>& expectedProtocols, bool preferLayer0ForFullGroup,
-    u32 multiChannelNum, const std::vector<uint32_t>& netLayers, bool hasLayerOne, HcclResult& queryRet)
-{
-    u32 pairChannelNum = 0;
-    for (auto netLayer : netLayers) {
-        // 无 layer 1 时，layer 0 Mesh 和 NHR 子通信域都覆盖全域则优先尝试 layer 0（与请求路径一致）
-        const bool isNeedLevel0NhrChannel
-            = !hasLayerOne
-              && (preferLayer0ForFullGroup
-                  || ((topoInfo->level0Topo == Level0Shape::CLOS || topoInfo->level0Topo == Level0Shape::MESH_1D_CLOS)
-                      && topoInfo->serverNum == 1));
-        if (netLayers.size() > 1 && netLayer == 0 && !isNeedLevel0NhrChannel) {
-            continue;
+        if (isSingleChannelPerPeer && channels.size() - channelCountBefore > 1) {
+            HCCL_INFO(
+                "[CalcChannelRequestNhr] myRank=%u, remoteRank=%u, channels=%zu, keep 1 channel for comm across "
+                "superPods.",
+                myRank, subcommInfo[0][rankIdx], channels.size() - channelCountBefore);
+            channels.resize(channelCountBefore + 1);
         }
-        CommLink* linkList = nullptr;
-        u32 listSize = 0;
-        queryRet = HcclRankGraphGetLinks(comm, netLayer, srcRank, subcommInfo[0][dstIdx], &linkList, &listSize);
-        if (queryRet != HCCL_SUCCESS) {
-            return 0;
-        }
-        if (listSize == 0) {
-            continue;
-        }
-        u32 count = 0;
-        bool matchedIsUbMulti = false;
-        std::set<EndpointAttrDieId> seenDie;
-        for (auto expectedProtocol : expectedProtocols) {
-            for (u32 idx = 0; idx < listSize; idx++) {
-                if (linkList[idx].linkAttr.linkProtocol != expectedProtocol) {
-                    continue;
-                }
-                // rank graph 只登记本进程 rank 的端点信息：源 rank 非本进程时 die 不可查，不做源 die 去重直接计数。
-                // 不去重只会让该对计数偏大，不影响由链路最少的对决定的全域最小值；前提是弱链路对没有落在同一源
-                // die 上的多条同协议链路(现有的不等链路形态里弱链路对都只有 1 条链路)
-                bool shouldAdd = true;
-                if (srcRank == topoInfo->userRank) {
-                    EndpointAttrDieId dieId = 0;
-                    HcclResult dieRet = HcclRankGraphGetEndpointInfo(
-                        comm, srcRank, &linkList[idx].srcEndpointDesc, ENDPOINT_ATTR_DIE_ID, sizeof(dieId), &dieId);
-                    if (dieRet == HCCL_SUCCESS) {
-                        shouldAdd = seenDie.insert(dieId).second;
-                    }
-                }
-                if (shouldAdd) {
-                    count++;
-                }
-            }
-            if (count > 0) {
-                matchedIsUbMulti = IsUbMultiChannelProtocol(expectedProtocol);
-                break;
-            }
-        }
-        if (count > 0) {
-            pairChannelNum = count;
-            if (multiChannelNum > 1 && matchedIsUbMulti) {
-                pairChannelNum = count * multiChannelNum;
-            }
-            break;
-        }
-    }
-    return pairChannelNum;
-}
-#endif
 
-HcclResult CalcNhrDomainChannelMin(
-    HcclComm comm, const OpParam& param, const TopoInfoWithNetLayerDetails* topoInfo,
-    const std::vector<std::vector<u32>>& subcommInfo, u32& domainChannelMin)
-{
-#ifndef AICPU_COMPILE
-    const u32 myRank = topoInfo->userRank;
-    auto it = std::find(subcommInfo[0].begin(), subcommInfo[0].end(), myRank);
-    CHK_PRT_RET(
-        (it == subcommInfo[0].end()), HCCL_ERROR("[CalcNhrDomainChannelMin] Rank [%u] is not in commInfo.", myRank),
-        HcclResult::HCCL_E_PARA);
-    const u32 localRankSize = subcommInfo[0].size();
-    // 全域一致切分只用于 960：跨超节点的设备侧链路少于超节点内(如 UBG 出超)是 960 才有的组网，
-    // 其余机型各对端链路数相等，本地最小值就是全域最小值。此时保持传入的本地最小值不变(运行期通道表
-    // 由同一份建链请求生成，重算的本地最小值不会大于它，这个值被下发也不会触发钳制)，不查询任何信息
-    if (topoInfo->deviceType != HcclDevType::DEV_TYPE_960) {
+        // 统计日志放在 UB 多通道复制和通道数限制之后，打印的就是该对端最终生效的通道数
         HCCL_INFO(
-            "[CalcNhrDomainChannelMin] deviceType[%u] is not 960, keep local min[%u], no scan needed.",
-            static_cast<u32>(topoInfo->deviceType), domainChannelMin);
-        return HCCL_SUCCESS;
+            "[CalcChannelRequestNhr] myRank=%u, remoteRank=%u, channelsCreated=%zu, totalChannels=%zu.", myRank,
+            subcommInfo[0][rankIdx], channels.size() - channelCountBefore, channels.size());
     }
-    // 本地最小值已是单链路下限(全域值不可能更小)，或单 rank 子通信域没有对端时不扫描
-    if (domainChannelMin == 1 || localRankSize == 1) {
-        HCCL_INFO(
-            "[CalcNhrDomainChannelMin] localRankSize=%u, local min=%u, no scan needed.", localRankSize,
-            domainChannelMin);
-        return HCCL_SUCCESS;
-    }
-
-    u32 multiChannelNum = 1;
-    if (param.engine == CommEngine::COMM_ENGINE_AICPU_TS) {
-        CHK_RET(GetUbMultiChannelNum(comm, multiChannelNum));
-    }
-    std::vector<CommProtocol> expectedProtocols;
-    CHK_RET(GetProtocolByEngine(param, expectedProtocols));
-
-    // 与 CalcChannelRequestNhr 一致的层选择前置条件
-    const bool preferLayer0ForFullGroup = topoInfo->level0Topo == Level0Shape::MESH_1D && topoInfo->topoLevelNums == 1
-                                          && localRankSize == topoInfo->userRankSize;
-
-    // 逐 rank 扫 ±2^k 连接集，取本进程可见对的最小建链数。完全远端对(两端都在其他宿主机)本进程
-    // 不可见，跳过：类均匀链路结构下最弱链路类的对必涉及本宿主机，各 rank 算得的最小值一致；
-    // 命中单链路下限即提前收敛(见循环内)
-    uint32_t* netLayers = nullptr;
-    uint32_t netLayerNum = 0;
-    CHK_RET(HcclRankGraphGetLayers(comm, &netLayers, &netLayerNum));
-    std::vector<uint32_t> netLayersVector;
-    if (netLayers != nullptr) {
-        netLayersVector.assign(netLayers, netLayers + netLayerNum);
-    }
-    bool hasLayerOne = std::find(netLayersVector.begin(), netLayersVector.end(), 1U) != netLayersVector.end();
-
-    u32 domainMin = UINT32_MAX;
-    u32 visiblePairNum = 0;
-    u32 invisiblePairNum = 0;
-    // ±2^k 连接集只与通信域大小有关：步长按 rank 0 算一次，各 rank 的连接集由步长平移得到
-    std::set<u32> rankOffsets;
-    CHK_RET(CalcNHRChannelConnect(0, localRankSize, INVALID_VALUE_RANKID, rankOffsets));
-    for (u32 srcLocalIdx = 0; srcLocalIdx < localRankSize; srcLocalIdx++) {
-        for (u32 rankOffset : rankOffsets) {
-            const u32 dstIdx = (srcLocalIdx + rankOffset) % localRankSize;
-            HcclResult queryRet = HCCL_SUCCESS;
-            u32 pairChannelNum = CountNhrPairChannelNum(
-                comm, topoInfo, subcommInfo, subcommInfo[0][srcLocalIdx], dstIdx, expectedProtocols,
-                preferLayer0ForFullGroup, multiChannelNum, netLayersVector, hasLayerOne, queryRet);
-            // 查询失败按失败返回，错误码原样透传(与建链请求路径一致)：带着不完整的扫描结果钳制，会让这个 rank
-            // 与其余 rank 的切分口径不一致
-            CHK_PRT_RET(
-                queryRet != HCCL_SUCCESS,
-                HCCL_ERROR(
-                    "[CalcNhrDomainChannelMin] rank graph query failed, srcRank[%u], dstRank[%u], ret[%d].",
-                    subcommInfo[0][srcLocalIdx], subcommInfo[0][dstIdx], static_cast<int>(queryRet)),
-                queryRet);
-            if (pairChannelNum == 0) {
-                invisiblePairNum++;
-                continue;
-            }
-            visiblePairNum++;
-            if (pairChannelNum < domainMin) {
-                domainMin = pairChannelNum;
-            }
-            // 单链路下限即全域最小值下界，命中即停止；每对至少 2 条链路的等链路域要扫完全部连接对才能确认
-            if (domainMin == 1) {
-                break;
-            }
-        }
-        if (domainMin == 1) {
-            break;
-        }
-    }
-    // 本进程 rank 自己的对总能查到，一个可见对都没有只可能是链路恢复异常：按失败返回，不把未收敛的本地值
-    // 作为全域值下发(走到这里时通信域多于 1 个 rank)
-    CHK_PRT_RET(
-        visiblePairNum == 0,
-        HCCL_ERROR(
-            "[CalcNhrDomainChannelMin] localRankSize=%u, no visible pair, invisiblePairNum=%u.", localRankSize,
-            invisiblePairNum),
-        HcclResult::HCCL_E_INTERNAL);
-    domainChannelMin = std::min(domainChannelMin, domainMin);
-    HCCL_INFO(
-        "[CalcNhrDomainChannelMin] localRankSize=%u, domainChannelMin=%u, visiblePairNum=%u, "
-        "invisiblePairNum=%u.",
-        localRankSize, domainChannelMin, visiblePairNum, invisiblePairNum);
 #endif
     return HCCL_SUCCESS;
 }

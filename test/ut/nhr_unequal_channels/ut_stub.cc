@@ -39,10 +39,6 @@ bool IsErrorToWarn() { return false; }
 
 bool HcclTunerIsLoaded() { return false; }
 
-// 资源路径的调用计数，供 CalcRes 用例区分"本地建链请求"和"全域扫描"(见 nhr_unequal_channels_test.cc)
-int g_utCalcChannelRequestCalls = 0;
-int g_utCalcDomainChannelMinCalls = 0;
-
 namespace ops_hccl {
 
 const std::map<HcclCMDType, std::vector<HcclAlgoType>> GetExternalInputHcclAlgoConfigAllType() { return {}; }
@@ -78,7 +74,7 @@ HcclResult CheckSupportNda(const HcclComm comm, const TopoInfoWithNetLayerDetail
 
 // ============ 通道申请计算（声明见 channel.h） ============
 
-// 固定返回"3 个对端、每个对端 2 条链路"的等链路双链路通道图，供 CalcRes 用例使用
+// 固定返回"3 个对端、每个对端 2 条链路"的等链路双链路通道图
 HcclResult CalcChannelRequestNhr(
     HcclComm comm, const OpParam& param, const TopoInfoWithNetLayerDetails* topoInfo,
     const std::vector<std::vector<u32>>& subcommInfo, std::vector<HcclChannelDesc>& channels)
@@ -87,7 +83,6 @@ HcclResult CalcChannelRequestNhr(
     (void)param;
     (void)topoInfo;
     (void)subcommInfo;
-    ++g_utCalcChannelRequestCalls;
     channels.clear();
     for (u32 remoteRank = 1; remoteRank <= 3; ++remoteRank) {
         for (u32 linkIdx = 0; linkIdx < 2; ++linkIdx) {
@@ -123,21 +118,6 @@ HcclResult CalcChannelRequestNhrMultiJettyUbx(
     (void)subcommInfo;
     (void)isoThreshold;
     channels.clear();
-    return HCCL_SUCCESS;
-}
-
-// 全域一致口径下限(声明见 channel.h)：UT 不展开扫描，桩写入可识别的值 1 并记录调用次数，
-// 用例据此断言扫描结果是否写入了资源请求
-HcclResult CalcNhrDomainChannelMin(
-    HcclComm comm, const OpParam& param, const TopoInfoWithNetLayerDetails* topoInfo,
-    const std::vector<std::vector<u32>>& subcommInfo, u32& domainChannelMin)
-{
-    (void)comm;
-    (void)param;
-    (void)topoInfo;
-    (void)subcommInfo;
-    domainChannelMin = 1;
-    ++g_utCalcDomainChannelMinCalls;
     return HCCL_SUCCESS;
 }
 

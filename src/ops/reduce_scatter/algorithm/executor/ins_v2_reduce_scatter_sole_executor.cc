@@ -34,7 +34,6 @@
 #include "hccl_aiv_utils.h"
 #include "order_preserved_common.h"
 #include "reduce_scatter_selector_utils.h"
-#include <type_traits>
 namespace ops_hccl {
 constexpr u32 DEVICE_NUM_PER_MODULE_8 = 8;
 constexpr u32 MAX_RANK_NUM_FOR_CONCURRENT_ALGO = 4;
@@ -45,15 +44,6 @@ constexpr u32 MAX_RANK_NUM_FOR_REDUCE_MS_ALGO = 8;
 constexpr u64 RS_AICPU_1D_MAX_DATA_SIZE = 16 * 1024 * 1024;
 constexpr u32 RS_CCU_2DIE_RANK_SIZE = 16;
 constexpr u32 RS_CCU_2DIE_FRAME_NUM = 2;
-
-namespace {
-    // 执行期是否下发全域一致切分下限(见 OrchestrateLoop)；资源阶段用同一判断决定模板是否做全域扫描
-    bool UseNhrDomainChannelMin(const OpParam& param, const TopoInfoWithNetLayerDetails& topoInfo)
-    {
-        return param.engine == CommEngine::COMM_ENGINE_AICPU_TS
-               && (topoInfo.isPod || std::string(param.algName) != "AicpuReduceScatterSoleNHR");
-    }
-} // namespace
 
 template <typename AlgTopoMatch, typename InsAlgTemplate>
 InsV2ReduceScatterSoleExecutor<AlgTopoMatch, InsAlgTemplate>::InsV2ReduceScatterSoleExecutor()
@@ -156,9 +146,6 @@ HcclResult InsV2ReduceScatterSoleExecutor<AlgTopoMatch, InsAlgTemplate>::CalcRes
     // 构建template
     std::shared_ptr<InsAlgTemplate> algTemplate
         = std::make_shared<InsAlgTemplate>(param, topoInfo->userRank, algHierarchyInfo.infos[0]);
-    if constexpr (std::is_base_of_v<CommonAlgTemplateBase, InsAlgTemplate>) {
-        algTemplate->SetCalcDomainChannelMin(UseNhrDomainChannelMin(param, *topoInfo));
-    }
     // 调用计算资源的函数 AicpuReduceScatterSoleNHR 在计算资源时按照channels取最大，实际使用资源由SetchannelsPerRank使能
     CHK_RET(algTemplate->CalcRes(comm, param, topoInfo, resourceRequest));
     return HCCL_SUCCESS;
@@ -234,11 +221,9 @@ HcclResult InsV2ReduceScatterSoleExecutor<AlgTopoMatch, InsAlgTemplate>::Orchest
         = std::make_shared<InsAlgTemplate>(param, resCtx.topoInfo.userRank, resCtx.algHierarchyInfo.infos[0]);
     u32 templateScratchMultiplier
         = algTemplate->CalcScratchMultiple(tempAlgParams.buffInfo.inBuffType, tempAlgParams.buffInfo.outBuffType);
-    if (UseNhrDomainChannelMin(param, resCtx.topoInfo)) {
-        // 下发全域一致切分下限；Mesh、CCU 模板不读取该值，AIV 模板没有该方法
-        if constexpr (std::is_base_of_v<CommonAlgTemplateBase, InsAlgTemplate>) {
-            algTemplate->SetDomainChannelMin(resCtx.nhrDomainChannelMin);
-        }
+    // channels 为空（无远端通道，如单 rank）时跳过，避免命中 SetchannelsPerRank 的空 map 保护（HCCL_E_INTERNAL）。
+    if (param.engine == COMM_ENGINE_AICPU_TS && !templateAlgRes.channels.empty()
+        && (resCtx.topoInfo.isPod || std::string(param.algName) != "AicpuReduceScatterSoleNHR")) {
         CHK_RET(algTemplate->SetchannelsPerRank(templateAlgRes.channels));
     }
 

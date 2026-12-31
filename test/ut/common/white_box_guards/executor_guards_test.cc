@@ -37,6 +37,8 @@ struct NhrStubState {
     std::vector<uint32_t> layers{0, 3};
     std::vector<uint32_t> queriedLayers;
     uint32_t meshRankCount = 0;
+    // 服务器之上那一层上，本 rank 所在网络实例的成员：这里让整个通信域都在同一个实例里(不跨超节点)
+    std::vector<uint32_t> instanceRanks{0, 1, 2, 3, 4, 5, 6, 7};
     CommLink meshLink{};
     CommLink layer1Link{};
     CommLink hostLink{};
@@ -52,6 +54,16 @@ HcclResult HcclRankGraphGetLayers(HcclComm comm, uint32_t** layers, uint32_t* co
     }
     *layers = nhrStubState.layers.data();
     *count = static_cast<uint32_t>(nhrStubState.layers.size());
+    return HCCL_SUCCESS;
+}
+
+HcclResult HcclRankGraphGetRanksByLayer(HcclComm comm, uint32_t, uint32_t** ranks, uint32_t* count)
+{
+    if (comm != &nhrStubState.testComm) {
+        return HCCL_E_PTR;
+    }
+    *ranks = nhrStubState.instanceRanks.data();
+    *count = static_cast<uint32_t>(nhrStubState.instanceRanks.size());
     return HCCL_SUCCESS;
 }
 

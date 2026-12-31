@@ -89,13 +89,6 @@ HcclResult InsTempAllGatherNHR::CalcRes(
     resourceRequest.channels.push_back(level1Channels);
     channelsPerRank_ = CalcChannelsPerRankMin(level1Channels);
     maxChannelsPerRank_ = CalcChannelsPerRank(level1Channels);
-    // 全域一致切分下限只随资源请求下发，执行期在 SetchannelsPerRank 里钳制(见 CalcNhrDomainChannelMin)；
-    // 开关由 sole 执行器按执行期是否下发打开，关闭时不扫描
-    if (!isUBX && calcDomainChannelMin_) {
-        u32 domainChannelMin = channelsPerRank_;
-        CHK_RET(CalcNhrDomainChannelMin(comm, param, topoInfo, subCommRanks_, domainChannelMin));
-        resourceRequest.nhrDomainChannelMin = domainChannelMin;
-    }
     // 线程数按 maxChannelsPerRank_ 申请，超限校验同口径（链路数不等时 min 通过而 max 已超限的情况不能漏报）
     if (isUBX && maxChannelsPerRank_ > MAX_JETTY_NUM) {
         HCCL_ERROR(
@@ -129,8 +122,6 @@ HcclResult InsTempAllGatherNHR::SetchannelsPerRank(const std::map<u32, std::vect
     CHK_PRT_RET(channels.empty(), HCCL_ERROR("[SetchannelsPerRank] channels is empty."), HCCL_E_INTERNAL);
     channelsPerRank_ = CalcChannelsPerRankMin(channels);
     maxChannelsPerRank_ = CalcChannelsPerRank(channels);
-    // 孤立分组布局下本地 min 高于全域一致下限时钳制(线程数仍按 maxChannelsPerRank_)
-    ClampChannelsPerRankByDomainMin("InsTempAllGatherNHR");
     HCCL_INFO(
         "[InsTempAllGatherNHR][SetchannelsPerRank] channelsPerRank_[%u], maxChannelsPerRank_[%u]", channelsPerRank_,
         maxChannelsPerRank_);
