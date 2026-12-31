@@ -94,6 +94,9 @@ add_subdirectory(alltoall_aiv)
 # 配对全集性、核间对端均分(remainder)与空闲核旁路、notify 1/2 双值协议多轮清零复用推进（调度器死锁
 # 检测兜底）、多通道按元素个数切分守恒、own 数据 sendCounts!=recvCounts 时 min 防御。
 add_subdirectory(alltoall_urma_aiv)
+# all_gather_urma_aiv: AIV直驱URMA AllGather kernel（Mesh1D）的 CPU 桩级覆盖，重点是跨框本卡拷贝多核
+# 32B对齐切分与尾核收尾、少核重叠(先传输后拷贝)死锁收敛、框内input==output短路、超额核只出SYNC。
+add_subdirectory(all_gather_urma_aiv)
 add_subdirectory(all_gather_aiv)
 # batch_send_recv_aiv: BSR AIV kernel（Mesh1D）的 CPU 桩级覆盖，重点是 tag 只由轮次决定（不再读写通信域
 # 共享的 tag 计数器）、收发两侧 flag 编址一致、数据经 sender bucket 的端到端落点与屏障活跃对端筛选。

@@ -44,6 +44,8 @@ public:
 
 private:
     HcclResult CalNumBlocksForWrite(u32& numBlocks, u32 numBlocksLimit);
+
+    u32 subCommRankLevel_{0}; // 0=框内/单级, 1=跨框; KernelRun 从 tempAlgParams 采样后供 CalNumBlocks 分档
 };
 } // namespace ops_hccl
 

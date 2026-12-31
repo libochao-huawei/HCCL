@@ -146,8 +146,11 @@ public:
             uint64_t offset = (uint64_t)c * WQE_MAX_LEN;
             uint64_t thisLen = (c == numChunks - 1) ? (dataLen - offset) : WQE_MAX_LEN;
             bool isLast = (c == numChunks - 1);
+            // WriteWithNotifyNbi在batch中实际占2个batchCount, WriteNbi只占1个, 分开计数;
+            // 满判断前先按下一任务的实际占用预留, 放不下时提交当前batch再新开
+            uint32_t taskSlots = (isLast && needNotify) ? 2U : 1U;
 
-            if (batchCount_ >= BATCH_CAPACITY) {
+            if (batchCount_ + taskSlots > BATCH_CAPACITY) {
                 hcomm_.BatchCommit(activeBatchHandle_);
                 batchCount_ = 0;
             }
@@ -166,11 +169,11 @@ public:
                 hcomm_.WriteNbi<DATA_CFG>(
                     activeBatchHandle_, (GM_ADDR)(remoteDst + offset), (GM_ADDR)(localSrc + offset), (uint32_t)thisLen);
             }
-            batchCount_++;
+            batchCount_ += taskSlots;
         }
     }
 
-    __aicore__ inline void FlushBatch()
+    __aicore__ inline void CommitByBatchHandle()
     {
         if (batchCount_ > 0) {
             hcomm_.BatchCommit(activeBatchHandle_);
@@ -243,19 +246,6 @@ public:
             static constexpr struct UrmaWqeEntry NOTIFY_CFG = {.odr = 6, .fence = 1, .se = 0, .cqe = 1, .inlineEn = 1};
             hcomm_.WriteValueNbi<uint64_t, true, PIPE_S, PIPE_MTE3, NOTIFY_CFG>(
                 static_cast<ChannelHandle>(channel), (GM_ADDR)peerNotifyAddr, 1ULL);
-        }
-
-        for (uint32_t i = assignedRankStart_; i < assignedRankEnd_; i++) {
-            uint32_t peerRank = GetSubCommRank(i);
-            if (peerRank == rank_) {
-                continue;
-            }
-            int32_t ret = hcomm_.Drain(static_cast<ChannelHandle>(GetChannelHandle(peerRank, 0)));
-            if (ret != 0) {
-                AIV_INFO(
-                    "[AivUrmaCommBase][SendRecvOutputAddr] Drain failed rank=%u blk=%u peer=%u ret=%d\n", rank_,
-                    blockIdx_, peerRank, ret);
-            }
         }
     }
 

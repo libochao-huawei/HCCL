@@ -17,6 +17,9 @@
 
 namespace ops_hccl {
 
+// allgather aiv_urma 本地拷贝核数（与 device 侧 kernel 的同名常量同步）
+static constexpr u32 AIV_URMA_ALL_GATHER_LOCAL_COPY_CORE_NUM = 4U;
+
 AivTempAllGatherMesh1D::AivTempAllGatherMesh1D(
     const OpParam& param, const u32 rankId, // 传通信域的rankId，userRank
     const std::vector<std::vector<u32>>& subCommRanks)
@@ -123,7 +126,11 @@ HcclResult AivTempAllGatherMesh1D::CalNumBlocks(u32& numBlocks, u64 dataSize, u3
     (void)dataSize;
     numBlocks = numBlocksLimit;
     if (opExecuteConfig_ == OpExecuteConfig::AIV_URMA) {
-        numBlocks = std::min(numBlocksLimit, tempRankSize_);
+        // 跨框: 每远端peer一核 + 本卡拷贝4核; 框内: 仅远端peer核(框内input==output, 本卡拷贝天然短路不执行);
+        // 单卡域保底1核, 避免零核launch
+        u32 localCopyCores = (subCommRankLevel_ == 1) ? AIV_URMA_ALL_GATHER_LOCAL_COPY_CORE_NUM : 0;
+        u32 urmaNeed = (tempRankSize_ > 1) ? (tempRankSize_ - 1 + localCopyCores) : 1;
+        numBlocks = std::min(numBlocksLimit, urmaNeed);
     }
     HCCL_CONFIG_INFO(
         HCCL_ALG, "[AivTempAllGatherMesh1D] Actually use core num[%u], limit[%u]", numBlocks, numBlocksLimit);
@@ -165,6 +172,7 @@ HcclResult AivTempAllGatherMesh1D::KernelRun(
 
     IncSliceId(); // 自动增长sliceId，传入sliceId
     dataType_ = param.DataDes.dataType;
+    subCommRankLevel_ = tempAlgParams.subCommRankLevel; // CalNumBlocks 分档依赖, 先于其调用采样
     AivOpArgs aivAllGatherArgs;
     aivAllGatherArgs.cmdType = HcclCMDType::HCCL_CMD_ALLGATHER;
     aivAllGatherArgs.input

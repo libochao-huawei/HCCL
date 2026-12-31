@@ -203,7 +203,7 @@ private:
                         channel, peerOutputAddr + accumLen, localSrc + accumLen, chDataLen, true, peerNotifyAddr, 2ULL);
                 }
                 accumCount += chDataCount;
-                FlushBatch();
+                CommitByBatchHandle();
             }
         }
     }

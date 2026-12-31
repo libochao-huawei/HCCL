@@ -804,8 +804,9 @@ static_assert(
     "AivExtraKernelArgs bool fields must keep 4-byte alignment to match device kernel arg packing");
 
 // extraArgsBsr 必须落在设备侧打包的 160 字节处（isWrite 占 144 的 4 字节槽，
-// subCommRankLevel/level0ChannelNumPerRank 各占 148/152 的 4 字节槽，ExtraArgsBsr 再按 8 字节对齐）。
-// 这里钉死绝对值：设备侧 KERNEL_ARGS_DEF 增删字段时立刻编译失败，强制 host/device 两侧同步。
+// subCommRankLevel/level0ChannelNumPerRank 各占 148/152 的 4 字节槽，
+// ExtraArgsBsr 再按 8 字节对齐）。这里钉死绝对值：设备侧 KERNEL_ARGS_DEF 增删字段时立刻编译失败，强制 host/device
+// 两侧同步。
 static_assert(
     offsetof(AivBsrKernelArgs, extraArgsBsr) == 160,
     "AivBsrKernelArgs extraArgsBsr offset must be 160 to match device kernel arg packing");

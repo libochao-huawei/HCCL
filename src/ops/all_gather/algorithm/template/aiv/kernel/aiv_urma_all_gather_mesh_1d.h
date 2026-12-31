@@ -17,23 +17,30 @@
 template <typename T>
 class AivUrmaAllGatherMesh1D : public AivUrmaCommBase {
 public:
+    // allgather aiv_urma 本地拷贝核数
+    static constexpr uint32_t AIV_URMA_ALL_GATHER_LOCAL_COPY_CORE_NUM = 4U;
+
     __aicore__ inline void Process()
     {
         dataTypeSize_ = sizeof(T);
 
         if (blockIdx_ >= numBlocks_) {
+            SyncAll<true>();
             return;
         }
 
         CalcCoreAssignment();
 
         AIV_INFO(
-            "[AivUrmaAllGatherMesh1D][Process] rank=%u level=%u blk=%u start=%u end=%u\n", rank_, subCommRankLevel_,
-            blockIdx_, assignedRankStart_, assignedRankEnd_);
+            "[AivUrmaAllGatherMesh1D][Process] rank=%u level=%u blk=%u start=%u end=%u localCopy=%d\n", rank_,
+            subCommRankLevel_, blockIdx_, assignedRankStart_, assignedRankEnd_, isLocalCopyCore_);
 
         SendRecvOutputAddr();
 
         SendData();
+
+        // 本卡拷贝放在远端数据提交之后, 与远端数据在途时间重叠; 不依赖任何远端通知
+        LocalCopyOwnData();
 
         WaitAllNotify();
 
@@ -44,27 +51,68 @@ public:
 
 private:
     uint64_t dataTypeSize_{0};
+    bool isLocalCopyCore_{false};
+    uint64_t localCopyStart_{0};
+    uint64_t localCopyEnd_{0};
 
     __aicore__ inline void CalcCoreAssignment()
     {
         assignedRankStart_ = 0;
         assignedRankEnd_ = 0;
-        uint32_t activeCores = (numBlocks_ < subCommRankSize_) ? numBlocks_ : subCommRankSize_;
-        if (activeCores == 0) {
+        isLocalCopyCore_ = false;
+        localCopyStart_ = 0;
+        localCopyEnd_ = 0;
+        if (subCommRankSize_ == 0 || numBlocks_ == 0) {
             return;
         }
-        uint32_t ranksPerCore = subCommRankSize_ / activeCores;
-        uint32_t remainder = subCommRankSize_ % activeCores;
 
-        uint32_t start = 0;
-        for (uint32_t i = 0; i < blockIdx_ && i < activeCores; i++) {
-            start += ranksPerCore + (i < remainder ? 1 : 0);
+        // 远端传输与本地拷贝各自独立分核, 不排他: 传输占前min(remotePeerCount, numBlocks)个核,
+        // 拷贝占后min(N, numBlocks)个核; 两组重叠的核先传输后拷贝。
+        // 框内阶段input_==output_(LocalCopyOwnData内短路), 拷贝核标记不产生实际拷贝, 无需分支区分
+        uint32_t remotePeerCount = subCommRankSize_ - 1;
+        uint32_t transportCores = (remotePeerCount < numBlocks_) ? remotePeerCount : numBlocks_;
+        uint32_t localCores = (AIV_URMA_ALL_GATHER_LOCAL_COPY_CORE_NUM < numBlocks_) ?
+                                  AIV_URMA_ALL_GATHER_LOCAL_COPY_CORE_NUM :
+                                  numBlocks_;
+
+        // 远端传输: 前transportCores个核均分全部远端peer(连续区间, 跳过本卡rank)
+        if (blockIdx_ < transportCores) {
+            uint32_t peersPerCore = remotePeerCount / transportCores;
+            uint32_t remainder = remotePeerCount % transportCores;
+            uint32_t start = blockIdx_ * peersPerCore + ((blockIdx_ < remainder) ? blockIdx_ : remainder);
+            uint32_t count = peersPerCore + ((blockIdx_ < remainder) ? 1 : 0);
+            // 远端peer序号空间 -> subCommRanks下标空间: 区间跨过本卡rank时连续区间含自己,
+            // SendData遍历时跳过, 避免拆成两段区间
+            assignedRankStart_ = start + ((start >= mySubCommRankIdx_) ? 1 : 0);
+            assignedRankEnd_ = start + count + ((start + count > mySubCommRankIdx_) ? 1 : 0);
         }
 
-        if (blockIdx_ < activeCores) {
-            assignedRankStart_ = start;
-            assignedRankEnd_ = start + ranksPerCore + (blockIdx_ < remainder ? 1 : 0);
+        // 本卡拷贝: 后localCores个核均分本卡数据, 与远端传输并行
+        if (blockIdx_ >= numBlocks_ - localCores) {
+            isLocalCopyCore_ = true;
+            uint32_t segIdx = blockIdx_ - (numBlocks_ - localCores);
+            // 每核份额: count/localCores 个元素的字节数, 向下对齐到32B;
+            // 前 localCores-1 个核各分一份(边界32B对齐), 最后一核收尾(均分余额 + 尾块)
+            uint64_t totalBytes = (uint64_t)len_ * dataTypeSize_;
+            uint64_t chunkBytes = (uint64_t)(len_ / localCores) * dataTypeSize_ / UB_ALIGN_SIZE * UB_ALIGN_SIZE;
+            localCopyStart_ = (uint64_t)segIdx * chunkBytes;
+            localCopyEnd_ = (segIdx == localCores - 1) ? totalBytes : localCopyStart_ + chunkBytes;
         }
+    }
+
+    // 本卡数据拷贝: 由 min(N, numBlocks) 个核均分(与远端传输并行), 核数不足时由全部numBlocks个核均分
+    __aicore__ inline void LocalCopyOwnData()
+    {
+        if (!isLocalCopyCore_ || input_ == output_) {
+            return;
+        }
+        uint64_t copyBytes = localCopyEnd_ - localCopyStart_;
+        if (copyBytes == 0) {
+            return;
+        }
+        LocalCopy(
+            output_ + mySubCommRankIdx_ * outputSliceStride_ + localCopyStart_,
+            input_ + mySubCommRankIdx_ * inputSliceStride_ + localCopyStart_, copyBytes);
     }
 
     __aicore__ inline void SendData()
@@ -72,14 +120,8 @@ private:
         constexpr uint64_t dataNotifyBase = MAX_RANK_SIZE * sizeof(uint64_t);
         for (uint32_t i = assignedRankStart_; i < assignedRankEnd_; i++) {
             uint32_t peerRank = GetSubCommRank(i);
-            if (peerRank == rank_ && input_ != output_) {
-                LocalCopy(
-                    output_ + mySubCommRankIdx_ * outputSliceStride_, input_ + mySubCommRankIdx_ * inputSliceStride_,
-                    len_ * dataTypeSize_);
-                continue;
-            }
             if (peerRank == rank_) {
-                continue;
+                continue; // 本卡数据拷贝统一由 LocalCopyOwnData 完成(跨框多核切分; 框内input_==output_短路跳过)
             }
 
             // 等待该对端地址就绪
@@ -144,7 +186,7 @@ private:
                 }
 
                 accumCount += chDataCount;
-                FlushBatch();
+                CommitByBatchHandle();
             }
         }
     }

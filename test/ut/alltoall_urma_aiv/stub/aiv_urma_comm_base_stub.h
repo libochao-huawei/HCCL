@@ -101,7 +101,7 @@ public:
         }
     }
 
-    __aicore__ inline void FlushBatch() {}
+    __aicore__ inline void CommitByBatchHandle() {}
 
     __aicore__ inline void WaitNotify(uint64_t notifySlot, uint32_t expectedVal, bool clearAfter)
     {
